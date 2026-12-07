@@ -12,7 +12,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from redis.exceptions import RedisError
 
-from app.agent.telemetry import current_turn, event
+from app.agent.telemetry import current_turn, event, report_progress
 from app.config import Settings
 from app.schemas import PositiveId
 
@@ -166,6 +166,7 @@ class CompatibleComposer:
                 started = perf_counter()
                 await self.budget.reserve()
                 try:
+                    report_progress("composing" if purpose == "summary" else "model")
                     message = await self._send(payload, request_id)
                 except ModelError as error:
                     event("agent.model", stage=purpose, result=error.code.value, started=started, retry=bool(attempt))

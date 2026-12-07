@@ -33,6 +33,7 @@ import { NoticesScreen } from './src/NoticesScreen';
 import { PersonaPickerModal } from './src/PersonaPickerModal';
 import { PersonaProvider } from './src/personas';
 import { CourseDetail, TimetableScreen } from './src/TimetableScreen';
+import { TimetableCache } from './src/timetableCache';
 import { colors, Heading, Icon, IconButton, radius, spacing, StatusBox, styles } from './src/ui';
 
 const destinations = [
@@ -97,12 +98,17 @@ export default function App() {
   </SafeAreaProvider>;
 }
 
-const savedSession = z.object({ accessToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/), chatId: z.string().regex(/^android-[a-zA-Z0-9.-]{1,120}$/).optional() });
-type DeviceSession = Pick<Login, 'accessToken' | 'user'> & { chatId: string };
+const savedSession = z.object({ accessToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  chatId: z.string().regex(/^android-[a-zA-Z0-9.-]{1,120}$/).optional(),
+  ownerId: z.string().optional(), verifiedAt: z.number().optional() });
+type DeviceSession = Pick<Login, 'accessToken' | 'user'> & { chatId: string; verifiedAt: number };
 
 /** Owns the six tabs and chat, detail stack and the lifetime of all private on-device views. */
 function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?: () => void }) {
   const [session, setSession] = useState<DeviceSession | null>(null);
+  const [offlineOwner, setOfflineOwner] = useState<string>();
+  const [restoreAttempt, setRestoreAttempt] = useState(0);
+  const timetableCache = useMemo(() => new TimetableCache(SecureStore, api.sessionStorageKey + '.timetable'), [api]);
   const exams = useExams(api.sessionStorageKey, session?.user.id);
   const [canRestoreDraft, setCanRestoreDraft] = useState(false);
   const [checked, setChecked] = useState(false);
@@ -152,20 +158,33 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
   useEffect(() => {
     const controller = new AbortController();
     async function restore() {
+      let cached: z.infer<typeof savedSession> | undefined;
       try {
         const value = await SecureStore.getItemAsync(api.sessionStorageKey);
         if (!value || controller.signal.aborted) return;
-        const cached = savedSession.parse(JSON.parse(value));
+        cached = savedSession.parse(JSON.parse(value));
         api.setSession(cached.accessToken);
         const owner = await api.me(controller.signal);
         if (controller.signal.aborted) return;
+        timetableCache.activate(owner.id);
+        setOfflineOwner(undefined);
         setCanRestoreDraft(Boolean(cached.chatId));
-        setSession({ ...cached, chatId: cached.chatId ?? newConversationId(), user: owner });
+        setSession({ ...cached, chatId: cached.chatId ?? newConversationId(), user: owner, verifiedAt: Date.now() });
       } catch (error) {
         if (!controller.signal.aborted) {
           api.setSession(null);
-          if (error instanceof AppError && error.kind === 'authentication') {
+          if (error instanceof AppError && ['authentication', 'forbidden'].includes(error.kind)) {
+            setOfflineOwner(undefined);
+            await timetableCache.clear().catch(() => {});
             await SecureStore.deleteItemAsync(api.sessionStorageKey).catch(() => {});
+          } else if (error instanceof AppError && ['network', 'timeout'].includes(error.kind)
+            && cached?.ownerId && cached.verifiedAt && Date.now() >= cached.verifiedAt
+            && Date.now() - cached.verifiedAt < 86_400_000) {
+            timetableCache.activate(cached.ownerId);
+            if (await timetableCache.read(cached.ownerId) && !controller.signal.aborted) setOfflineOwner(cached.ownerId);
+            else if (!controller.signal.aborted) setOfflineOwner(undefined);
+          } else {
+            setOfflineOwner(undefined);
           }
         }
       } finally {
@@ -174,13 +193,14 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
     }
     void restore();
     return () => controller.abort();
-  }, [api]);
+  }, [api, timetableCache, restoreAttempt]);
 
   /** Persist the current chat ID alongside its verified application token. */
   useEffect(() => {
     if (!session) return;
-    const { accessToken, chatId } = session;
-    void SecureStore.setItemAsync(api.sessionStorageKey, JSON.stringify({ accessToken, chatId })).catch(() => {});
+    const { accessToken, chatId, user, verifiedAt } = session;
+    void SecureStore.setItemAsync(api.sessionStorageKey,
+      JSON.stringify({ accessToken, chatId, ownerId: user.id, verifiedAt })).catch(() => {});
   }, [api, session]);
 
   const push = (route: Overlay) => {
@@ -221,8 +241,13 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
     setBindingRevision(value => value + 1);
     if (next) {
       const sameSession = session?.user.id === next.user.id && session.accessToken === next.accessToken;
+      if ((session?.user.id ?? offlineOwner) && (session?.user.id ?? offlineOwner) !== next.user.id) {
+        void timetableCache.clear().catch(() => {});
+      }
+      timetableCache.activate(next.user.id);
+      setOfflineOwner(undefined);
       api.setSession(next.accessToken);
-      setSession({ ...next, chatId: sameSession ? session.chatId : newConversationId() });
+      setSession({ ...next, chatId: sameSession ? session.chatId : newConversationId(), verifiedAt: Date.now() });
       setGuest(false);
       if (!sameSession) {
         setLastActivity(undefined);
@@ -239,6 +264,8 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
   /** Clears private UI, removes the device token and returns to the academic login gate. */
   function clearSession() {
     ++attempt.current; api.setSession(null); setSession(null); setAuth(null); setResume(undefined);
+    setOfflineOwner(undefined);
+    void timetableCache.clear().catch(() => {});
     setLastActivity(undefined);
     setGuest(false); setCanRestoreDraft(false); setCourseChange(undefined); setMyActivitiesRequest(0); rawNavigate('home'); setRevision(value => value + 1);
     void SecureStore.deleteItemAsync(api.sessionStorageKey).catch(() => {});
@@ -264,6 +291,17 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
     return () => sub.remove();
   }, [auth, current, tab, session]);
 
+  if (checked && offlineOwner && !session) return <View style={styles.root}>
+    <View style={{ padding: 12 }}>
+      <StatusBox title="离线课表" action={{ title: '重新连接', run: () => setRestoreAttempt(value => value + 1) }}>
+        显示上次保存在此设备的课表。
+      </StatusBox>
+      <IconButton name="log-out-outline" label="退出并清除课表" onPress={clearSession} />
+    </View>
+    <TimetableScreen api={api} active signed offline cache={timetableCache} owner={offlineOwner}
+      exams={[]} authorize={() => {}} open={() => {}} />
+  </View>;
+
   return <>
     <View style={masked ? s.hidden : styles.root} importantForAccessibility={masked ? 'no-hide-descendants' : 'auto'}>
       <View key={revision} style={styles.root}>
@@ -276,7 +314,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
             account={account} courseDetail={openCourse} activityDetail={id => push({ kind: 'activity', id })} />
         </MotionSurface>
         {visited.has('schedule') && <MotionSurface active={tab === 'schedule' && !masked} style={tab === 'schedule' ? styles.root : s.hidden}>
-          <TimetableScreen api={api} exams={exams.rows} onEditorVisibility={setAssistantSuppressed} addedDate={courseChange?.date} refreshVersion={courseChange?.revision} active={tab === 'schedule' && !masked} signed={!!session} authorize={() => authorize('ACADEMIC')} open={openCourse} onScrollActivity={dockAssistant} />
+          <TimetableScreen api={api} cache={timetableCache} owner={session?.user.id} exams={exams.rows} onEditorVisibility={setAssistantSuppressed} addedDate={courseChange?.date} refreshVersion={courseChange?.revision} active={tab === 'schedule' && !masked} signed={!!session} authorize={() => authorize('ACADEMIC')} open={openCourse} onScrollActivity={dockAssistant} />
         </MotionSurface>}
         {visited.has('activities') && <MotionSurface active={tab === 'activities' && !masked} style={tab === 'activities' ? styles.root : s.hidden}>
           <ActivitiesScreen myActivitiesRequest={myActivitiesRequest} scope={campusScope} activityRevision={activityRevision} activityCache={activityCache}

@@ -13,6 +13,7 @@ import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 import java.util.stream.StreamSupport;
 
 @Service
@@ -454,11 +455,7 @@ public class CpdailyService {
             payload.put("approverWid", candidate.approver().id());
             payload.put("approverName", candidate.approver().name());
             payload.put("approverId", candidate.userId());
-            var key = user.user().studentId();
-            var reservation = clock.instant().plus(SESSION_TTL);
-            if (uncertainWrites.putIfAbsent(key, reservation) != null) throw new AuthFailure(409, "CPDAILY_WRITE_UNKNOWN");
-            boolean unknown = false;
-            try {
+            return writeOnce(user, binding, () -> {
                 var result = upstream.apply(binding.session(), payload);
                 var id = result.isString() ? result.asText() : value(result, "id");
                 if (!id.matches("[A-Za-z0-9_-]{1,64}")) throw new AuthFailure(502, "CPDAILY_WRITE_UNKNOWN");
@@ -470,12 +467,7 @@ public class CpdailyService {
                     }
                 }
                 return Map.of("id", id);
-            } catch (AuthFailure failure) {
-                unknown = "CPDAILY_WRITE_UNKNOWN".equals(failure.getMessage());
-                throw invalidateIfExpired(user, binding, failure);
-            } finally {
-                if (!unknown) uncertainWrites.remove(key, reservation);
-            }
+            });
         }
     }
 
@@ -488,19 +480,10 @@ public class CpdailyService {
             if (!"1".equals(record.leave().status()) || !record.canWithdraw()) {
                 throw new AuthFailure(409, "CPDAILY_NOT_WITHDRAWABLE");
             }
-            var key = user.user().studentId();
-            var reservation = clock.instant().plus(SESSION_TTL);
-            if (uncertainWrites.putIfAbsent(key, reservation) != null) throw new AuthFailure(409, "CPDAILY_WRITE_UNKNOWN");
-            boolean unknown = false;
-            try {
+            return writeOnce(user, binding, () -> {
                 upstream.withdraw(binding.session(), Map.of("id", id, "type", 1, "operType", 1));
                 return Map.of("id", id, "status", "WITHDRAWN");
-            } catch (AuthFailure failure) {
-                unknown = "CPDAILY_WRITE_UNKNOWN".equals(failure.getMessage());
-                throw invalidateIfExpired(user, binding, failure);
-            } finally {
-                if (!unknown) uncertainWrites.remove(key, reservation);
-            }
+            });
         }
     }
 
@@ -562,19 +545,10 @@ public class CpdailyService {
             payload.put("longitude", String.format(Locale.ROOT, "%.6f", bd[0]));
             payload.put("latitude", String.format(Locale.ROOT, "%.6f", bd[1]));
 
-            var key = user.user().studentId();
-            var reservation = clock.instant().plus(SESSION_TTL);
-            if (uncertainWrites.putIfAbsent(key, reservation) != null) throw new AuthFailure(409, "CPDAILY_WRITE_UNKNOWN");
-            boolean unknown = false;
-            try {
+            return writeOnce(user, binding, () -> {
                 upstream.report(binding.session(), payload);
                 return Map.of("id", id, "status", "REPORTED");
-            } catch (AuthFailure failure) {
-                unknown = "CPDAILY_WRITE_UNKNOWN".equals(failure.getMessage());
-                throw invalidateIfExpired(user, binding, failure);
-            } finally {
-                if (!unknown) uncertainWrites.remove(key, reservation);
-            }
+            });
         }
     }
 
@@ -677,19 +651,10 @@ public class CpdailyService {
             payload.put("systemVersion", "");
             payload.put("model", "");
 
-            var key = user.user().studentId();
-            var reservation = clock.instant().plus(SESSION_TTL);
-            if (uncertainWrites.putIfAbsent(key, reservation) != null) throw new AuthFailure(409, "CPDAILY_WRITE_UNKNOWN");
-            boolean unknown = false;
-            try {
+            return writeOnce(user, binding, () -> {
                 upstream.api(binding.session(), ch.app() + ch.api() + "/submitSign", ch.app() + ch.page(), payload, true);
                 return Map.of("instanceId", instance, "status", "SIGNED");
-            } catch (AuthFailure failure) {
-                unknown = "CPDAILY_WRITE_UNKNOWN".equals(failure.getMessage());
-                throw invalidateIfExpired(user, binding, failure);
-            } finally {
-                if (!unknown) uncertainWrites.remove(key, reservation);
-            }
+            });
         }
     }
 
@@ -827,19 +792,36 @@ public class CpdailyService {
     }
 
     private JsonNode checkin(AuthenticatedUser user, Binding binding, Channel channel, String endpoint, Object data) {
+        return schoolRequest(user, binding, () -> upstream.api(binding.session(), channel.app() + channel.api() + "/" + endpoint,
+                channel.app() + channel.page(), data, false));
+    }
+
+    private JsonNode leave(AuthenticatedUser user, String path, Object data) {
+        var binding = binding(user);
+        return schoolRequest(user, binding, () -> upstream.leave(binding.session(), path, data));
+    }
+
+    private <T> T schoolRequest(AuthenticatedUser user, Binding binding, Supplier<T> request) {
         try {
-            return upstream.api(binding.session(), channel.app() + channel.api() + "/" + endpoint, channel.app() + channel.page(), data, false);
+            return request.get();
         } catch (AuthFailure failure) {
             throw invalidateIfExpired(user, binding, failure);
         }
     }
 
-    private JsonNode leave(AuthenticatedUser user, String path, Object data) {
-        var binding = binding(user);
+    /** Reserve the student's one write until its outcome is known, including across app sessions. */
+    private <T> T writeOnce(AuthenticatedUser user, Binding binding, Supplier<T> request) {
+        var key = user.user().studentId();
+        var reservation = clock.instant().plus(SESSION_TTL);
+        if (uncertainWrites.putIfAbsent(key, reservation) != null) throw new AuthFailure(409, "CPDAILY_WRITE_UNKNOWN");
+        boolean unknown = false;
         try {
-            return upstream.leave(binding.session(), path, data);
+            return schoolRequest(user, binding, request);
         } catch (AuthFailure failure) {
-            throw invalidateIfExpired(user, binding, failure);
+            unknown = "CPDAILY_WRITE_UNKNOWN".equals(failure.getMessage());
+            throw failure;
+        } finally {
+            if (!unknown) uncertainWrites.remove(key, reservation);
         }
     }
 

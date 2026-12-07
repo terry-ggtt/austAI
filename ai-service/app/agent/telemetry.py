@@ -1,7 +1,7 @@
 """Request-local model budget and payload-free execution events."""
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -36,6 +36,7 @@ class Turn:
     started: float = field(default_factory=perf_counter)
     remember: tuple[bytes | None, ChatResponse, bool, str | None] | None = field(default=None, repr=False)
     task_revision: str | None = field(default=None, repr=False)
+    progress: Callable[[str], None] | None = field(default=None, repr=False)
 
     def reserve_model_attempt(self) -> bool:
         """Charge one attempt before upstream I/O and return whether it is within this turn's limit."""
@@ -49,14 +50,21 @@ current_turn: ContextVar[Turn | None] = ContextVar("aust_agent_turn", default=No
 
 
 @contextmanager
-def turn_scope(channel: str, model_limit: int) -> Iterator[Turn]:
+def turn_scope(channel: str, model_limit: int, *, request_id: UUID | None = None,
+               progress: Callable[[str], None] | None = None) -> Iterator[Turn]:
     """Bind a new channel and model_limit to downstream tasks and yield the per-request runtime metadata."""
-    turn = Turn(channel, model_limit)
+    turn = Turn(channel, model_limit, request_id=request_id or uuid4(), progress=progress)
     token = current_turn.set(turn)
     try:
         yield turn
     finally:
         current_turn.reset(token)
+
+
+def report_progress(stage: str) -> None:
+    turn = current_turn.get()
+    if turn is not None and turn.progress is not None:
+        turn.progress(stage)
 
 
 def event(name: str, *, stage: str, result: str, started: float, **counters: int | float | bool | str) -> None:
@@ -95,3 +103,6 @@ async def track_java_request(request: httpx.Request) -> None:
         if (request.method in {"POST", "PUT", "PATCH", "DELETE"}
                 and request.url.path != "/api/v1/academic/schedule/manual-courses/assistant/operations"):
             turn.campus_write_attempts += 1
+            report_progress("campus_write")
+        else:
+            report_progress("campus_read")

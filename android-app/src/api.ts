@@ -2,10 +2,12 @@ import { z } from 'zod';
 import type { PhonePosition } from './phonePosition';
 import * as wire from './contracts';
 import { AppError, externalUrl, type Endpoints } from './network';
+import { ChatEvents, isChatStream, readChatEvents, type ChatEvent } from './chatEvents';
 
 export type Filters = { collegeId: number | null; keyword: string; sourceCode?: string; category?: string;
   startDate?: string; endDate?: string };
 type Transport = typeof fetch;
+type ChatDelivery = { receive: (event: ChatEvent) => void; transport?: Transport };
 
 /** Create an HTTP client whose methods only address the documented Java and Agent routes. */
 export function createApi(addresses: Endpoints, transport: Transport = fetch,
@@ -22,29 +24,46 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
       ...(personal && session ? authorization ? { 'X-Aust-Session': session } : { Authorization: 'Bearer ' + session } : {}) };
   }
   /** Upload one bounded image and report actual bytes sent using the native Android transport. */
-  async function sendImage(body: object, signal?: AbortSignal, progress?: (percent: number) => void, draftTime?: wire.DraftTimePatch): Promise<wire.Chat> {
+  async function sendImage(body: object, signal?: AbortSignal, progress?: (percent: number) => void,
+    delivery?: ChatDelivery): Promise<wire.Chat> {
     if (!session) throw new AppError('authentication');
     if (signal?.aborted) throw new AppError('cancelled');
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       const cancel = () => xhr.abort();
+      const events = delivery && new ChatEvents(delivery.receive);
+      let consumed = 0;
+      function receiveImageEvents() {
+        if (!events || !isChatStream(xhr.getResponseHeader('Content-Type'))) return false;
+        events.push(xhr.responseText.slice(consumed));
+        consumed = xhr.responseText.length;
+        return true;
+      }
       xhr.open('POST', addresses.agent + '/api/v1/agent/chat/image');
       xhr.timeout = 70_000;
-      for (const [key, value] of Object.entries(headers(true, true))) xhr.setRequestHeader(key, value);
+      for (const [key, value] of Object.entries(headers(true, true))) {
+        xhr.setRequestHeader(key, delivery && key === 'Accept' ? 'text/event-stream, application/json' : value);
+      }
       xhr.upload.onprogress = event => {
         if (event.lengthComputable) progress?.(Math.round(event.loaded / event.total * 100));
       };
       xhr.onloadend = () => signal?.removeEventListener('abort', cancel);
       xhr.onabort = () => reject(new AppError('cancelled'));
-      xhr.onerror = () => reject(new AppError('network'));
-      xhr.ontimeout = () => reject(new AppError('timeout'));
+      xhr.onerror = () => reject(new AppError(delivery ? 'chat_interrupted' : 'network'));
+      xhr.ontimeout = () => reject(new AppError(delivery ? 'chat_interrupted' : 'timeout'));
+      xhr.onprogress = () => {
+        try { receiveImageEvents(); }
+        catch { reject(new AppError('chat_interrupted')); xhr.abort(); }
+      };
       xhr.onload = () => {
         try {
-          const data = wire.chat.parse(JSON.parse(xhr.responseText));
+          const streamed = receiveImageEvents();
+          const data = wire.chat.parse(streamed && events ? events.finish().response : JSON.parse(xhr.responseText));
           if (xhr.status < 200 || xhr.status >= 300) throw new AppError('server', data.answer);
           resolve(data);
         } catch (error) {
-          reject(error instanceof AppError ? error : new AppError(xhr.status === 413 ? 'server' : 'response',
+          reject(error instanceof AppError ? error : new AppError(xhr.status === 413 ? 'server' :
+            isChatStream(xhr.getResponseHeader('Content-Type')) ? 'chat_interrupted' : 'response',
             xhr.status === 413 ? '图片过大，请裁剪后重试。' : undefined));
         }
       };
@@ -54,7 +73,7 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
   }
   async function request<T>(
     url: string, schema: z.ZodType<T>, timeout: number, signal?: AbortSignal, body?: object,
-    personal = false, method = body ? 'POST' : 'GET',
+    personal = false, method = body ? 'POST' : 'GET', delivery?: ChatDelivery,
   ): Promise<T> {
     const abort = new AbortController();
     const cancel = () => abort.abort();
@@ -63,14 +82,20 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
     let expired = false;
     const timer = setTimeout(() => { expired = true; abort.abort(); }, timeout);
     try {
-      const response = await transport(url, {
+      const requestHeaders = headers(personal, !!body);
+      if (delivery) requestHeaders.Accept = 'text/event-stream, application/json';
+      const response = await (delivery?.transport ?? transport)(url, {
         method,
-        headers: headers(personal, !!body),
+        headers: requestHeaders,
         body: body ? JSON.stringify(body) : undefined,
         signal: abort.signal,
         redirect: 'error',
       });
       if (signal?.aborted) throw new AppError('cancelled');
+      if (delivery && response.ok && isChatStream(response.headers.get('Content-Type'))) {
+        try { return schema.parse(await readChatEvents(response, delivery.receive)); }
+        catch { throw new AppError('chat_interrupted'); }
+      }
       if (!response.ok && url.startsWith(addresses.java + '/api/v1/cpdaily/')) {
         const payload = await response.json().catch(() => null);
         const messages: Record<string, string> = {
@@ -181,9 +206,9 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
       return parsed.data;
     } catch (error) {
       if (signal?.aborted) throw new AppError('cancelled');
-      if (expired) throw new AppError('timeout');
+      if (expired) throw new AppError(delivery ? 'chat_interrupted' : 'timeout');
       if (error instanceof AppError) throw error;
-      throw new AppError('network');
+      throw new AppError(delivery ? 'chat_interrupted' : 'network');
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', cancel);
@@ -564,9 +589,11 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
     },
     /** Submit a question to the fixed Agent route and preserve semantic clarification statuses. */
     async ask(question: string, sessionId: string, signal?: AbortSignal, image?: string,
-      progress?: (percent: number) => void, draftTime?: wire.DraftTimePatch, draftAction?: wire.DraftAction): Promise<wire.Chat> {
-      const result = image ? await sendImage({ question, session_id: sessionId, image }, signal, progress) : await request(addresses.agent + '/api/v1/agent/chat', wire.chat, timeouts.agent, signal,
-        { question, session_id: sessionId, draft_time: draftTime, draft_action: draftAction }, true);
+      progress?: (percent: number) => void, draftTime?: wire.DraftTimePatch, draftAction?: wire.DraftAction,
+      delivery?: ChatDelivery): Promise<wire.Chat> {
+      const result = image ? await sendImage({ question, session_id: sessionId, image }, signal, progress, delivery)
+        : await request(addresses.agent + '/api/v1/agent/chat', wire.chat, delivery ? 68_000 : timeouts.agent, signal,
+          { question, session_id: sessionId, draft_time: draftTime, draft_action: draftAction }, true, 'POST', delivery);
       const citations = new Map(result.citations.map(reference => [reference.notice_id, reference]));
       const ids = new Set(result.notices.map(item => item.id));
       const publicUrls = new Set(result.public_sources.map(source => source.url));

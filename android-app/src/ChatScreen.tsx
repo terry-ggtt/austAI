@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Image, Keyboard, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
+import { fetch as eventFetch } from 'expo/fetch';
 import { AiCharacter, type AiMood } from './AiCharacter';
 import { MotionPressable, MotionSurface } from './motion';
 import { CourseOperationCard } from './CourseOperationCard';
@@ -10,6 +11,8 @@ import { CourseClarifyModal, type ClarifyTarget } from './CourseClarifyModal';
 import type { Platform } from './PlatformLogin';
 import { answerNarrative, errorMessage, type CampusApi } from './api';
 import type { CampusCard, Chat, LeaveAction } from './contracts';
+import type { ChatEvent } from './chatEvents';
+import { AppError } from './network';
 import { LinkCard, StatusBadge } from './campusUi';
 import { RecommendedActivityCard } from './ActivitiesScreen';
 import { visibleCampusCards } from './activityPresentation';
@@ -31,10 +34,16 @@ const prompts: readonly { text: string; tag: string; icon: Parameters<typeof Ico
 type Attachment = { uri: string; content: string };
 type Turn = { id: number; question: string; attachment?: Attachment; draftTime?: import("./contracts").DraftTimePatch;
   draftAction?: import("./contracts").DraftAction } & (
-  { status: 'waiting' }
+  { status: 'waiting'; stage?: Extract<ChatEvent, { type: 'status' }>['stage']; delta?: string; cards?: CampusCard[]; streamError?: string }
   | { status: 'answered'; data: Chat }
-  | { status: 'error'; message: string }
+  | { status: 'error'; message: string; interrupted?: boolean }
 );
+
+const stageLabel = {
+  accepted: '服务器已接收请求', model: '正在理解请求', composing: '正在整理核验结果',
+  vision: '正在识别图片', public_read: '正在查询公开来源',
+  campus_read: '正在读取校园数据', campus_write: '正在提交并核对结果',
+};
 
 /** Returns a new opaque chat identifier for a conversation in the current application session. */
 export function newConversationId() {
@@ -106,8 +115,9 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
     active.controller.abort();
     setPending(false);
     setUpload(undefined);
-    setTurns(previous => previous.map(turn => turn.id === active.id ? { ...turn, status: 'error',
-      message: turn.draftAction ? '已停止等待。操作可能已经提交，请先核对草稿或课表。' : message } : turn));
+    setTurns(previous => previous.map(turn => turn.id === active.id ? { ...turn, status: 'error', interrupted: true,
+      message: turn.draftAction || turn.status === 'waiting' && turn.stage === 'campus_write'
+        ? '已停止等待。操作可能已经提交，请先核对草稿或课表。' : message } : turn));
   }
 
   /** Select or photograph an image and retain its preview until sent or removed. */
@@ -164,7 +174,18 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
     try {
       const data = await api.ask(text, chatId ?? conversation.current, controller.signal, image?.content, percent => {
         if (!controller.signal.aborted) setUpload(percent);
-      }, draftTime, draftAction);
+      }, draftTime, draftAction, { transport: eventFetch, receive: event => {
+        if (controller.signal.aborted || request.current?.controller !== controller) return;
+        setTurns(previous => previous.map(turn => {
+          if (turn.id !== id || turn.status !== 'waiting') return turn;
+          switch (event.type) {
+            case 'status': return { ...turn, stage: event.stage };
+            case 'delta': return { ...turn, delta: (turn.delta ?? '') + event.text };
+            case 'card': return { ...turn, cards: [...(turn.cards ?? []), event.card].slice(0, 12) };
+            case 'error': return { ...turn, streamError: event.message };
+          }
+        }));
+      } });
       if (!controller.signal.aborted) {
         if (data.course_changed_on) onCourseSaved(data.course_changed_on);
         if (data.course_task?.changed_on) onCourseSaved(data.course_task.changed_on);
@@ -183,7 +204,9 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
       }
     } catch (error) {
       if (!controller.signal.aborted) {
-        setTurns(previous => previous.map(turn => turn.id === id ? { ...waiting, status: 'error', message: errorMessage(error) } : turn));
+        const interrupted = error instanceof AppError && error.kind === 'chat_interrupted';
+        setTurns(previous => previous.map(turn => turn.id === id
+          ? { ...waiting, status: 'error', message: errorMessage(error), interrupted } : turn));
       }
     } finally {
       if (!controller.signal.aborted) { setPending(false); setUpload(undefined); }
@@ -204,8 +227,9 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
     : speakingPulse ? 'speaking'
     : 'idle';
 
-  const statusLine = pending ? (latestTurn?.draftAction ? '正在提交并核对草稿…' : '正在等待回复…')
-    : latestTurn?.status === 'error' ? (latestTurn.draftAction ? '操作结果待核对' : '刚才的查询遇到问题，可点击重试')
+  const statusLine = latestTurn?.status === 'waiting' && latestTurn.stage ? stageLabel[latestTurn.stage]
+    : pending ? '正在等待回复…'
+    : latestTurn?.status === 'error' ? (latestTurn.draftAction || latestTurn.interrupted ? '结果待核对' : '刚才的查询遇到问题，可点击重试')
     : latestTurn?.status === 'answered' ? '已回复'
     : '在线 · 课表、二课、公告与校园服务';
 
@@ -300,12 +324,19 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
             {turn.attachment && <Image source={{ uri: turn.attachment.uri }} style={s.thumbnail} accessibilityLabel="已发送图片" />}
             <Text selectable style={s.questionText}>{turn.question}</Text>
           </View>
-          {turn.status === 'waiting' && <StatusBox title={turn.attachment && upload !== undefined && upload < 100
-            ? '上传图片 ' + upload + '%' : '正在等待服务器回复'} busy
-            action={{ title: '停止等待', run: () => cancel('本次查询已取消。') }} />}
-          {turn.status === 'error' && <StatusBox title={turn.draftAction ? '操作结果待核对' : '查询失败'} action={turn.draftAction
+          {turn.status === 'waiting' && <>
+            <StatusBox title={turn.attachment && upload !== undefined && upload < 100 ? '上传图片 ' + upload + '%'
+              : turn.stage ? stageLabel[turn.stage] : '正在等待服务器回复'} busy
+              action={{ title: '停止等待', run: () => cancel('已停止等待，涉及提交时请查看对应页面的最新状态。') }} />
+            {(turn.delta || turn.streamError || turn.cards?.length) ? <View style={s.answer}>
+              {turn.delta && <ChatMarkdown value={turn.delta} official={new Set()} />}
+              {turn.streamError && <Text style={styles.subtitle}>{turn.streamError}</Text>}
+              {turn.cards?.map((card, index) => <Text key={card.id + ':' + index} style={styles.subtitle}>{card.title}</Text>)}
+            </View> : null}
+          </>}
+          {turn.status === 'error' && <StatusBox title={turn.draftAction || turn.interrupted ? '结果待核对' : '查询失败'} action={turn.draftAction
             ? { title: '核对草稿', run: () => { void send('继续加课草稿'); } }
-            : { title: '重试', run: () => { void send(turn.question, turn.id, turn.attachment, false, turn.draftTime); } }}>
+            : turn.interrupted ? undefined : { title: '重试', run: () => { void send(turn.question, turn.id, turn.attachment, false, turn.draftTime); } }}>
             {turn.message}
           </StatusBox>}
           {turn.status === 'answered' && <>

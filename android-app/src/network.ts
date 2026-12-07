@@ -12,7 +12,7 @@ export type Connection = {
 export type Endpoints = { java: string; agent: string };
 
 type ErrorKind = 'config' | 'network' | 'timeout' | 'server' | 'missing' | 'response' | 'cancelled'
-  | 'authentication' | 'forbidden' | 'rate_limited' | 'binding' | 'expired' | 'selection';
+  | 'authentication' | 'forbidden' | 'rate_limited' | 'binding' | 'expired' | 'selection' | 'chat_interrupted';
 const messages: Record<ErrorKind, string> = {
   config: '服务地址未配置或不符合当前连接方式。请检查应用的连接配置。',
   network: '无法连接服务。请检查网络和端口转发后重试。',
@@ -21,6 +21,7 @@ const messages: Record<ErrorKind, string> = {
   missing: '这条公告已无法读取。',
   response: '服务返回了无法识别的数据，请稍后重试。',
   cancelled: '',
+  chat_interrupted: '连接已中断，暂时无法核对本次结果。如涉及提交，请先到对应页面查看状态。',
   authentication: '访问凭据无效，请核对账号和密码。',
   forbidden: '当前账号或网络无权访问此服务。',
   rate_limited: '请求过于频繁，请稍后重试。',

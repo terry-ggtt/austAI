@@ -17,6 +17,33 @@ from conftest import API, NOW
 from test_deepseek import BEARER, USAGE, settings, tool
 
 
+def test_negotiated_chat_stream_emits_real_java_progress_and_a_single_final_result():
+    calls = []
+
+    def java(request):
+        calls.append(request.headers["X-Request-ID"])
+        assert request.url.path == "/api/v1/academic/timetable"
+        return httpx.Response(200, json={"status": "READY", "courses": [{
+            "id": 12, "course": {"courseName": "合成课程", "date": "2026-11-20",
+                                  "startTime": "10:00", "endTime": "11:00"},
+        }]})
+
+    with TestClient(create_app(settings(), java_transport=httpx.MockTransport(java), clock=lambda: NOW)) as client:
+        res = client.post(API, json={"question": "今天有什么课"}, headers={
+            "Authorization": BEARER, "Accept": "text/event-stream, application/json",
+        })
+        frames = [(kind.removeprefix("event: "), json.loads(data.removeprefix("data: ")))
+                  for part in res.text.strip().split("\n\n") if not part.startswith(":")
+                  for kind, data in [part.splitlines()]]
+        assert res.headers["x-accel-buffering"] == "no"
+        assert [kind for kind, _ in frames] == ["status", "status", "delta", "card", "done"]
+        assert frames[1][1] == {"stage": "campus_read"}
+        assert frames[3][1]["title"] == "合成课程"
+        assert frames[-1][1]["response"]["request_id"] == calls[0] == res.headers["x-request-id"]
+        legacy = client.post(API, json={"question": "今天有什么课"}, headers={"Authorization": BEARER})
+        assert legacy.json()["campus_cards"][0]["title"] == "合成课程" and len(calls) == 2
+
+
 @pytest.mark.parametrize("question,start,end", [
     ("今天有什么课", "2026-11-20", "2026-11-20"),
     ("帮我看看明天的课表", "2026-11-21", "2026-11-21"),

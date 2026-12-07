@@ -1,7 +1,7 @@
 """Offline gateway tests using local synthetic upstreams; no Docker or school access."""
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
+from threading import Event, Thread
 import unittest
 import hotspot_test as app
 
@@ -84,6 +84,40 @@ class HotspotTests(unittest.TestCase):
                 response.read()
                 self.assertEqual(len(Upstream.calls), 1)
             finally:
+                client.close()
+                gateway.shutdown()
+                upstream.shutdown()
+
+
+    def test_stream_progress_is_forwarded_before_upstream_finishes(self):
+        finish = Event()
+        first = b'event: status\ndata: {"stage":"campus_read"}\n\n'
+        final = b'event: done\ndata: {}\n\n'
+
+        class EventUpstream(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream')
+                self.end_headers()
+                self.wfile.write(first)
+                self.wfile.flush()
+                if finish.wait(5):
+                    self.wfile.write(final)
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), EventUpstream) as upstream, ThreadingHTTPServer(('127.0.0.1', 0), app.Gateway) as gateway:
+            gateway.state = {'agent_port': upstream.server_port}
+            gateway.allowed = app.routes()
+            Thread(target=upstream.serve_forever, daemon=True).start()
+            Thread(target=gateway.serve_forever, daemon=True).start()
+            client = HTTPConnection('127.0.0.1', gateway.server_port, timeout=3)
+            try:
+                client.request('POST', '/api/v1/agent/chat', b'{}', {'Accept': 'text/event-stream'})
+                response = client.getresponse()
+                self.assertEqual(response.read(len(first)), first)
+                finish.set()
+                self.assertEqual(response.read(), final)
+            finally:
+                finish.set()
                 client.close()
                 gateway.shutdown()
                 upstream.shutdown()

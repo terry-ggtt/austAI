@@ -76,13 +76,28 @@ class Gateway(BaseHTTPRequestHandler):
             return self.reply(413, b'{"code":"BODY_TOO_LARGE"}')
         headers = {key: self.headers[key] for key in ('Authorization', 'Content-Type', 'Accept') if self.headers.get(key)}
         connection = HTTPConnection('127.0.0.1', port, timeout=70)
+        streaming = False
         try:
             body = self.rfile.read(length) if length else None
             connection.request(self.command, path.path + ('?' + path.query if path.query else ''), body=body, headers=headers)
             response = connection.getresponse()
-            self.reply(response.status, response.read(), response.getheader('Content-Type', 'application/json'))
+            content_type = response.getheader('Content-Type', 'application/json')
+            if content_type.split(';', 1)[0].lower() == 'text/event-stream':
+                streaming = True
+                self.close_connection = True
+                self.send_response(response.status)
+                self.send_header('Content-Type', content_type)
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Connection', 'close')
+                self.end_headers()
+                while piece := response.read1(8192):
+                    self.wfile.write(piece)
+                    self.wfile.flush()
+            else:
+                self.reply(response.status, response.read(), content_type)
         except (OSError, TimeoutError, HTTPException):
-            self.reply(502, b'{"code":"UPSTREAM_UNAVAILABLE"}')
+            if not streaming:
+                self.reply(502, b'{"code":"UPSTREAM_UNAVAILABLE"}')
         finally:
             connection.close()
 

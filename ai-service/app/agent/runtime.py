@@ -28,7 +28,7 @@ from app.agent.deepseek import Context as DeepSeekContext, direct_read
 from app.agent.memory import NOTE_SAVE, memory_read_requested, read_memories, reply_preference
 from app.agent.services import SHANGHAI, Context as ServiceContext, PrivateCampus, ToolError, is_private_service
 from app.agent.state import Context
-from app.agent.telemetry import Turn, event, storage_failure
+from app.agent.telemetry import Turn, event, report_progress, storage_failure
 from app.agent.vision import ImageRequest, MAX_BODY_BYTES, VisionFailure, VisionProvider, clean_image
 from app.clients.java import JavaClient
 from app.clients.model import Composer, ModelBudget, ModelError
@@ -545,6 +545,7 @@ class AgentRuntime:
                 if service is None:
                     return error_response(request_id, body.session_id, "PUBLIC_TOOLS_DISABLED", "联网查询暂未启用。")
                 started = perf_counter()
+                report_progress("public_read")
                 found = await service.lookup(call, request_id, body.session_id, clock(), last_weather)
                 event("agent.public", stage=call.kind, result=found.outcome, started=started)
                 return await summarize_public(chat_model, call, found) if digest else found
@@ -709,6 +710,7 @@ class AgentRuntime:
                 except ModelError:
                     raise VisionFailure("MODEL_BUDGET_EXHAUSTED") from None
                 started = perf_counter()
+                report_progress("vision")
                 if PHOTO_COURSE.search(image_request.question) or course_workflow.handles(image_request.question, None):
                     groups = await until_disconnect(disconnected, self.vision.recognize(image, image_request.question))
                 else:

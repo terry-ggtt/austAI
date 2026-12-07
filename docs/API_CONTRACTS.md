@@ -13,6 +13,8 @@
 
 `POST /api/v1/agent/chat`，定义：[main.create_app](../ai-service/app/main.py)、[ChatRequest/ChatResponse](../ai-service/app/schemas.py)。
 
+文字和图片聊天可用 `Accept: text/event-stream, application/json` 协商事件流。服务返回 `status`（实际执行阶段）、`delta`（已核验答复段落）、`card`（已校验校园卡片）或 `error`，最后用 `done` 携带原有 ChatResponse 及逻辑状态码。普通 JSON 仍使用原 HTTP 状态码。旧服务返回 JSON 时消费同一请求的响应，流断开或缺少 `done` 时不自动补发。取消等待后涉及写操作应回查对应业务结果。
+
 输入 `question`：去首尾空白后1–1000字符；可选 `session_id`：1–128位字母数字或 `._-`。额外字段禁止；不接受用户自报身份。输出核心为 `answer/outcome/request_id/coverage`，并可带notices、citations、warnings、campus_cards、course_draft、classroom_query、tool_status；字段精确定义以schema为准。错误也返回结构化响应；HTTP 200本身不证明工具操作成功，要读outcome/状态。独立意图结构是内部契约，不是额外公开API。
 
 当前聊天端点返回完整 JSON。二课推荐通过 `activity_queries[]` 返回核验统计并通过 `campus_cards[]` 返回允许展示的活动。官方竞赛仍使用 `notices[]` 和 `citations[]`，其中 `deadline` 和 `registration_status` 记录正文证据和截止状态。

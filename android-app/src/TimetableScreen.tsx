@@ -7,6 +7,7 @@ import { Button, colors, Heading, IconButton, StatusBox, styles } from './ui';
 import { ManualCourseEditor } from './ManualCourse';
 import { examStatus, type Exam } from './examPresentation';
 import { courseAccent, swipeWeek, timetableRows } from './timetableGrid';
+import type { TimetableCache } from './timetableCache';
 
 /**
  * @param props Displayed Monday, actual course occurrences and detail opener.
@@ -76,9 +77,11 @@ export const TimetableGrid = memo(function TimetableGrid({ start, rows, exams, o
 });
 
 /** Reads the current term locally and queues school refresh only after the sync button is pressed. */
-export function TimetableScreen({ api, signed, active, authorize, open, addedDate, refreshVersion, exams, onScrollActivity, onEditorVisibility }: {
+export function TimetableScreen({ api, signed, active, authorize, open, addedDate, refreshVersion, exams, onScrollActivity, onEditorVisibility,
+  cache: deviceCache, owner, offline = false }: {
   api: CampusApi; signed: boolean; active: boolean; authorize: () => void; open: (id: string) => void; addedDate?: string; refreshVersion?: number;
   exams: Exam[]; onScrollActivity?: () => void; onEditorVisibility?: (visible: boolean) => void;
+  cache: TimetableCache; owner?: string; offline?: boolean;
 }) {
   const [start, setStart] = useState(monday);
   const [adding, setAdding] = useState(false);
@@ -91,14 +94,27 @@ export function TimetableScreen({ api, signed, active, authorize, open, addedDat
   const [feedback, setFeedback] = useState('');
   const [showWeeks, setShowWeeks] = useState(false);
   const end = shiftDay(start, 6);
-  const sync = useCampusRead(signed && active, api.syncState);
+  const sync = useCampusRead(signed && active && !offline, api.syncState);
+  const [cached, setCached] = useState<Awaited<ReturnType<TimetableCache['read']>>>();
+  useEffect(() => {
+    if (!active || !owner) return;
+    let disposed = false;
+    void deviceCache.read(owner).then(value => {
+      if (disposed) return;
+      setCached(value);
+      if (offline && value?.weeks[0]) setStart(current =>
+        value.weeks.some(week => week.start === current) ? current : value.weeks[0].start);
+    });
+    return () => { disposed = true; };
+  }, [active, deviceCache, offline, owner]);
   const [lastSnapshot, setLastSnapshot] = useState<Awaited<ReturnType<CampusApi['syncState']>>>();
   useEffect(() => {
     if (sync.state.type === 'ready') setLastSnapshot(sync.state.data);
   }, [sync.state]);
-  const snapshot = sync.state.type === 'ready' ? sync.state.data : lastSnapshot;
+  const live = sync.state.type === 'ready' ? sync.state.data : lastSnapshot;
+  const snapshot = live ?? (cached?.owner === owner ? cached?.sync : undefined);
   const term = snapshot?.term;
-  const inProgress = snapshot?.status === 'WAITING' || snapshot?.status === 'RUNNING';
+  const inProgress = live?.status === 'WAITING' || live?.status === 'RUNNING';
   const semester = term?.id;
   const revision = [semester, snapshot?.lastSyncedAt, refreshVersion].join(':');
   type WeekData = Awaited<ReturnType<CampusApi['timetable']>>;
@@ -108,14 +124,25 @@ export function TimetableScreen({ api, signed, active, authorize, open, addedDat
     const saved = cache.current.get(cacheKey);
     if (saved) return { cacheKey, data: saved };
     const data = await api.timetable(start, end, semester ?? undefined, signal);
-    if (!signal.aborted && data.status !== 'SYNC_STALE') cache.current.set(cacheKey, data);
+    if (!signal.aborted && data.status !== 'SYNC_STALE') {
+      cache.current.set(cacheKey, data);
+      if (owner && live?.term) {
+        void deviceCache.save(owner, start, live, data, signal).catch(() => {});
+      }
+    }
     return { cacheKey, data };
-  }, [api, start, end, semester, cacheKey]);
-  const read = useCampusRead(signed && active && !!term, load);
+  }, [api, start, end, semester, cacheKey, deviceCache, owner, live]);
+  const read = useCampusRead(signed && active && !!live?.term && !offline, load);
   const retryRead = read.retry;
   const retry = useCallback(() => { cache.current.clear(); retryRead(); }, [retryRead]);
-  const currentWeek = cache.current.get(cacheKey) ?? (read.state.type === 'ready' && read.state.data.cacheKey === cacheKey
+  const liveWeek = cache.current.get(cacheKey) ?? (read.state.type === 'ready' && read.state.data.cacheKey === cacheKey
     ? read.state.data.data : undefined);
+  const denied = [sync.state, read.state].some(state => state.type === 'error'
+    && (state.kind === 'authentication' || state.kind === 'forbidden'));
+  const diskWeek = !denied && cached?.owner === owner && cached?.sync.term?.id === term?.id
+    ? cached?.weeks.find(week => week.start === start) : undefined;
+  const showCached = !!diskWeek && (!liveWeek || liveWeek.status === 'SYNC_STALE');
+  const currentWeek = denied ? undefined : showCached ? diskWeek.data : liveWeek;
   const examWeeks = useMemo(() => exams.map(exam => monday(exam.day)).sort(), [exams]);
   const emptyCourses = useMemo<CourseOccurrence[]>(() => [], []);
   const [now, setNow] = useState(Date.now);
@@ -126,7 +153,7 @@ export function TimetableScreen({ api, signed, active, authorize, open, addedDat
     return () => clearInterval(timer);
   }, [active, exams.length]);
   useEffect(() => {
-    if (!active || !term || !currentWeek) return;
+    if (!active || offline || !term || !live?.term || !liveWeek) return;
     const controller = new AbortController();
     for (const key of cache.current.keys()) if (!key.startsWith(revision + '/')) cache.current.delete(key);
     for (const day of [shiftDay(start, -7), shiftDay(start, 7)]) {
@@ -137,7 +164,7 @@ export function TimetableScreen({ api, signed, active, authorize, open, addedDat
       }).catch(() => {});
     }
     return () => controller.abort();
-  }, [api, active, term, currentWeek, start, semester, revision]);
+  }, [api, active, offline, term, live?.term, liveWeek, start, semester, revision]);
   const retryStatus = sync.retry;
 
   useEffect(() => {
@@ -193,7 +220,7 @@ export function TimetableScreen({ api, signed, active, authorize, open, addedDat
   return <View style={styles.root} testID="timetable-screen">
     <ScrollView contentContainerStyle={signed ? s.scheduleContent : styles.content} keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false} onScrollBeginDrag={onScrollActivity}
-      refreshControl={signed ? <RefreshControl refreshing={sync.state.type === 'loading'} onRefresh={() => { retryStatus(); retry(); }} colors={[colors.forest]} /> : undefined}>
+      refreshControl={signed && !offline ? <RefreshControl refreshing={sync.state.type === 'loading'} onRefresh={() => { retryStatus(); retry(); }} colors={[colors.forest]} /> : undefined}>
       {!signed ? <>
         <Heading title="我的课表" subtitle="教务平台 · 以实际排课日期为准" />
         <StatusBox title="连接教务后查看课表" testID="timetable-auth" action={{ title: '登录与授权', run: authorize }}>课表仅对本人开放。</StatusBox>
@@ -205,13 +232,15 @@ export function TimetableScreen({ api, signed, active, authorize, open, addedDat
               {`${start.slice(5)} – ${end.slice(5)}${week != null && week === term?.currentWeek ? ' · 本周' : ''}${term?.name ? ' · ' + term.name : ''}`}
             </Text>
           </View>
-          <IconButton label="同步课表" name="refresh" testID="sync-current-schedule" disabled={syncing || inProgress} onPress={() => { void refreshSchool(); }} />
-          <IconButton label="添加课程" name="add" testID="add-course" disabled={!term} onPress={() => setAdding(true)} />
+          {!offline && <IconButton label="同步课表" name="refresh" testID="sync-current-schedule" disabled={syncing || inProgress} onPress={() => { void refreshSchool(); }} />}
+          {!offline && <IconButton label="添加课程" name="add" testID="add-course" disabled={!term || denied} onPress={() => setAdding(true)} />}
           <IconButton label="选择教学周" name="calendar-outline" testID="choose-week" disabled={!canMove} onPress={() => setShowWeeks(!showWeeks)} />
         </View>
 
         <View style={s.statusLine}>
-          <StatusBadge text={syncMessage(snapshot?.errorCode ?? snapshot?.status ?? 'WAITING')} warning={snapshot?.status === 'FAILED'} />
+          <StatusBadge text={showCached ? '设备缓存 · ' + new Date(diskWeek.cachedAt).toLocaleString()
+            : offline ? '该周暂无设备缓存' : syncMessage(snapshot?.errorCode ?? snapshot?.status ?? 'WAITING')}
+            warning={showCached || snapshot?.status === 'FAILED'} />
           <Text style={s.syncTime}>左右滑动切换教学周 · 最近同步 {sourceTime(snapshot?.lastSyncedAt) || '尚无记录'}</Text>
         </View>
 
@@ -225,11 +254,13 @@ export function TimetableScreen({ api, signed, active, authorize, open, addedDat
           </View>
         </Panel></View>}
         {sync.state.type === 'error' && <ReadError error={sync.state.message} retry={retryStatus} />}
-        {term && !currentWeek && read.state.type !== 'error' && <StatusBox title={inProgress ? '正在逐周同步课表' : '读取教务课表'} busy />}
+        {!offline && term && !currentWeek && read.state.type !== 'error' && <StatusBox title={inProgress ? '正在逐周同步课表' : '读取教务课表'} busy />}
         {read.state.type === 'error' && <ReadError error={read.state.message} retry={retry} />}
         {(currentWeek || exams.length > 0) && <>
           {currentWeek?.status === 'SYNC_STALE' && <StatusBadge text="数据尚未核验或已过期，不能确认无课" warning />}
-          {!inProgress && currentWeek?.status === 'NO_DATA' && <Text style={[styles.subtitle, { paddingHorizontal: 8 }]}>该周已同步，教务平台暂无课程记录</Text>}
+          {!inProgress && currentWeek?.status === 'NO_DATA' && <Text style={[styles.subtitle, { paddingHorizontal: 8 }]}>
+            {showCached ? '上次同步时，该周没有课程记录。' : '该周已同步，教务平台暂无课程记录'}
+          </Text>}
           <View {...gesture.panHandlers}>
             <TimetableGrid start={start} rows={currentWeek?.courses ?? emptyCourses} exams={exams} open={open} now={now} />
           </View>
