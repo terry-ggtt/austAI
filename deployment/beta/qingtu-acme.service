@@ -1,0 +1,6 @@
+[Unit]
+Description=Renew QingTu public IP certificate and reload the verified nginx configuration
+After=network-online.target docker.service
+[Service]
+Type=oneshot
+ExecStart=/opt/qingtu-certbot/bin/certbot renew --cert-name qingtu-beta-ip --non-interactive --deploy-hook /opt/aust-ai/beta/reload-ip-cert.sh

@@ -1,0 +1,10 @@
+node_modules/
+.expo/
+android/
+ios/
+dist/
+artifacts/
+.env
+.env.local
+__pycache__/
+.phone-build/

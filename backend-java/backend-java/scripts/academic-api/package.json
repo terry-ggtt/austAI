@@ -1,0 +1,16 @@
+{
+  "name": "aust-academic-api-tools",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test *.test.mjs",
+    "catalog": "node cli.mjs"
+  },
+  "engines": {
+    "node": "^22.18.0 || >=24.11.0"
+  },
+  "dependencies": {
+    "@babel/parser": "8.1.2",
+    "@babel/traverse": "8.1.2"
+  }
+}

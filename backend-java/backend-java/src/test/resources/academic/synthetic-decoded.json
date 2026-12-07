@@ -1,0 +1,82 @@
+[
+  {
+    "course_code": "TEST-CS",
+    "course_name": "Synthetic Course",
+    "date": "2026-11-09",
+    "start_time": "08:00",
+    "end_time": "09:40",
+    "start_unit": 1,
+    "end_unit": 2,
+    "lesson_id": 900001,
+    "lesson_no": "TEST-ONLY",
+    "rooms": [
+      {
+        "id": 101,
+        "code": "TEST-R1",
+        "name": "Test Room A",
+        "building": "Test Building",
+        "address": "Synthetic address"
+      },
+      {
+        "id": 102,
+        "code": "TEST-R2",
+        "name": "Test Room B"
+      }
+    ],
+    "teachers": [
+      {
+        "id": 201,
+        "code": "TEST-T1",
+        "name": "Test Teacher A"
+      },
+      {
+        "id": 202,
+        "code": "TEST-T2",
+        "name": "Test Teacher B"
+      }
+    ],
+    "weeks": "UNINTERPRETED_TEST_VALUE",
+    "weekstate": "UNINTERPRETED_TEST_VALUE",
+    "teachclass_std_count": 20
+  },
+  {
+    "course_code": "TEST-CS",
+    "course_name": "Synthetic Course",
+    "date": "2026-11-23",
+    "start_time": "08:00",
+    "end_time": "09:40",
+    "start_unit": 1,
+    "end_unit": 2,
+    "lesson_id": 900001,
+    "lesson_no": "TEST-ONLY",
+    "rooms": [
+      {
+        "id": 101,
+        "code": "TEST-R1",
+        "name": "Test Room A",
+        "building": "Test Building",
+        "address": "Synthetic address"
+      },
+      {
+        "id": 102,
+        "code": "TEST-R2",
+        "name": "Test Room B"
+      }
+    ],
+    "teachers": [
+      {
+        "id": 201,
+        "code": "TEST-T1",
+        "name": "Test Teacher A"
+      },
+      {
+        "id": 202,
+        "code": "TEST-T2",
+        "name": "Test Teacher B"
+      }
+    ],
+    "weeks": "UNINTERPRETED_TEST_VALUE",
+    "weekstate": "UNINTERPRETED_TEST_VALUE",
+    "teachclass_std_count": 20
+  }
+]

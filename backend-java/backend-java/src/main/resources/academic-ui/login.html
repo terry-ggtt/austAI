@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>AUST AI · 教务与第二课堂测试</title>
+    <style>
+        body { font: 16px/1.6 system-ui, sans-serif; background: #f4f7fb; color: #172b45; max-width: 1100px; margin: 32px auto; padding: 0 18px; }
+        main, section { background: white; padding: 24px; border-radius: 14px; margin-bottom: 20px; }
+        h1, h2 { margin-top: 0; } h2 { font-size: 21px; }
+        label { display: block; margin: 12px 0; }
+        input, select { display: block; padding: 10px; border: 1px solid #a8b6c8; border-radius: 6px; max-width: 100%; box-sizing: border-box; width: 300px; font: inherit; }
+        button { padding: 10px 18px; background: #1760bc; color: white; border: 0; border-radius: 8px; margin: 4px 8px 4px 0; cursor: pointer; font: inherit; }
+        button:disabled { opacity: .55; cursor: not-allowed; }
+        button.secondary { background: #e8eef6; color: #172b45; }
+        table { width: 100%; border-collapse: collapse; margin: 12px 0; }
+        th, td { text-align: left; padding: 10px; border-bottom: 1px solid #ddd; vertical-align: top; }
+        .hint { color: #526478; } .fields { display: flex; gap: 20px; flex-wrap: wrap; }
+        .scroll { overflow: auto; } [role=status] { white-space: pre-wrap; }
+        .result:empty { display: none; } .result { margin-top: 16px; }
+        pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #f4f7fb; padding: 14px; border-radius: 8px; max-height: 450px; overflow: auto; }
+        details { margin: 12px 0; } summary { cursor: pointer; } nav a { display: inline-block; margin: 0 16px 8px 0; color: #1760bc; }
+        @media (max-width: 600px) { main, section { padding: 16px; } body { padding: 0 10px; } th, td { padding: 8px; } }
+    </style>
+</head>
+<body>
+<main>
+    <h1>AUST AI 本地测试</h1>
+    <p class="hint">仅供本人在本机测试。先登录，再手动查询下方功能。本页不持久保存密码、登录凭证或成绩；刷新后需要重新登录。</p>
+    <nav aria-label="功能导航"><a href="#second-section">第二课堂</a><a href="#campus-section">校区与教学楼</a><a href="#availability-section">空闲节次查询</a><a href="#plan-section">培养方案</a><a href="#holiday-section">校历假期</a><a href="#grade-section">个人成绩</a></nav>
+    <form id="login" autocomplete="off">
+        <div class="fields">
+            <label>学号<input id="student" required maxlength="64" autocomplete="off"></label>
+            <label>教务密码<input id="password" type="password" required maxlength="256" autocomplete="off"></label>
+        </div>
+        <details><summary>课表日期与学期选项（可留空）</summary><div class="fields">
+            <label>开始日期<input id="start" type="date"></label><label>结束日期<input id="end" type="date"></label>
+            <label>课表学期 ID<input id="semester" maxlength="32" placeholder="默认查询当前学期"></label>
+        </div></details>
+        <label>教学项目 ID（课表、培养方案、假期及成绩共用）<input id="project" maxlength="32" pattern="[A-Za-z0-9_\-]{1,32}" placeholder="单个项目可留空；多个项目需指定"></label>
+        <button id="submit" type="submit">登录并同步</button>
+        <button id="resync" type="button" data-auth disabled>再次同步课表</button>
+        <button id="logout" type="button" class="secondary" disabled>退出并清除页面数据</button>
+    </form>
+    <p id="status" role="status" aria-live="polite">等待登录。学校会话最多保留 10 分钟，过期后请重新登录。</p>
+    <details><summary>本次同步课表</summary><div class="scroll"><table><thead><tr><th>日期</th><th>时间</th><th>课程</th><th>教室</th><th>教师</th></tr></thead><tbody id="courses"></tbody></table></div></details>
+</main>
+<section id="second-section">
+    <h2>第二课堂测试</h2>
+    <p class="hint">先在上方登录 AUST AI，再输入第二课堂密码进行独立授权。两个平台的密码可能不同。活动和组织查询也需要第二课堂授权。所有查询由你点击发起。报名和取消需要再次确认；签到、上传等未确认接口暂不提供。</p>
+    <form id="second-login" autocomplete="off">
+        <div class="fields">
+            <label>当前学号<input id="second-student" readonly placeholder="登录 AUST AI 后自动填写"></label>
+            <label>第二课堂密码<input id="second-password" type="password" required maxlength="512" autocomplete="off"></label>
+        </div>
+        <button id="second-authorize" type="submit" data-auth disabled>登录第二课堂</button>
+        <button id="second-me" type="button" data-second="me" data-auth disabled>读取个人信息 / 检查已有授权</button>
+        <button id="second-disconnect" type="button" class="secondary" data-second="disconnect" data-auth disabled>删除本地第二课堂授权</button>
+    </form>
+    <p class="hint">删除授权只清除 AUST AI 保存的第二课堂会话，不会撤销学校端登录。退出上方应用会清除本页全部查询结果。</p>
+    <div class="fields">
+        <label>页码<input id="second-page" type="number" min="1" step="1" value="1"></label>
+        <label>每页条数<input id="second-size" type="number" min="1" max="100" step="1" value="10"></label>
+        <label>活动关键词<input id="second-search" maxlength="512" placeholder="可留空"></label>
+        <label>活动详情 ID（可从列表点击自动填写）<input id="second-activity-id" type="number" min="1" step="1" placeholder="先查询活动列表，再点击查看详情"></label>
+        <label>排名范围<select id="second-level"><option value="10">班级</option><option value="9">专业</option></select></label>
+    </div>
+    <p class="hint">查看详情：先点“查询活动列表”，再点对应活动行的“查看详情”。也可以手动填写该活动的 ID；留空时不能查询详情。</p>
+    <button id="second-activities" type="button" data-second="activities" data-auth disabled>查询活动列表</button>
+    <button id="second-detail" type="button" data-second="detail" data-auth disabled>查询活动详情</button>
+    <button id="second-organizations" type="button" data-second="organizations" data-auth disabled>查询组织机构</button>
+    <button id="second-transcript" type="button" data-second="transcript" data-auth disabled>查询我的成绩单</button>
+    <button id="second-rankings" type="button" data-second="rankings" data-auth disabled>查询排行榜</button>
+    <button id="second-self" type="button" data-second="self" data-auth disabled>查询我的排名</button>
+    <button id="second-config" type="button" data-second="config" data-auth disabled>查询学校配置</button>
+    <div class="fields">
+<label>我的活动状态<select id="second-category"><option value="all">全部</option><option value="pending">待报名</option><option value="enrolling">报名中</option><option value="upcoming">待开始</option><option value="ongoing">进行中</option><option value="ended">已结束</option><option value="cancelled">已取消（学校查询结果）</option></select></label>
+<label>活动分类 ID<input id="second-classify" type="number" min="0" step="1" placeholder="可留空"></label>
+<label>组织名称<input id="second-organization" maxlength="200" placeholder="可先查询组织列表"></label>
+<label>活动日期<input id="second-date" type="date"></label>
+</div>
+<button type="button" data-second="my-activities" data-auth disabled>我的活动</button>
+<button type="button" data-second="participant" data-auth disabled>参与状态</button>
+<button type="button" data-second="integrity" data-auth disabled>诚信值与规则</button>
+<button type="button" data-second="appeals" data-auth disabled>申诉记录</button>
+<button type="button" data-second="notices" data-auth disabled>消息通知</button>
+<button type="button" data-second="unread" data-auth disabled>未读数量</button>
+<button type="button" data-second="preflight" data-auth disabled>检查报名条件</button>
+<button type="button" data-second="enroll" data-auth disabled>确认报名所选活动</button>
+<button type="button" data-second="cancel" data-auth disabled>申请取消所选活动</button>
+<p class="hint">取消申请受理不等于审核通过。结果不明时先查询参与状态，请勿重复提交。非空报名材料格式尚待核实，请在学校官方平台办理。</p>
+<p id="second-status" role="status" aria-live="polite">请先在上方登录 AUST AI。</p>
+    <div id="second-result" class="result"></div>
+</section>
+<section id="campus-section">
+    <h2>校区与教学楼</h2><p class="hint">基础信息，不代表教室空闲状态。查询后可按校区筛选教学楼。</p>
+    <button id="load-campuses" type="button" data-auth disabled>查询校区与教学楼</button>
+    <label>校区筛选<select id="campus-filter" disabled><option value="">全部校区</option></select></label>
+    <p id="campus-status" role="status" aria-live="polite">登录后可查询。</p><div id="campus-result" class="result"></div>
+</section>
+<section id="availability-section">
+    <h2>教室占用与空闲节次</h2>
+    <p class="hint">先查询上方教学楼以获得可选 ID，再选择日期。节次留空可看全天；连续查询要求所选每节都空闲。只反映学校系统状态，不保证教室实际开放。</p>
+    <div class="fields">
+        <label>教学楼 ID<input id="availability-building" list="building-options" maxlength="100" placeholder="选择教学楼 ID，或手动输入"></label>
+        <label>查询日期<input id="availability-date" type="date"></label>
+        <label>开始节次<input id="availability-start" type="number" min="1" max="12" step="1" placeholder="留空看全天"></label>
+        <label>结束节次<input id="availability-end" type="number" min="1" max="12" step="1" placeholder="留空时仅查询开始节次"></label>
+        <label>楼层<input id="availability-floor" maxlength="32" placeholder="可留空"></label>
+        <label>最小容量<input id="availability-capacity" type="number" min="0" step="1" placeholder="可留空"></label>
+        <label>教室类型<input id="availability-type" maxlength="100" placeholder="例如：多媒体教室；可留空"></label>
+    </div>
+    <datalist id="building-options"></datalist>
+    <button id="load-availability" type="button" data-auth disabled>查询教室占用与空闲节次</button>
+    <p id="availability-status" role="status" aria-live="polite">登录后可查询。</p><div id="availability-result" class="result"></div>
+</section>
+<section id="plan-section">
+    <h2>我的培养方案</h2><p class="hint">保留学校返回的分组树与课程信息；计划学分不等于已修学分或毕业资格。</p>
+    <button id="load-plan" type="button" data-auth disabled>查询我的培养方案</button>
+    <p id="plan-status" role="status" aria-live="polite">登录后可查询。</p><div id="plan-result" class="result"></div>
+</section>
+<section id="holiday-section">
+    <h2>校历假期</h2><p class="hint">选择学期后查询。尚无非空假期样例，非空结果仅展示学校返回的数据。</p>
+    <button id="load-semesters" type="button" data-auth disabled>读取可用学期</button>
+    <label>假期查询学期 ID<input id="holiday-semester" list="semester-options" maxlength="32" placeholder="读取学期或手动输入" autocomplete="off"></label>
+    <datalist id="semester-options"></datalist>
+    <button id="load-holidays" type="button" data-auth disabled>查询该学期假期</button>
+    <p id="holiday-status" role="status" aria-live="polite">登录后可查询。</p><div id="holiday-result" class="result"></div>
+</section>
+<section id="grade-section">
+    <h2>我的成绩</h2><p class="hint">敏感个人数据，仅按需查询当前账号。保留非数字成绩与学校绩点，不自行换算或判定毕业资格。</p>
+    <button id="load-grades" type="button" data-auth disabled>查询我的成绩</button>
+    <p id="grade-status" role="status" aria-live="polite">登录后可查询。</p><div id="grade-result" class="result"></div>
+</section>
+<script src="/academic/app.js?v=20261118-full" defer></script>
+</body>
+</html>

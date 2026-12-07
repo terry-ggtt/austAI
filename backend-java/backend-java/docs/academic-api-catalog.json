@@ -1,0 +1,574 @@
+{
+  "schemaVersion": 2,
+  "reportedCount": 2,
+  "reportedEndpoints": [
+    {
+      "name": "classroom-rooms",
+      "path": "room/borrow/room/search",
+      "httpMethod": "POST",
+      "requestFields": [
+        "token",
+        "room_name"
+      ],
+      "conditionalFields": [],
+      "parametersComplete": false,
+      "module": "classroom",
+      "role": "UNKNOWN",
+      "writeOperation": "UNKNOWN",
+      "priority": "HIGH",
+      "status": "DISCOVERED",
+      "provenance": "USER_REPORTED_FRONTEND_CALL",
+      "sources": [
+        {
+          "file": "docs/classroom-request-evidence.md",
+          "line": 5,
+          "sha256": "4ae03386c1abc778a8124893dff326ff0cef201b6e073a1e488c13338ad9cbcd"
+        }
+      ],
+      "responseEvidence": null,
+      "unknowns": [
+        "FULL_METHOD_SOURCE",
+        "REQUIREDNESS",
+        "WIRE_ENCODING",
+        "PAGINATION_SEMANTICS",
+        "RESPONSE_SCHEMA",
+        "STUDENT_PERMISSION",
+        "COVERAGE"
+      ]
+    },
+    {
+      "name": "classroom-occupancy-page",
+      "path": "room/borrow/occupancy/page-search",
+      "httpMethod": "POST",
+      "requestFields": [
+        "token",
+        "start_date",
+        "end_date",
+        "room_id",
+        "room_name",
+        "page_no",
+        "page_size"
+      ],
+      "conditionalFields": [],
+      "parametersComplete": false,
+      "module": "classroom",
+      "role": "UNKNOWN",
+      "writeOperation": "UNKNOWN",
+      "priority": "HIGH",
+      "status": "DISCOVERED",
+      "provenance": "USER_REPORTED_FRONTEND_CALL",
+      "sources": [
+        {
+          "file": "docs/classroom-request-evidence.md",
+          "line": 5,
+          "sha256": "4ae03386c1abc778a8124893dff326ff0cef201b6e073a1e488c13338ad9cbcd"
+        }
+      ],
+      "responseEvidence": null,
+      "unknowns": [
+        "FULL_METHOD_SOURCE",
+        "REQUIREDNESS",
+        "WIRE_ENCODING",
+        "PAGINATION_SEMANTICS",
+        "RESPONSE_SCHEMA",
+        "STUDENT_PERMISSION",
+        "COVERAGE"
+      ]
+    }
+  ],
+  "reportedByModule": {
+    "classroom": 2
+  },
+  "discoveredCount": 0,
+  "reviewedCount": 10,
+  "discoveredByModule": {},
+  "reviewedByModule": {
+    "academic-context": 1,
+    "authentication": 2,
+    "calendar": 1,
+    "classroom": 2,
+    "grades": 1,
+    "schedule": 1,
+    "training-plan": 2
+  },
+  "diagnostics": [],
+  "signingCandidates": [],
+  "endpoints": [],
+  "reviewedIntegrations": [
+    {
+      "name": "verify-code",
+      "path": "verify-code",
+      "httpMethod": "POST",
+      "requestFields": [],
+      "conditionalFields": [],
+      "parametersComplete": true,
+      "module": "authentication",
+      "role": "ANONYMOUS",
+      "roleBasis": "EXISTING_STUDENT_INTEGRATION_ONLY_NOT_EXCLUSIVE_SCHOOL_ROLE_PROOF",
+      "writeOperation": false,
+      "priority": "EXISTING",
+      "status": "INTEGRATED",
+      "provenance": "REVIEWED_EXISTING_JAVA_CONTRACT",
+      "liveVerification": "NOT_PERFORMED_THIS_TASK",
+      "sources": [
+        {
+          "file": "src/main/java/dev/austai/backend/academic/client/AcademicAuthClient.java",
+          "line": 42,
+          "sha256": "f822c5dda9191ce0415630d3a8452e20445fc4768dea1cd547266079cd1db27c"
+        },
+        {
+          "file": "docs/stage-three.md",
+          "line": 9,
+          "sha256": "ef1170f3ca302ba93f595bc742616cd942423a6b3832c36a497fa98d1bd7b195"
+        }
+      ],
+      "responseEvidence": null,
+      "unknowns": [
+        "CURRENT_SCHOOL_AUTHORIZATION",
+        "UNOBSERVED_OPTIONAL_FIELDS",
+        "COMPLETE_UPSTREAM_ERROR_CODES"
+      ],
+      "verificationNote": "Existing protocol documented in stage-three; Mock integration tests. Original frontend bundle and independently reviewable authorized response sample are unavailable."
+    },
+    {
+      "name": "login",
+      "path": "login",
+      "httpMethod": "POST",
+      "requestFields": [
+        "user_code",
+        "passwd"
+      ],
+      "conditionalFields": [],
+      "parametersComplete": true,
+      "module": "authentication",
+      "role": "STUDENT",
+      "roleBasis": "EXISTING_STUDENT_INTEGRATION_ONLY_NOT_EXCLUSIVE_SCHOOL_ROLE_PROOF",
+      "writeOperation": true,
+      "priority": "EXISTING",
+      "status": "INTEGRATED",
+      "provenance": "REVIEWED_EXISTING_JAVA_CONTRACT",
+      "liveVerification": "NOT_PERFORMED_THIS_TASK",
+      "sources": [
+        {
+          "file": "src/main/java/dev/austai/backend/academic/client/AcademicAuthClient.java",
+          "line": 52,
+          "sha256": "f822c5dda9191ce0415630d3a8452e20445fc4768dea1cd547266079cd1db27c"
+        },
+        {
+          "file": "docs/stage-three.md",
+          "line": 9,
+          "sha256": "ef1170f3ca302ba93f595bc742616cd942423a6b3832c36a497fa98d1bd7b195"
+        }
+      ],
+      "responseEvidence": null,
+      "unknowns": [
+        "CURRENT_SCHOOL_AUTHORIZATION",
+        "UNOBSERVED_OPTIONAL_FIELDS",
+        "COMPLETE_UPSTREAM_ERROR_CODES"
+      ],
+      "verificationNote": "Existing protocol documented in stage-three; Mock integration tests. Original frontend bundle and independently reviewable authorized response sample are unavailable."
+    },
+    {
+      "name": "get-semester",
+      "path": "common/get-semester",
+      "httpMethod": "POST",
+      "requestFields": [
+        "token",
+        "biz_type_id"
+      ],
+      "conditionalFields": [],
+      "parametersComplete": true,
+      "module": "academic-context",
+      "role": "STUDENT",
+      "roleBasis": "EXISTING_STUDENT_INTEGRATION_ONLY_NOT_EXCLUSIVE_SCHOOL_ROLE_PROOF",
+      "writeOperation": false,
+      "priority": "HIGH",
+      "status": "INTEGRATED",
+      "provenance": "REVIEWED_EXISTING_JAVA_CONTRACT",
+      "liveVerification": "NOT_PERFORMED_THIS_TASK",
+      "sources": [
+        {
+          "file": "src/main/java/dev/austai/backend/academic/client/AcademicScheduleClient.java",
+          "line": 65,
+          "sha256": "03afdbdff16ca97d2105ec75ad67397eca4c2d88f277936e460f85152ecef9b0"
+        },
+        {
+          "file": "docs/stage-three.md",
+          "line": 9,
+          "sha256": "ef1170f3ca302ba93f595bc742616cd942423a6b3832c36a497fa98d1bd7b195"
+        }
+      ],
+      "responseEvidence": null,
+      "unknowns": [
+        "CURRENT_SCHOOL_AUTHORIZATION",
+        "UNOBSERVED_OPTIONAL_FIELDS",
+        "COMPLETE_UPSTREAM_ERROR_CODES"
+      ],
+      "verificationNote": "Existing protocol documented in stage-three; Mock integration tests. Original frontend bundle and independently reviewable authorized response sample are unavailable."
+    },
+    {
+      "name": "get-course-tables",
+      "path": "student/course/schedule/get-course-tables",
+      "httpMethod": "POST",
+      "requestFields": [
+        "token",
+        "biz_type_id",
+        "semester_id",
+        "start_date",
+        "end_date"
+      ],
+      "conditionalFields": [],
+      "parametersComplete": true,
+      "module": "schedule",
+      "role": "STUDENT",
+      "roleBasis": "EXISTING_STUDENT_INTEGRATION_ONLY_NOT_EXCLUSIVE_SCHOOL_ROLE_PROOF",
+      "writeOperation": false,
+      "priority": "EXISTING",
+      "status": "INTEGRATED",
+      "provenance": "REVIEWED_EXISTING_JAVA_CONTRACT",
+      "liveVerification": "NOT_PERFORMED_THIS_TASK",
+      "sources": [
+        {
+          "file": "src/main/java/dev/austai/backend/academic/client/AcademicScheduleClient.java",
+          "line": 83,
+          "sha256": "03afdbdff16ca97d2105ec75ad67397eca4c2d88f277936e460f85152ecef9b0"
+        },
+        {
+          "file": "docs/stage-three.md",
+          "line": 9,
+          "sha256": "ef1170f3ca302ba93f595bc742616cd942423a6b3832c36a497fa98d1bd7b195"
+        }
+      ],
+      "responseEvidence": null,
+      "unknowns": [
+        "CURRENT_SCHOOL_AUTHORIZATION",
+        "UNOBSERVED_OPTIONAL_FIELDS",
+        "COMPLETE_UPSTREAM_ERROR_CODES"
+      ],
+      "verificationNote": "Existing protocol documented in stage-three; Mock integration tests. Original frontend bundle and independently reviewable authorized response sample are unavailable."
+    },
+    {
+      "name": "campus-buildings",
+      "path": "room/borrow/campus/building/search",
+      "httpMethod": "POST",
+      "requestFields": [
+        "token",
+        "authorized"
+      ],
+      "conditionalFields": [],
+      "parametersComplete": true,
+      "module": "classroom",
+      "role": "CURRENT_AUTHENTICATED_STUDENT",
+      "writeOperation": false,
+      "priority": "HIGH",
+      "status": "VERIFIED",
+      "provenance": "USER_REPORTED_MANUAL_CAPTURE_CONTRACT",
+      "sources": [
+        {
+          "file": "docs/four-read-capture-evidence.md",
+          "line": 1,
+          "sha256": "339abcd84d6da9d619f7099eb2b88833b4f964fb0d4de749fdb452ec7f6860f8"
+        },
+        {
+          "file": "src/main/java/dev/austai/backend/academic/adapter/AcademicBuildingAdapter.java",
+          "line": 1,
+          "sha256": "c77fe9689406cd291713521d734d39490f49e07830fc02593492e0ae3537818f"
+        }
+      ],
+      "responseEvidence": null,
+      "responseStructure": "Campus array: String code/id/name and nested buildings with String code/id/name; missing buildings explicitly unknown",
+      "manualObservation": "USER_REPORTED_SUCCESS",
+      "originalCaptureArtifact": "NOT_PROVIDED",
+      "javaMockVerification": "PASSED",
+      "javaLiveVerification": "NOT_RUN",
+      "integrationStatus": "IMPLEMENTED_MOCK_TESTED",
+      "sensitivity": "BASIC",
+      "storage": "NONE",
+      "cache": "NONE",
+      "unknowns": [
+        "FULL_RAW_CAPTURE",
+        "OPTIONAL_FIELD_RULES",
+        "COMPLETE_ERROR_CODES",
+        "SCHOOL_THIRD_PARTY_AUTHORIZATION"
+      ],
+      "verifiedParameterValues": {
+        "authorized": "false"
+      }
+    },
+    {
+      "name": "my-training-plan",
+      "path": "student/course/plan/my-plan",
+      "httpMethod": "POST",
+      "requestFields": [
+        "token",
+        "biz_type_id"
+      ],
+      "conditionalFields": [],
+      "parametersComplete": true,
+      "module": "training-plan",
+      "role": "CURRENT_AUTHENTICATED_STUDENT",
+      "writeOperation": false,
+      "priority": "HIGH",
+      "status": "VERIFIED",
+      "provenance": "USER_REPORTED_MANUAL_CAPTURE_CONTRACT",
+      "sources": [
+        {
+          "file": "docs/academic-plan-integration.md",
+          "line": 1,
+          "sha256": "37699ab47ef786b1238908c0cf4f9929f43e7a1c94e74bfcfe891ea7418db1e8"
+        },
+        {
+          "file": "src/main/java/dev/austai/backend/academic/adapter/AcademicTrainingPlanAdapter.java",
+          "line": 1,
+          "sha256": "b75480af17b682c39f65dae0cae9516a899a0116ae353eeaf8a30dba213aef2d"
+        },
+        {
+          "file": "docs/academic-plan-real-regression.md",
+          "line": 1,
+          "sha256": "01c0ce42d83c4edfebc841c439d222455b9bb8fd5f2f80b5e25ce0438196f46d"
+        },
+        {
+          "file": "tests/fixtures/academic/aust_my_plan_decoded.json",
+          "line": 1,
+          "sha256": "5a72f00683f4629295a7a133ef3771d2cc3f4df125bd61ee83b57bc499161739"
+        }
+      ],
+      "responseEvidence": null,
+      "responseStructure": "Object with original group JSON plus normalized recursive courseTree; nested plan_courses; exact decimal credits; empty substitutions preserved; root plan_courses may be absent; real decoded fixture: 4 root groups, 95 nested courses",
+      "manualObservation": "USER_REPORTED_SUCCESS",
+      "originalCaptureArtifact": "USER_PROVIDED_DECODED_JSON",
+      "javaMockVerification": "PASSED",
+      "javaLiveVerification": "NOT_RUN",
+      "integrationStatus": "IMPLEMENTED_MOCK_TESTED",
+      "sensitivity": "PERSONAL",
+      "storage": "NONE",
+      "cache": "NONE",
+      "unknowns": [
+        "OPTIONAL_FIELD_RULES",
+        "COMPLETE_ERROR_CODES",
+        "SCHOOL_THIRD_PARTY_AUTHORIZATION",
+        "ORIGINAL_HTTP_CAPTURE"
+      ],
+      "verifiedParameterValues": {}
+    },
+    {
+      "name": "calendar-holidays",
+      "path": "school/calendar/holiday",
+      "httpMethod": "POST",
+      "requestFields": [
+        "token",
+        "biz_type_id",
+        "semester_id"
+      ],
+      "conditionalFields": [],
+      "parametersComplete": true,
+      "module": "calendar",
+      "role": "CURRENT_AUTHENTICATED_STUDENT",
+      "writeOperation": false,
+      "priority": "HIGH",
+      "status": "VERIFIED",
+      "provenance": "USER_REPORTED_MANUAL_CAPTURE_CONTRACT",
+      "sources": [
+        {
+          "file": "docs/four-read-capture-evidence.md",
+          "line": 1,
+          "sha256": "339abcd84d6da9d619f7099eb2b88833b4f964fb0d4de749fdb452ec7f6860f8"
+        },
+        {
+          "file": "src/main/java/dev/austai/backend/academic/adapter/AcademicCalendarAdapter.java",
+          "line": 1,
+          "sha256": "332f007a00c4588b626fa59c69542d045d63609f222257f0424d28b37d580523"
+        }
+      ],
+      "responseEvidence": null,
+      "responseStructure": "Array; only [] observed; nonempty item schema UNKNOWN",
+      "manualObservation": "USER_REPORTED_SUCCESS",
+      "originalCaptureArtifact": "NOT_PROVIDED",
+      "javaMockVerification": "PASSED",
+      "javaLiveVerification": "NOT_RUN",
+      "integrationStatus": "IMPLEMENTED_MOCK_TESTED",
+      "sensitivity": "BASIC",
+      "storage": "NONE",
+      "cache": "NONE",
+      "unknowns": [
+        "FULL_RAW_CAPTURE",
+        "OPTIONAL_FIELD_RULES",
+        "COMPLETE_ERROR_CODES",
+        "SCHOOL_THIRD_PARTY_AUTHORIZATION"
+      ],
+      "verifiedParameterValues": {}
+    },
+    {
+      "name": "my-grades",
+      "path": "student/exam/grade/get-grades",
+      "httpMethod": "POST",
+      "requestFields": [
+        "token",
+        "biz_type_id",
+        "kind"
+      ],
+      "conditionalFields": [],
+      "parametersComplete": true,
+      "module": "grades",
+      "role": "CURRENT_AUTHENTICATED_STUDENT",
+      "writeOperation": false,
+      "priority": "HIGH",
+      "status": "VERIFIED",
+      "provenance": "USER_REPORTED_MANUAL_CAPTURE_CONTRACT",
+      "sources": [
+        {
+          "file": "docs/four-read-capture-evidence.md",
+          "line": 1,
+          "sha256": "339abcd84d6da9d619f7099eb2b88833b4f964fb0d4de749fdb452ec7f6860f8"
+        },
+        {
+          "file": "src/main/java/dev/austai/backend/academic/adapter/AcademicGradeAdapter.java",
+          "line": 1,
+          "sha256": "1424738f7c726c2d1c9efba2c2e03e41ab6924f77db50bff799f0bde84eb3e2c"
+        }
+      ],
+      "responseEvidence": null,
+      "responseStructure": "semester_lessons[] with lessons[] and exam_grades[]; exact decimals/source text; exam component fields UNKNOWN",
+      "manualObservation": "USER_REPORTED_SUCCESS",
+      "originalCaptureArtifact": "NOT_PROVIDED",
+      "javaMockVerification": "PASSED",
+      "javaLiveVerification": "NOT_RUN",
+      "integrationStatus": "IMPLEMENTED_MOCK_TESTED",
+      "sensitivity": "SENSITIVE_PERSONAL",
+      "storage": "NONE",
+      "cache": "NONE",
+      "unknowns": [
+        "FULL_RAW_CAPTURE",
+        "OPTIONAL_FIELD_RULES",
+        "COMPLETE_ERROR_CODES",
+        "SCHOOL_THIRD_PARTY_AUTHORIZATION"
+      ],
+      "verifiedParameterValues": {
+        "kind": "all"
+      }
+    },
+    {
+      "name": "classroom-occupancy-search",
+      "path": "room/borrow/occupancy/search",
+      "httpMethod": "POST",
+      "requestFields": [
+        "token",
+        "start_date",
+        "end_date",
+        "building_id"
+      ],
+      "conditionalFields": [],
+      "parametersComplete": true,
+      "module": "classroom",
+      "role": "CURRENT_AUTHENTICATED_STUDENT",
+      "writeOperation": false,
+      "priority": "HIGH",
+      "status": "VERIFIED",
+      "provenance": "USER_REPORTED_MANUAL_CAPTURE_CONTRACT",
+      "sources": [
+        {
+          "file": "docs/classroom-daily-evidence.md",
+          "line": 1,
+          "sha256": "0478fea2e39e48bf554b026045e50a3c098d97a0d97581283a843239e05d5786"
+        },
+        {
+          "file": "src/test/resources/classroom/occupancy.user-example.json",
+          "line": 1,
+          "sha256": "cc92c5fe95aca046a44d214ef348c9e8d8704282a7b16e2984b2a570c94c8eca"
+        },
+        {
+          "file": "src/main/java/dev/austai/backend/academic/adapter/AcademicClassroomAdapter.java",
+          "line": 1,
+          "sha256": "51ae5adf97fcf008aef53d2df6b304653892e4386e4fbcd0303deff472fc294a"
+        },
+        {
+          "file": "src/main/resources/classroom-times.properties",
+          "line": 1,
+          "sha256": "050dccc98a99aea53e7f4b3047112a196c1997aa154c078b63a4dc627e61dda8"
+        }
+      ],
+      "responseEvidence": null,
+      "unknowns": [
+        "FULL_63_ROOM_CAPTURE",
+        "FULL_FRONTEND_METHOD",
+        "COMPLETE_ERROR_CODES",
+        "INVENTORY_COVERAGE",
+        "TEMPORARY_CHANGES_EXAMS_SPECIAL_RESERVATIONS_COVERAGE",
+        "PHYSICAL_ACCESS",
+        "SCHOOL_THIRD_PARTY_AUTHORIZATION"
+      ],
+      "manualObservation": "USER_REPORTED_SUCCESS",
+      "originalCaptureArtifact": "ONLY_USER_PROVIDED_SINGLE_ROOM_EXAMPLE",
+      "javaMockVerification": "PASSED",
+      "javaLiveVerification": "NOT_RUN",
+      "integrationStatus": "IMPLEMENTED_MOCK_TESTED",
+      "responseStructure": "Array of one requested date with max_unit=12 and rooms[]; room_id/code, building_code/name, campus_code/name, floor, room_capacity, room_type, occupy_units preserved",
+      "verifiedParameterValues": {
+        "end_date": ""
+      },
+      "occupancySemantics": "USER_CONFIRMED_0_FREE_1_OCCUPIED_LEFT_TO_RIGHT_UNITS_1_TO_12",
+      "timeMapping": "USER_CONFIRMED_SERVER_CONFIG",
+      "cache": "NONE",
+      "storage": "NONE",
+      "sensitivity": "AUTHENTICATED_CAMPUS_DATA"
+    },
+    {
+      "name": "plan-course-detail",
+      "path": "student/course/plan/course-detail",
+      "httpMethod": "POST",
+      "requestFields": [
+        "token",
+        "plan_course_id",
+        "plan_type"
+      ],
+      "conditionalFields": [],
+      "parametersComplete": true,
+      "module": "training-plan",
+      "role": "CURRENT_AUTHENTICATED_STUDENT",
+      "writeOperation": false,
+      "priority": "HIGH",
+      "status": "VERIFIED",
+      "provenance": "USER_REPORTED_MANUAL_CAPTURE_CONTRACT",
+      "sources": [
+        {
+          "file": "docs/academic-plan-integration.md",
+          "line": 1,
+          "sha256": "37699ab47ef786b1238908c0cf4f9929f43e7a1c94e74bfcfe891ea7418db1e8"
+        },
+        {
+          "file": "src/main/java/dev/austai/backend/academic/adapter/AcademicTrainingPlanAdapter.java",
+          "line": 1,
+          "sha256": "b75480af17b682c39f65dae0cae9516a899a0116ae353eeaf8a30dba213aef2d"
+        },
+        {
+          "file": "docs/academic-plan-real-regression.md",
+          "line": 1,
+          "sha256": "01c0ce42d83c4edfebc841c439d222455b9bb8fd5f2f80b5e25ce0438196f46d"
+        },
+        {
+          "file": "tests/fixtures/academic/aust_course_detail_decoded.json",
+          "line": 1,
+          "sha256": "416be04b43e3635406495aed7c06bbc8b8108d640dbf15a55a96006860777109"
+        }
+      ],
+      "responseEvidence": null,
+      "responseStructure": "Array of recursive title/type/content nodes; list arrays, text, absent textarea content; unknown types retain content",
+      "manualObservation": "USER_REPORTED_SUCCESS",
+      "originalCaptureArtifact": "USER_PROVIDED_DECODED_JSON",
+      "javaMockVerification": "PASSED",
+      "javaLiveVerification": "NOT_RUN",
+      "integrationStatus": "IMPLEMENTED_MOCK_TESTED",
+      "sensitivity": "PERSONAL",
+      "storage": "NONE",
+      "cache": "NONE",
+      "unknowns": [
+        "NONEMPTY_SUBSTITUTION_SCHEMA",
+        "COMPLETE_ERROR_CODES",
+        "SCHOOL_THIRD_PARTY_AUTHORIZATION",
+        "ORIGINAL_HTTP_CAPTURE"
+      ],
+      "verifiedParameterValues": {}
+    }
+  ],
+  "inputFileCount": 0
+}

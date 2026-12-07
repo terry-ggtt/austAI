@@ -1,0 +1,629 @@
+import { useEffect, useRef, useState } from 'react';
+import { Alert, AppState, Image, Keyboard, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import * as ImagePicker from 'expo-image-picker';
+import { AiCharacter, type AiMood } from './AiCharacter';
+import { CompanionStage, companionActions } from './CompanionStage';
+import { MotionPressable, MotionSurface } from './motion';
+import { CourseOperationCard } from './CourseOperationCard';
+import { LeaveAssistantCard } from './LeaveChatCards';
+import { CourseBatchCard } from './CourseBatchCard';
+import { CourseClarifyModal, type ClarifyTarget } from './CourseClarifyModal';
+import type { Platform } from './PlatformLogin';
+import { answerNarrative, errorMessage, type CampusApi } from './api';
+import type { CampusCard, Chat, LeaveAction } from './contracts';
+import { LinkCard, StatusBadge } from './campusUi';
+import { RecommendedActivityCard } from './ActivitiesScreen';
+import { visibleCampusCards } from './activityPresentation';
+import { ChatMarkdown } from './ChatMarkdown';
+import { openLink } from './DetailScreen';
+import { periodTime } from './ClassroomGrid';
+import { DraftCard, ManualCourseEditor } from './ManualCourse';
+import { usePersona } from './personas';
+import { colors, Icon, IconButton, NoticeRow, StatusBox, styles } from './ui';
+
+const prompts: readonly { text: string; tag: string; icon: Parameters<typeof Icon>[0]['name'] }[] = [
+  { text: '我今天有什么课？', tag: '今日课表', icon: 'calendar-outline' },
+  { text: '这周有哪些二课活动？', tag: '二课活动', icon: 'school-outline' },
+  { text: '明天淮南校区要带伞吗？', tag: '校区天气', icon: 'partly-sunny-outline' },
+  { text: '我要请假', tag: '请假销假', icon: 'clipboard-outline' },
+  { text: '图书馆几点关门？', tag: '校园指南', icon: 'library-outline' },
+];
+
+type Attachment = { uri: string; content: string };
+type Turn = { id: number; question: string; attachment?: Attachment; draftTime?: import("./contracts").DraftTimePatch } & (
+  { status: 'waiting' }
+  | { status: 'answered'; data: Chat }
+  | { status: 'error'; message: string }
+);
+
+/** Returns a new opaque chat identifier for a conversation in the current application session. */
+export function newConversationId() {
+  return 'android-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+}
+
+/**
+ * Renders visible turns and sends the same chat ID for both image and text requests.
+ * @param props API, navigation callbacks, authenticated chat ID and draft resume state.
+ * @returns The chat screen with composer and latest course task.
+ */
+export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, viewSchedule, authorize, resume, openPortal,
+  chatId, canRestoreDraft, onNewChat, active, close }: {
+  active: boolean; close: () => void;
+  api: CampusApi; open: (id: number) => void; openCampus: (card: CampusCard) => void;
+  openLeave: (action: LeaveAction) => void;
+  onCourseSaved: (date: string) => void; viewSchedule: () => void;
+  authorize: (platform: Platform, question?: string) => void;
+  resume?: { question: string; sequence: number }; openPortal: () => void;
+  chatId?: string; canRestoreDraft: boolean; onNewChat: () => void;
+}) {
+  const { persona, openPicker, pickerVisible } = usePersona();
+  const [question, setQuestion] = useState('');
+  const [focused, setFocused] = useState(false);
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [pending, setPending] = useState(false);
+  const [attachment, setAttachment] = useState<Attachment>();
+  const [imageError, setImageError] = useState('');
+  const [upload, setUpload] = useState<number>();
+  const [tipIndex, setTipIndex] = useState(0);
+  const [cheered, setCheered] = useState(false);
+  const [speakingPulse, setSpeakingPulse] = useState(false);
+  const [clarifyVisible, setClarifyVisible] = useState(false);
+  const [clarifyTarget, setClarifyTarget] = useState<ClarifyTarget | null>(null);
+
+  const input = useRef<TextInput>(null);
+  const lastDraftTurnEntry = turns.findLast((turn): turn is Extract<Turn, { status: 'answered' }> =>
+    turn.status === 'answered' && Boolean(turn.data.course_task || turn.data.course_action));
+  const lastDraftTurn = lastDraftTurnEntry?.id;
+  const conversation = useRef(newConversationId());
+  const request = useRef<{ controller: AbortController; id: number } | null>(null);
+  const history = useRef<ScrollView>(null);
+  const followTail = useRef(true);
+  const sequence = useRef(0);
+  const lastResume = useRef<number | null>(null);
+
+  useEffect(() => {
+    const listener = AppState.addEventListener('change', state => {
+      if (state === 'background') cancel('应用已切到后台，本次查询已取消。');
+    });
+    return () => {
+      listener.remove();
+      request.current?.controller.abort();
+    };
+  }, []);
+
+  /** Interactive tap reaction on the AI character: smiles and cycles helpful tips. */
+  function pokeCompanion() {
+    setTipIndex(prev => (prev + 1) % persona.tips.length);
+    setCheered(true);
+    setTimeout(() => setCheered(false), 1600);
+  }
+
+  /** Abort the in-flight turn and keep its question available for retry with the supplied message. */
+  function cancel(message: string) {
+    const active = request.current;
+    if (!active) return;
+    request.current = null;
+    active.controller.abort();
+    setPending(false);
+    setUpload(undefined);
+    setTurns(previous => previous.map(turn => turn.id === active.id ? { ...turn, status: 'error', message } : turn));
+  }
+
+  /** Select or photograph an image and retain its preview until sent or removed. */
+  async function pick(camera: boolean) {
+    setImageError('');
+    try {
+      if (camera && !(await ImagePicker.requestCameraPermissionsAsync()).granted) {
+        setImageError('请在系统设置中允许使用相机，或从相册选择图片。');
+        return;
+      }
+      const options: ImagePicker.ImagePickerOptions = { mediaTypes: ['images'], base64: true, quality: 0.75 };
+      const result = camera ? await ImagePicker.launchCameraAsync(options) : await ImagePicker.launchImageLibraryAsync(options);
+      const selected = result.assets?.[0];
+      if (result.canceled || !selected) return;
+      if (!selected.base64 || selected.base64.length > 4 * 1024 * 1024 || selected.width * selected.height > 12_000_000) {
+        setImageError('图片过大，裁剪需要识别的区域后重试。');
+        return;
+      }
+      setAttachment({ uri: selected.uri, content: selected.base64 });
+    } catch {
+      setImageError('无法打开图片，请换一张图片后重试。');
+    }
+  }
+
+  /**
+   * Sends value or image to the current conversation and retains failed uploads for retry.
+   * @param value User-visible chat message.
+   * @param retryId Existing turn to replace on explicit retry.
+   * @param image Optional attachment to upload with the message.
+   * @param keepComposer Whether another unsent composer entry should be retained.
+   * @returns Resolves after the turn is rendered or its error is shown.
+   */
+  async function send(value: string, retryId?: number, image?: Attachment, keepComposer = false, draftTime?: import("./contracts").DraftTimePatch) {
+    const text = value.trim() || (image ? '看看这张图片，告诉我主要内容' : '');
+    if (!text || request.current) return;
+    Keyboard.dismiss();
+    setClarifyVisible(false);
+    setClarifyTarget(null);
+    followTail.current = true;
+    if (retryId === undefined) {
+      if (!keepComposer) setQuestion('');
+      if (image) setAttachment(undefined);
+    }
+    setImageError('');
+    setUpload(image ? 0 : undefined);
+    const controller = new AbortController();
+    const id = retryId ?? ++sequence.current;
+    request.current = { controller, id };
+    setPending(true);
+    const waiting: Turn = { id, question: text, attachment: image, draftTime, status: 'waiting' };
+    setTurns(previous => retryId === undefined ? [...previous, waiting].slice(-16)
+      : previous.map(turn => turn.id === id ? waiting : turn));
+    try {
+      const data = await api.ask(text, chatId ?? conversation.current, controller.signal, image?.content, percent => {
+        if (!controller.signal.aborted) setUpload(percent);
+      }, draftTime);
+      if (!controller.signal.aborted) {
+        if (data.course_changed_on) onCourseSaved(data.course_changed_on);
+        if (data.course_task?.changed_on) onCourseSaved(data.course_task.changed_on);
+        setTurns(previous => previous.map(turn => turn.id === id ? { ...waiting,
+          attachment: image ? { uri: image.uri, content: '' } : undefined, status: 'answered', data } : turn));
+        const shouldPopClarify = !data.authorization_required
+          && !data.warnings.some(warning => warning.code === 'CONVERSATION_STORAGE_DEGRADED')
+          && data.outcome === 'CLARIFY' && !data.course_action
+          && Boolean(data.course_task?.active && !data.course_task.committed && data.course_task.groups.length);
+        if (shouldPopClarify) {
+          setClarifyTarget(null);
+          setClarifyVisible(true);
+        }
+        setSpeakingPulse(true);
+        setTimeout(() => setSpeakingPulse(false), 2200);
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setTurns(previous => previous.map(turn => turn.id === id ? { ...waiting, status: 'error', message: errorMessage(error) } : turn));
+      }
+    } finally {
+      if (!controller.signal.aborted) { setPending(false); setUpload(undefined); }
+      if (request.current?.controller === controller) request.current = null;
+    }
+  }
+
+  useEffect(() => {
+    if (!resume || resume.sequence === lastResume.current || pending) return;
+    lastResume.current = resume.sequence;
+    void send(resume.question);
+  }, [resume, pending]);
+
+  const latestTurn = turns.at(-1);
+  const mood: AiMood = pending ? 'thinking'
+    : cheered ? 'happy'
+    : latestTurn?.status === 'error' ? 'alert'
+    : speakingPulse ? 'speaking'
+    : 'idle';
+
+  const statusLine = pending ? '正在检索并核对校园数据…'
+    : latestTurn?.status === 'error' ? '刚才的查询遇到问题，可点击重试'
+    : latestTurn?.status === 'answered' ? '已回复'
+    : '在线 · 课表、二课、公告与校园服务';
+
+  return <View style={styles.root} testID="chat-screen">
+    {/* Live AI Companion Header Bar */}
+    <View style={s.headerBar}>
+      <IconButton name="arrow-back" label="返回" tone="ghost" onPress={close} testID="assistant-back" />
+      <MotionPressable accessibilityRole="button" accessibilityLabel="切换或互动 AI 形象" onPress={openPicker} style={s.companionBadge}>
+        <AiCharacter size={42} mood={mood} />
+      </MotionPressable>
+      <View style={s.headerCopy}>
+        <View style={s.headerTitleRow}>
+          <Text accessibilityRole="header" style={s.headerTitle} numberOfLines={1}>{persona.headerTitle}</Text>
+          <View style={[s.statusDot, pending && s.statusDotThinking, latestTurn?.status === 'error' && s.statusDotAlert]} />
+        </View>
+        <Text style={s.headerSub} numberOfLines={1}>{statusLine}</Text>
+      </View>
+      <MotionPressable accessibilityRole="button" accessibilityLabel="切换 AI 形象" testID="open-persona-picker"
+        onPress={openPicker} style={s.switchBtn} scaleTo={0.95}>
+        <Icon name="color-palette-outline" size={14} color={persona.accent} />
+
+      </MotionPressable>
+      {(turns.length > 0 || canRestoreDraft) && !pending && (
+        <IconButton
+          label="开启新对话"
+          name="refresh-outline"
+          tone="subtle"
+          onPress={() => {
+            conversation.current = newConversationId();
+            onNewChat();
+            setQuestion('');
+            setAttachment(undefined);
+            setImageError('');
+            setClarifyVisible(false);
+            setClarifyTarget(null);
+            setTurns([]);
+          }}
+        />
+      )}
+    </View>
+
+    <ScrollView ref={history} style={s.history} contentContainerStyle={s.scrollContent} keyboardShouldPersistTaps="handled"
+      showsVerticalScrollIndicator={false}
+      scrollEventThrottle={32} onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
+        followTail.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 100;
+      }}
+      onContentSizeChange={() => { if (turns.length && followTail.current) history.current?.scrollToEnd({ animated: false }); }}>
+
+      {turns.length === 0 && <>
+        {canRestoreDraft && <LinkCard title="继续加课草稿" icon="calendar-outline"
+          onPress={() => { void send('继续加课草稿'); }} testID="resume-course-draft" />}
+        <MotionSurface style={s.stageCard}>
+          <View style={s.stageTop}>
+            {active && !pickerVisible && companionActions[persona.id] ?
+              <CompanionStage key={persona.id} persona={persona} size={108} onTap={pokeCompanion} /> :
+              <MotionPressable accessibilityRole="button" accessibilityLabel="轻触学伴切换提示" onPress={pokeCompanion} scaleTo={0.94}>
+              <AiCharacter size={98} mood={cheered ? 'happy' : 'idle'} />
+            </MotionPressable>}
+            <View style={s.speechBubble}>
+              <View style={s.speechTopRow}>
+                <Text style={[s.speechTag, { color: persona.accent }]}>{persona.badge}</Text>
+                <Text accessibilityRole="button" onPress={openPicker} style={s.changeInline}>共6款可换 ›</Text>
+              </View>
+              <Text style={s.speechText}>{persona.tips[tipIndex % persona.tips.length]}</Text>
+            </View>
+          </View>
+          <View style={s.stageDivider} />
+          <View style={s.stageHeadingRow}>
+            <Text style={styles.sectionTitle}>今天想了解什么？</Text>
+            <Text style={s.stageHint}>点击即问</Text>
+          </View>
+        </MotionSurface>
+
+        <View style={s.promptList}>
+          {prompts.map(({ text, tag, icon }, index) => {
+            return (
+              <MotionPressable accessibilityRole="button" key={text} testID={`prompt-${index}`}
+                style={s.prompt} onPress={() => { void send(text); }} scaleTo={0.985}>
+                <View style={s.promptIcon}><Icon name={icon} size={16} color={colors.forest} /></View>
+                <View style={s.promptBody}>
+                  <Text style={s.promptText}>{text}</Text>
+                </View>
+                <Text style={s.promptTag}>{tag}</Text>
+                <Icon name="arrow-up-outline" size={14} color={colors.muted} />
+              </MotionPressable>
+            );
+          })}
+        </View>
+      </>}
+
+      {turns.map(turn => (
+        <View key={turn.id} style={s.turn}>
+          <View style={s.question}>
+            {turn.attachment && <Image source={{ uri: turn.attachment.uri }} style={s.thumbnail} accessibilityLabel="已发送图片" />}
+            <Text selectable style={s.questionText}>{turn.question}</Text>
+          </View>
+          {turn.status === 'waiting' && <StatusBox title={turn.attachment ? upload !== undefined && upload < 100 ? '上传图片 ' + upload + '%' : '正在看图分析' : persona.name + '正在思考'} busy
+            action={{ title: '取消查询', run: () => cancel('本次查询已取消。') }} />}
+          {turn.status === 'error' && <StatusBox title="查询失败" action={{ title: '重试', run: () => { void send(turn.question, turn.id, turn.attachment, false, turn.draftTime); } }}>
+            {turn.message}
+          </StatusBox>}
+          {turn.status === 'answered' && <>
+            <AgentAnswer openPortal={openPortal} api={api} data={turn.data} open={open} openCampus={openCampus} openLeave={openLeave} authorize={platform => authorize(platform, turn.question)} />
+            {turn.data.authorization_required && <StatusBox title="此查询需要平台授权" action={{
+              title: turn.data.authorization_required === 'ACADEMIC' ? '前往教务登录' : turn.data.authorization_required === 'CPDAILY' ? '前往今日校园授权' : '前往二课登录',
+              run: () => authorize(turn.data.authorization_required!, turn.data.course_task && !turn.data.course_action ? undefined : turn.question),
+            }} />}
+            {turn.data.course_operation && latestTurn?.id === turn.id && !pending && <CourseOperationCard key={turn.data.course_operation.id}
+              api={api} operation={turn.data.course_operation} onChanged={onCourseSaved}
+              onCancel={id => { void send(`取消课程操作 #${id}`); }} />}
+            {turn.data.course_task && !turn.data.course_action && lastDraftTurn === turn.id && <CourseBatchCard api={api} task={turn.data.course_task}
+              editable={!pending && latestTurn?.id === turn.id && turn.data.course_task.error !== 'DRAFT_STATUS_UNCONFIRMED'
+                && !(turn.id === latestTurn?.id && turn.data.clarification_options.some(option => option.kind === 'REPLY'))
+                && !turn.data.warnings.some(warning => warning.code === 'CONVERSATION_STORAGE_DEGRADED')}
+              send={text => { void send(text); }}
+              prepare={text => { setQuestion(text); input.current?.focus(); }}
+              openPicker={target => { setClarifyTarget(target); setClarifyVisible(true); }}
+              onSaved={onCourseSaved} viewSchedule={viewSchedule} />}
+          </>}
+        </View>
+      ))}
+    </ScrollView>
+
+    {!pending && !clarifyVisible && !focused && latestTurn?.status === 'answered' && !latestTurn.data.authorization_required
+      && !latestTurn.data.warnings.some(warning => warning.code === 'CONVERSATION_STORAGE_DEGRADED')
+      && (latestTurn.data.clarification_options.length > 0
+        || (!latestTurn.data.course_action && latestTurn.data.outcome === 'CLARIFY' && Boolean(latestTurn.data.course_task?.active && !latestTurn.data.course_task.committed))) && (
+      <View testID="clarification-options" style={s.choices}>
+        {latestTurn.data.course_task?.active && <MotionPressable accessibilityRole="button" testID="open-clarification-sheet"
+          onPress={() => { setClarifyTarget(null); setClarifyVisible(true); }}
+          style={s.popupLauncher} scaleTo={0.985}>
+          <Icon name="options-outline" size={16} color={colors.white} />
+          <Text style={s.popupLauncherText}>
+            {latestTurn.data.course_task?.active && !latestTurn.data.course_action ? '弹出节次 / 时间选项面板' : '弹出快捷选项面板'}
+          </Text>
+          <Icon name="chevron-up" size={15} color={colors.white} />
+        </MotionPressable>}
+        {latestTurn.data.clarification_options.map((choice, index) => <MotionPressable
+          key={index} accessibilityRole="button" accessibilityLabel={choice.label} testID={'clarification-choice-' + index}
+          style={[s.choice, choice.kind === 'EDIT' && s.editChoice]} scaleTo={0.985} onPress={() => {
+            if (choice.kind === 'EDIT') {
+              setQuestion(choice.message);
+              setTimeout(() => input.current?.focus(), 60);
+            } else {
+              void send(choice.message, undefined, undefined, true);
+            }
+          }}>
+          <Text style={s.choiceLabel}>{choice.label}</Text>
+          <Icon name={choice.kind === 'EDIT' ? 'create-outline' : 'arrow-forward-outline'} size={15} color={colors.forest} />
+        </MotionPressable>)}
+      </View>
+    )}
+
+    <CourseClarifyModal
+      visible={clarifyVisible && !pending}
+      data={clarifyTarget != null && lastDraftTurnEntry
+        ? lastDraftTurnEntry.data
+        : latestTurn?.status === 'answered' ? latestTurn.data : lastDraftTurnEntry?.data}
+      target={clarifyTarget}
+      onClose={() => setClarifyVisible(false)}
+      onSend={(message, patch) => { void send(message, undefined, undefined, true, patch); }}
+      onPrefill={prefix => {
+        setQuestion(current => current.trim() ? current : prefix);
+        setTimeout(() => input.current?.focus(), 80);
+      }}
+    />
+
+    {attachment && <View style={s.attachment}>
+      <Image source={{ uri: attachment.uri }} style={s.previewThumb} accessibilityLabel="待发送图片预览" />
+      <Text style={s.attachmentLabel}>已添加图片，可补充问题后发送</Text>
+      <IconButton name="close" label="移除图片" tone="subtle" onPress={() => setAttachment(undefined)} />
+    </View>}
+    {!!imageError && <Text style={[styles.subtitle, { paddingHorizontal: 20, paddingBottom: 4 }]} accessibilityLiveRegion="polite">{imageError}</Text>}
+
+    {/* Floating Capsule Composer */}
+    <View style={s.composerOuter}>
+      <View style={[s.composer, focused && s.composerFocused]}>
+        <IconButton label="添加图片" name="add" tone="subtle" disabled={pending} testID="chat-attachment"
+          onPress={() => Alert.alert('添加图片', undefined, [
+            { text: '从相册选择', onPress: () => { void pick(false); } },
+            { text: '拍照', onPress: () => { void pick(true); } },
+            { text: '取消', style: 'cancel' },
+          ])} />
+        <TextInput ref={input} value={question} onChangeText={setQuestion} maxLength={1000} multiline
+          accessibilityLabel="输入消息" placeholder={`发消息给${persona.name}…`} testID="chat-input"
+          onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+          placeholderTextColor={colors.muted} style={s.input} />
+        <IconButton label="发送" name="arrow-up" testID="chat-send" strong disabled={pending || (!question.trim() && !attachment)}
+          onPress={() => { void send(question, undefined, attachment); }} />
+      </View>
+    </View>
+  </View>;
+}
+
+/** Render Agent prose as text and use verified structured rows for notice navigation. */
+function AgentAnswer({ api, data, open, openCampus, openPortal, openLeave, authorize }: {
+  openPortal: () => void; api: CampusApi; data: Chat; open: (id: number) => void;
+  openCampus: (card: CampusCard) => void; openLeave: (action: LeaveAction) => void;
+  authorize: (platform: Platform) => void;
+}) {
+  const { persona } = usePersona();
+  const [draftMode, setDraftMode] = useState<'preview' | 'edit' | 'cancelled' | 'saved'>('preview');
+  const [showCoverage, setShowCoverage] = useState(false);
+  const [showRooms, setShowRooms] = useState(false);
+  const cards = visibleCampusCards(data);
+  const rooms = cards.filter(card => card.classroom != null);
+  const previewRooms = new Set(rooms.slice(0, 3));
+  const shownCards = showRooms ? cards : cards.filter(card => !card.classroom || previewRooms.has(card));
+  const noSource = data.outcome === 'NO_SOURCE' || data.coverage.status === 'NO_SOURCE';
+  const narrative = answerNarrative(data.answer, new Set(data.notices.map(item => item.id)));
+  const official = new Set([...data.citations.map(item => item.source_url),
+    ...data.campus_cards.flatMap(card => card.official_url ? [card.official_url] : [])]);
+  const leave = data.leave_action;
+  return <>
+    <View testID={noSource ? 'chat-no-source' : 'agent-answer'} accessibilityLiveRegion="polite" style={[s.answer, noSource && s.answerWarm]}>
+      <View style={s.answerHeader}>
+        <AiCharacter size={26} mood={noSource ? 'alert' : 'idle'} halo={false} />
+        <Text style={s.answerAuthor}>{persona.name}</Text>
+        {noSource && <View style={s.inline}><Icon name="link-outline" size={14} color={colors.warn} />
+          <Text style={s.coverage}>来源尚未接入</Text></View>}
+      </View>
+      <ChatMarkdown value={narrative} official={official} />
+      <View style={s.answerBadges}>
+        {data.composition === 'TEMPLATE' && <StatusBadge text="开发模板" />}
+        {data.warnings.some(warning => warning.code === 'MODEL_DISABLED') && <StatusBadge text="测试模式 · 未连接 DeepSeek" warning />}
+        {data.composition === 'DATA_ONLY' && ['MATCHES', 'NO_MATCH', 'LIMITED_NO_MATCH'].includes(data.outcome) && !data.course_task && !data.public_sources.length && <StatusBadge text="平台查询结果" />}
+        {data.warnings.filter(warning => warning.code === 'CONVERSATION_STORAGE_DEGRADED').map(warning =>
+          <StatusBadge key={warning.code} text={warning.message} warning />)}
+      </View>
+    </View>
+    {data.second_class_portal && <LinkCard icon="open-outline" title="打开第二课堂网页" meta="使用当前二课账号"
+      onPress={openPortal} testID="assistant-second-class-portal" />}
+    {leave && <LeaveAssistantCard api={api} action={leave} openLeave={openLeave} authorize={authorize} />}
+    {data.notices.length > 0 && <Text style={s.results}>{data.notices.some(item => item.registration_status) ? '官方竞赛' : '相关公告'}</Text>}
+    {data.notices.map(item => <View key={item.id} style={s.noticeGroup}>
+      <NoticeRow open={open} item={{
+        id: item.id, title: item.title, sourceName: item.source_name, publishedAt: item.published_at,
+        sourceUrl: item.source_url, collegeId: null,
+      }} />
+      <View style={s.noticeDetails}>
+        {item.deadline ? <Text style={styles.subtitle}>
+          报名截止 {item.deadline}{item.registration_status === 'CLOSED' ? ' · 已截止' :
+            item.registration_status === 'NOT_STARTED' ? ' · 尚未开始报名' :
+            item.registration_status === 'DEADLINE_TODAY' ? ' · 具体时刻未确认' : ''}
+        </Text> : item.registration_status === 'UNKNOWN' && <Text style={styles.subtitle}>报名截止时间未确认</Text>}
+        <Text accessibilityRole="link" style={s.noticeLink} onPress={() => { void openLink(item.source_url, true); }}>打开原文</Text>
+      </View>
+    </View>)}
+    {data.public_sources.length > 0 && <Text style={s.results}>联网来源</Text>}
+    {data.public_sources.map(source => <LinkCard key={source.url} icon="globe-outline" title={source.title}
+      meta={[source.kind === 'OFFICIAL_WEB' ? '学校官网' : source.kind === 'WEATHER' ? '天气数据' : '公开网页',
+        source.published_on, source.excerpt && (source.excerpt.length > 140 ? source.excerpt.slice(0, 140) + '…' : source.excerpt)]
+        .filter(Boolean).join(' · ')}
+      onPress={() => { void openLink(source.url, source.kind === 'OFFICIAL_WEB'); }} testID="assistant-public-source" />)}
+    {data.warnings.filter(warning => warning.code !== 'MODEL_DISABLED' && warning.code !== 'ACTIVITY_PAGE_LIMIT')
+      .map((warning, index) => <Text style={styles.subtitle} key={`${warning.code}-${index}`}>{warning.message}</Text>)}
+    {data.activity_queries.length > 0 && <View>
+      <Text accessibilityRole="button" accessibilityState={{ expanded: showCoverage }}
+        onPress={() => setShowCoverage(value => !value)} style={styles.subtitle}>
+        {showCoverage ? '收起查询范围' : '查看查询范围'}{data.activity_queries.some(query => query.nextPage) ? ' · 还有未查页面' : ''}
+      </Text>
+      {showCoverage && data.activity_queries.map((query, index) => <Text key={index} style={styles.subtitle}>
+        平台报告 {query.sourceTotal} 项 · 本次扫描 {query.scannedCount ?? '未知'} 项 · 业务筛选后 {query.totalCount} 项 · 资格已核实 {query.eligibleCount + query.excludedCount} 项
+      </Text>)}
+    </View>}
+    {data.activity_queries.length > 0 && cards.some(card => card.kind === 'ACTIVITY')
+      && <Text style={s.results}>二课活动</Text>}
+    {shownCards.map(card => card.kind === 'ACTIVITY'
+      ? <RecommendedActivityCard key={`${card.kind}-${card.id}`} card={card} open={() => openCampus(card)} />
+      : <LinkCard key={`${card.kind}-${card.id}`} title={card.title}
+      meta={card.classroom ? classroomPreview(card) : [card.when, card.location, card.summary?.split('\n')[0]?.slice(0, 120)].filter(Boolean).join(' · ')}
+      onPress={() => openCampus(card)} testID={`assistant-${card.kind}-${card.id}`} />)}
+      {rooms.length > 3 && <Text accessibilityRole="button" accessibilityState={{ expanded: showRooms }}
+        style={[styles.subtitle, { minHeight: 48, textAlignVertical: 'center', color: colors.forest }]}
+        onPress={() => setShowRooms(value => !value)}>{showRooms ? '收起其余教室' : `查看剩余 ${rooms.length - 3} 间教室`}</Text>}
+      {data.course_draft && draftMode === 'preview' && <DraftCard api={api} draft={data.course_draft}
+        edit={() => setDraftMode('edit')} cancel={() => setDraftMode('cancelled')} saved={() => setDraftMode('saved')} />}
+      {data.course_draft && draftMode === 'edit' && <ManualCourseEditor api={api} initial={data.course_draft.course}
+        cancel={() => setDraftMode('cancelled')} done={() => setDraftMode('saved')} />}
+      {draftMode === 'saved' && <StatusBadge text="已加入我的课表" />}
+      {draftMode === 'cancelled' && <Text style={styles.subtitle}>已取消，未添加课程。</Text>}
+  </>;
+}
+
+/** Builds a compact classroom preview from verified fields, leaving the grid for detail. */
+function classroomPreview(card: CampusCard) {
+  const detail = card.classroom;
+  if (!detail) return undefined;
+  const active = detail.periods.find(slot => slot.unit === detail.current_period);
+  const free = detail.periods.filter(slot => slot.status === 'AVAILABLE');
+  const preview = free.slice(0, 3).map(slot => `第${slot.unit}节 ${periodTime(slot)}`).join('、');
+  return [
+    [detail.building, detail.floor ? (/^-\d+$/.test(detail.floor) ? '地下' + detail.floor.slice(1) + '层'
+      : /^\d+$/.test(detail.floor) ? detail.floor + '楼' : detail.floor) : null].filter(Boolean).join(' · '),
+    [active && detail.is_occupied_now === false ? `第${active.unit}节 ${periodTime(active)} 未排课` : null,
+      `全天${detail.total_free_periods}节未排课`].filter(Boolean).join(' · '),
+    preview ? preview + (free.length > 3 ? ' 等' : '') : '',
+  ].filter(Boolean).join('\n');
+}
+
+const s = StyleSheet.create({
+  headerBar: {
+    flexDirection: 'row', alignItems: 'center', gap: 11,
+    paddingHorizontal: 20, paddingTop: 10, paddingBottom: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.line,
+  },
+  companionBadge: {
+    width: 44, height: 44, borderRadius: 22,
+    backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  headerCopy: { flex: 1, minWidth: 0, gap: 2 },
+  headerTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  headerTitle: { fontSize: 16.5, lineHeight: 22, fontWeight: '800', color: colors.ink, letterSpacing: -0.2, flexShrink: 1 },
+  switchBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 4,
+    paddingHorizontal: 10, paddingVertical: 7, borderRadius: 15,
+    backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line,
+  },
+  switchBtnText: { fontSize: 12, fontWeight: '700' },
+  statusDot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: colors.teal },
+  statusDotThinking: { backgroundColor: colors.violet },
+  statusDotAlert: { backgroundColor: colors.amber },
+  headerSub: { fontSize: 12, lineHeight: 16, color: colors.muted },
+  history: { flex: 1 },
+  scrollContent: { paddingHorizontal: 20, paddingTop: 14, paddingBottom: 18, gap: 12 },
+  stageCard: {
+    backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line,
+    borderRadius: 22, padding: 16, gap: 13,
+    boxShadow: '0 3px 14px rgba(24,24,27,0.035)',
+  },
+  stageTop: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  speechBubble: {
+    flex: 1, backgroundColor: colors.paper, borderRadius: 16, paddingHorizontal: 13, paddingVertical: 11,
+    borderWidth: 1, borderColor: colors.line, gap: 5,
+  },
+  speechTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
+  speechTag: { fontSize: 11, fontWeight: '700', letterSpacing: 0.2 },
+  changeInline: { fontSize: 11, fontWeight: '600', color: colors.muted },
+  speechText: { fontSize: 13, lineHeight: 19, color: colors.inkSoft },
+  stageDivider: { height: StyleSheet.hairlineWidth, backgroundColor: colors.line },
+  stageHeadingRow: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' },
+  stageHint: { fontSize: 11.5, color: colors.muted, fontWeight: '500' },
+  promptList: { gap: 8 },
+  prompt: {
+    minHeight: 48, paddingHorizontal: 13, paddingVertical: 10, gap: 10,
+    flexDirection: 'row', alignItems: 'center',
+    borderRadius: 15, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.white,
+    boxShadow: '0 1px 4px rgba(24,24,27,0.02)',
+  },
+  promptIcon: {
+    width: 30, height: 30, borderRadius: 9, backgroundColor: colors.soft,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  promptBody: { flex: 1 },
+  promptText: { color: colors.ink, fontSize: 13.5, lineHeight: 19, fontWeight: '600' },
+  promptTag: {
+    fontSize: 11, color: colors.muted, backgroundColor: colors.stone,
+    paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, fontWeight: '600',
+  },
+  attachment: {
+    flexDirection: 'row', alignItems: 'center', gap: 10,
+    marginHorizontal: 20, marginBottom: 6, padding: 8,
+    backgroundColor: colors.white, borderRadius: 16, borderWidth: 1, borderColor: colors.line,
+  },
+  previewThumb: { width: 48, height: 48, borderRadius: 10 },
+  attachmentLabel: { flex: 1, fontSize: 12.5, color: colors.muted },
+  thumbnail: { width: 92, height: 92, borderRadius: 10, marginBottom: 6 },
+  composerOuter: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 6 },
+  composer: {
+    flexDirection: 'row', alignItems: 'flex-end', gap: 8,
+    paddingHorizontal: 6, paddingVertical: 6,
+    borderRadius: 26, borderWidth: 1, borderColor: colors.line,
+    backgroundColor: colors.white,
+    boxShadow: '0 4px 16px rgba(24,24,27,0.05)',
+  },
+  composerFocused: {
+    borderColor: colors.forest,
+    boxShadow: '0 4px 18px rgba(43,92,230,0.10)',
+  },
+  input: {
+    flex: 1, paddingHorizontal: 8, paddingVertical: 9,
+    minHeight: 42, maxHeight: 104, fontSize: 14.5, color: colors.ink,
+  },
+  turn: { gap: 10 },
+  noticeGroup: { gap: 6 },
+  question: {
+    alignSelf: 'flex-end', borderBottomRightRadius: 6, borderRadius: 20,
+    maxWidth: '86%', paddingHorizontal: 14, paddingVertical: 10,
+    backgroundColor: colors.ink,
+    boxShadow: '0 2px 8px rgba(24,24,27,0.10)',
+  },
+  questionText: { fontSize: 14.5, lineHeight: 22, color: colors.white },
+  answer: {
+    padding: 16, backgroundColor: colors.white, borderRadius: 20,
+    borderWidth: 1, borderColor: colors.line, gap: 10,
+    boxShadow: '0 2px 10px rgba(24,24,27,0.03)',
+  },
+  answerHeader: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  answerAuthor: { fontSize: 12.5, fontWeight: '700', color: colors.muted, flex: 1 },
+  answerBadges: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  answerWarm: { backgroundColor: colors.warm, borderColor: colors.warmLine },
+  choices: { gap: 6, marginHorizontal: 16, paddingVertical: 5 },
+  popupLauncher: {
+    minHeight: 44, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 9,
+    backgroundColor: '#2E604A',
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+    boxShadow: '0 2px 10px rgba(46,96,74,0.20)',
+  },
+  popupLauncherText: { flex: 1, fontSize: 13.5, fontWeight: '700', color: colors.white },
+  choice: {
+    minHeight: 44, borderWidth: 1, borderColor: colors.line, borderRadius: 13,
+    paddingHorizontal: 13, paddingVertical: 8, backgroundColor: colors.white,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+  },
+  editChoice: { backgroundColor: colors.soft, borderColor: colors.soft },
+  choiceLabel: { flex: 1, fontSize: 14, fontWeight: '600', color: colors.ink, lineHeight: 20 },
+  inline: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  coverage: { fontWeight: '700', fontSize: 12, color: colors.warn },
+  noticeDetails: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', paddingHorizontal: 6 },
+  noticeLink: { color: colors.forest, fontSize: 12.5, lineHeight: 22, fontWeight: '700' },
+  results: { color: colors.muted, fontWeight: '700', marginTop: 4, fontSize: 12, letterSpacing: 0.3 },
+});

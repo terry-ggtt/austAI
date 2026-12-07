@@ -1,0 +1,9 @@
+[Unit]
+Description=AUST AI PostgreSQL backup and archive verification
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/opt/aust-ai/scripts/backup.sh /opt/aust-ai/config/production.env

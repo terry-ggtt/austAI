@@ -1,0 +1,612 @@
+import { z } from 'zod';
+import type { PhonePosition } from './phonePosition';
+import * as wire from './contracts';
+import { AppError, externalUrl, type Endpoints } from './network';
+
+export type Filters = { collegeId: number | null; keyword: string; sourceCode?: string; category?: string;
+  startDate?: string; endDate?: string };
+type Transport = typeof fetch;
+
+/** Create an HTTP client whose methods only address the documented Java and Agent routes. */
+export function createApi(addresses: Endpoints, transport: Transport = fetch,
+  timeouts = { java: 8_000, agent: 25_000 }, authorization?: string) {
+  if (authorization && (new URL(addresses.java).protocol !== 'https:'
+    || new URL(addresses.java).origin !== new URL(addresses.agent).origin)) {
+    throw new AppError('config');
+  }
+  let session: string | null = null;
+  /** Apply the same gateway and app identity headers to fetch and native image uploads. */
+  function headers(personal: boolean, json: boolean): Record<string, string> {
+    return { Accept: 'application/json', ...(json ? { 'Content-Type': 'application/json' } : {}),
+      ...(authorization ? { Authorization: authorization } : {}),
+      ...(personal && session ? authorization ? { 'X-Aust-Session': session } : { Authorization: 'Bearer ' + session } : {}) };
+  }
+  /** Upload one bounded image and report actual bytes sent using the native Android transport. */
+  async function sendImage(body: object, signal?: AbortSignal, progress?: (percent: number) => void, draftTime?: wire.DraftTimePatch): Promise<wire.Chat> {
+    if (!session) throw new AppError('authentication');
+    if (signal?.aborted) throw new AppError('cancelled');
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const cancel = () => xhr.abort();
+      xhr.open('POST', addresses.agent + '/api/v1/agent/chat/image');
+      xhr.timeout = 70_000;
+      for (const [key, value] of Object.entries(headers(true, true))) xhr.setRequestHeader(key, value);
+      xhr.upload.onprogress = event => {
+        if (event.lengthComputable) progress?.(Math.round(event.loaded / event.total * 100));
+      };
+      xhr.onloadend = () => signal?.removeEventListener('abort', cancel);
+      xhr.onabort = () => reject(new AppError('cancelled'));
+      xhr.onerror = () => reject(new AppError('network'));
+      xhr.ontimeout = () => reject(new AppError('timeout'));
+      xhr.onload = () => {
+        try {
+          const data = wire.chat.parse(JSON.parse(xhr.responseText));
+          if (xhr.status < 200 || xhr.status >= 300) throw new AppError('server', data.answer);
+          resolve(data);
+        } catch (error) {
+          reject(error instanceof AppError ? error : new AppError(xhr.status === 413 ? 'server' : 'response',
+            xhr.status === 413 ? '图片过大，请裁剪后重试。' : undefined));
+        }
+      };
+      signal?.addEventListener('abort', cancel, { once: true });
+      xhr.send(JSON.stringify(body));
+    });
+  }
+  async function request<T>(
+    url: string, schema: z.ZodType<T>, timeout: number, signal?: AbortSignal, body?: object,
+    personal = false, method = body ? 'POST' : 'GET',
+  ): Promise<T> {
+    const abort = new AbortController();
+    const cancel = () => abort.abort();
+    if (signal?.aborted) throw new AppError('cancelled');
+    signal?.addEventListener('abort', cancel, { once: true });
+    let expired = false;
+    const timer = setTimeout(() => { expired = true; abort.abort(); }, timeout);
+    try {
+      const response = await transport(url, {
+        method,
+        headers: headers(personal, !!body),
+        body: body ? JSON.stringify(body) : undefined,
+        signal: abort.signal,
+        redirect: 'error',
+      });
+      if (signal?.aborted) throw new AppError('cancelled');
+      if (!response.ok && url.startsWith(addresses.java + '/api/v1/cpdaily/')) {
+        const payload = await response.json().catch(() => null);
+        const messages: Record<string, string> = {
+          CPDAILY_CAPTCHA: '学校要求验证码，请先在今日校园完成验证。青途已暂停为该账号发起登录。',
+          CPDAILY_LOGIN_RATE: '登录请求过于频繁，请稍后重试。',
+          CPDAILY_LOGIN_REJECTED: '今日校园拒绝登录，请核对校园统一身份认证密码。',
+          CPDAILY_LOGIN_UNAVAILABLE: '今日校园登录入口暂不可用，请稍后再试。',
+          CPDAILY_ACCOUNT_MISMATCH: '今日校园账号与当前青途身份不一致。',
+          CPDAILY_OPEN_LEAVE: '当前有审批中或未结束的假条，请先查看请假记录。',
+          CPDAILY_LEAVE_TIME: '所选时间不符合学校请假时间规则。',
+          CPDAILY_LEAVE_FIELDS: '请核对请假类型、时间、事由及离校信息。',
+          CPDAILY_SCHOOL_REJECTED: '学校平台拒绝本次操作，请到今日校园查看规则。',
+          CPDAILY_USE_OFFICIAL: '该申请需要学校的额外流程，请在今日校园操作。',
+          CPDAILY_PREVIEW_EXPIRED: '申请预览已失效，请重新预览。',
+          CPDAILY_WRITE_UNKNOWN: '暂时无法确认提交结果，请先查看请假记录，避免重复提交。',
+          CPDAILY_RECORD_MISSING: '学校平台未找到这条记录。',
+          CPDAILY_NATIVE_SIGN_REQUIRED: '学校平台暂未接受青途提交，可打开今日校园 App 核对后办理。',
+          CPDAILY_OUT_OF_RANGE: '手机实时位置不在学校规定的电子围栏范围内，请到校方指定地点后重新定位。',
+          CPDAILY_LOCATION_INVALID: '本次手机定位已过期或精度不足，请重新定位。',
+          CPDAILY_NOT_REPORTABLE: '该假条当前不在「审批通过待销假」状态，请刷新查看最新状态。',
+          CPDAILY_NOT_WITHDRAWABLE: '仅「审批中」且学校允许撤回的假条支持撤回。',
+          CPDAILY_ATTACHMENT_LIMIT: '图片数量或大小超出学校限制（单张不超过 3MB，最多 4 张）。',
+          CPDAILY_PHOTO_REQUIRED: '该查寝任务要求先上传现场照片后再提交签到。',
+        };
+        if (payload?.code === 'CPDAILY_SESSION_REQUIRED') throw new AppError('binding', '请授权今日校园后查看本人数据。');
+        if (payload?.code === 'CPDAILY_NATIVE_SIGN_REQUIRED') throw new AppError('selection', messages.CPDAILY_NATIVE_SIGN_REQUIRED);
+        if (messages[payload?.code]) throw new AppError('server', messages[payload.code]);
+        if (response.status === 400) throw new AppError('server', '请核对输入格式。');
+        if (response.status === 401) throw new AppError('authentication');
+        if (response.status === 429) throw new AppError('rate_limited');
+        throw new AppError('server', '今日校园服务暂不可用。');
+      }
+      if (!response.ok && !(body && (response.status === 404 || response.status === 422))) {
+        if (url.endsWith('/second-classroom/auth/login')) {
+          const payload = await response.json().catch(() => null);
+          switch (payload?.code) {
+            case 'SECOND_CLASSROOM_ACCOUNT_MISMATCH':
+            case 'SECOND_CLASSROOM_SCHOOL_MISMATCH':
+              throw new AppError('authentication', '二课账号必须是安徽理工大学当前登录学号。');
+            case 'SECOND_CLASSROOM_UNAUTHORIZED':
+            case 'SECOND_CLASSROOM_BUSINESS':
+              throw new AppError('authentication', '二课平台拒绝了授权。请先在官方二课确认账号可登录，再填写独立的二课密码。');
+            case 'SECOND_CLASSROOM_DISABLED':
+            case 'SECOND_CLASSROOM_KEY_UNAVAILABLE':
+              throw new AppError('server', '当前服务未启用二课授权，请联系管理员。');
+            case 'SECOND_CLASSROOM_TIMEOUT':
+              throw new AppError('timeout', '二课平台响应超时，请稍后再试。');
+            case 'SECOND_CLASSROOM_NETWORK':
+            case 'SECOND_CLASSROOM_UPSTREAM':
+              throw new AppError('server', '服务器暂时无法连接二课平台，请稍后再试。');
+          }
+        }
+        if (personal && response.status === 409) {
+          const payload = await response.json().catch(() => null);
+          const enrollmentErrors: Record<string, string> = {
+            SECOND_CLASSROOM_DUPLICATE_OPERATION: '这项操作已提交或正在核实，请查看参与状态，不要重复提交。',
+            SECOND_CLASSROOM_ALREADY_PARTICIPATING: '平台已有你的参与记录，请查看状态；如需重新报名，请在官方平台核实。',
+            SECOND_CLASSROOM_NOT_PARTICIPATING: '未查到你在该活动的有效报名记录，无法提交取消申请。',
+            SECOND_CLASSROOM_ENROLLMENT_STATUS_UNVERIFIED: '暂时无法完整核实报名记录，本次没有提交操作。',
+            SECOND_CLASSROOM_ENROLLMENT_CLOSED: '活动不在报名时段或已关闭。',
+            SECOND_CLASSROOM_INELIGIBLE: '当前账号不符合该活动的报名条件。',
+            SECOND_CLASSROOM_QUALIFICATION_UNVERIFIED: '平台暂未确认该活动的报名资格，本次未提交。',
+            SECOND_CLASSROOM_ACTIVITY_FULL: '活动名额已满。',
+            SECOND_CLASSROOM_MATERIAL_UNVERIFIED: '此活动需要额外材料，请前往官方平台报名。',
+          };
+          if (enrollmentErrors[payload?.code]) throw new AppError('server', enrollmentErrors[payload.code]);
+          if (['SCHOOL_REAUTHENTICATION_REQUIRED', 'SCHOOL_SESSION_REJECTED', 'SECOND_CLASSROOM_UNAUTHORIZED'].includes(payload?.code)) throw new AppError('expired');
+          if (payload?.code === 'SECOND_CLASSROOM_NOT_BOUND') throw new AppError('binding');
+          if (['SEMESTER_SELECTION_REQUIRED', 'PROJECT_SELECTION_REQUIRED'].includes(payload?.code)) throw new AppError('selection');
+          if (payload?.code === 'EXAMS_CURRENT_TERM_ONLY') throw new AppError('selection', '教务只提供本学期考试，请刷新学期信息。');
+          if (payload?.code === 'CURRENT_TERM_UNAVAILABLE') throw new AppError('server', '当前学期校历未就绪，请查看同步状态。');
+          if (payload?.code === 'DRAFT_CONFLICTS_CHANGED') throw new AppError('server', '课表已变化，请重新预览并确认冲突。');
+          if (payload?.code === 'DRAFT_CANCELLED') throw new AppError('server', '这份草稿已取消。');
+          if (payload?.code === 'DRAFT_NOT_CANCELLABLE') throw new AppError('server', '草稿可能已确认，请查看 AI 加课记录。');
+          if (payload?.code === 'COURSE_OPERATION_EXPIRED') throw new AppError('server', '确认清单已过期，请在对话中重新发起操作。');
+          if (payload?.code === 'COURSE_OPERATION_CHANGED') throw new AppError('server', '课程已变化，请重新获取清单。');
+          if (payload?.code === 'DRAFT_EXPIRED') throw new AppError('server', '草稿已过期，请重新预览。');
+          if (payload?.code === 'DATE_OUTSIDE_CURRENT_TERM') throw new AppError('server', '日期不在当前学期内。');
+          if (payload?.code === 'DRAFT_TERM_CHANGED') throw new AppError('server', '学期已变化，请核对周次后重新预览。');
+          if (payload?.code === 'DUPLICATE_COURSE') throw new AppError('server', '已有相同课程安排，请核对后重新预览。');
+          if (payload?.code === 'COURSE_CONFLICT') throw new AppError('server', '课程时间冲突，请先核对。');
+        }
+        if (response.status === 401) throw new AppError('authentication');
+        if (response.status === 403) throw new AppError('forbidden');
+        if (response.status === 429) throw new AppError('rate_limited');
+        if (response.status === 404) throw new AppError('missing');
+        if (response.status === 503 && url.includes('/manual-courses/batch-drafts/')) {
+          const failure = await response.json().catch(() => null);
+          if (failure?.code === 'STORAGE_UNAVAILABLE') throw new AppError('server', '课表数据库暂时不可用，草稿已保留。请重试确认。');
+        }
+        if (personal && response.status === 502 && /\/second-classroom\/activities\/\d+\/(?:enroll|cancel)$/.test(url)) {
+          const failure = await response.json().catch(() => null);
+          if (failure?.code === 'SECOND_CLASSROOM_BUSINESS') {
+            const msg = typeof failure.message === 'string' && !failure.message.startsWith('Second classroom')
+              ? failure.message.trim()
+              : '';
+            throw new AppError('server', msg ? `二课平台拒绝了本次请求：${msg}` : '二课平台拒绝了本次报名或取消申请（可能不在允许操作的时间窗口内）。');
+          }
+        }
+        if (response.status === 504) throw new AppError('timeout');
+        throw new AppError('server');
+      }
+      if (response.status === 204) return schema.parse(null);
+      let payload: unknown;
+      try { payload = await response.json(); } catch { throw new AppError('response'); }
+      const parsed = schema.safeParse(payload);
+      if (!parsed.success) throw new AppError('response');
+      return parsed.data;
+    } catch (error) {
+      if (signal?.aborted) throw new AppError('cancelled');
+      if (expired) throw new AppError('timeout');
+      if (error instanceof AppError) throw error;
+      throw new AppError('network');
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+    }
+  }
+
+  function cpdaily<T>(path: string, schema: z.ZodType<T>, signal?: AbortSignal, body?: object, timeout = 21_000) {
+    return request(addresses.java + '/api/v1/cpdaily/' + path, schema, timeout, signal, body, true);
+  }
+
+  return {
+    cpdailySessionStatus(signal?: AbortSignal) {
+      return cpdaily('session', wire.cpdailySessionStatus, signal);
+    },
+    cpdailyLogin(password: string, signal?: AbortSignal) {
+      return cpdaily('session', wire.cpdailySession, signal, { password }, 50_000);
+    },
+    cpdailyStartQr(signal?: AbortSignal) {
+      return cpdaily('session/qrcode', wire.cpdailyQrStart, signal, {}, 25_000);
+    },
+    cpdailyPollQr(qrId: string, signal?: AbortSignal) {
+      return cpdaily('session/qrcode/' + encodeURIComponent(qrId), wire.cpdailyQrStatus, signal, {}, 12_000);
+    },
+    cpdailyDisconnect(signal?: AbortSignal) {
+      return request(addresses.java + '/api/v1/cpdaily/session', z.null(), timeouts.java, signal, undefined, true, 'DELETE');
+    },
+    cpdailyLeaves(page: number, signal?: AbortSignal) {
+      return cpdaily('leaves?page=' + page, wire.cpdailyLeavePage, signal);
+    },
+    cpdailyUnreportedLeaves(signal?: AbortSignal) {
+      return cpdaily('leaves/unreported', wire.cpdailyUnreported, signal);
+    },
+    cpdailyLeaveDetail(id: string, signal?: AbortSignal) {
+      return cpdaily('leaves/' + encodeURIComponent(id), wire.cpdailyLeaveDetail, signal);
+    },
+    cpdailyWithdrawLeave(id: string, signal?: AbortSignal) {
+      return cpdaily('leaves/' + encodeURIComponent(id) + '/withdraw', wire.cpdailyActionReceipt, signal, { confirmed: true });
+    },
+    cpdailyReportLeave(id: string, input: PhonePosition, signal?: AbortSignal) {
+      return cpdaily('leaves/' + encodeURIComponent(id) + '/report', wire.cpdailyActionReceipt, signal, {
+        ...input, location: '手机实时定位', confirmed: true,
+      }, 30_000);
+    },
+    cpdailyLeaveTypes(signal?: AbortSignal) {
+      return cpdaily('leave-types', wire.cpdailyLeaveTypes, signal);
+    },
+    cpdailyApproveFlow(input: { type: number; start: string; end: string }, signal?: AbortSignal) {
+      return cpdaily('approve-flow', wire.cpdailyApproveFlow, signal, input, 20_000);
+    },
+    cpdailyCcCandidates(role: 'teacher' | 'student', keyword = '', signal?: AbortSignal) {
+      const q = new URLSearchParams({ role, keyword });
+      return cpdaily('cc-candidates?' + q, wire.cpdailyCcList, signal);
+    },
+    cpdailyUploadAttachment(base64: string, mimeType: 'image/jpeg' | 'image/png', target: 'leave' | wire.CpdailyChannel = 'leave', signal?: AbortSignal) {
+      return cpdaily('attachments', wire.cpdailyUploadReceipt, signal, { base64, mimeType, target }, 42_000);
+    },
+    cpdailyLeavePreview(input: wire.CpdailyLeaveInput, signal?: AbortSignal) {
+      return cpdaily('leave-preview', wire.cpdailyPreview, signal, input, 38_000);
+    },
+    cpdailyLeaveConfirm(id: string, approverId: string, signal?: AbortSignal) {
+      return cpdaily('leave-confirm', wire.cpdailyReceipt, signal, { id, approverId, confirmed: true });
+    },
+    cpdailyToday(signal?: AbortSignal) {
+      return cpdaily('checkins', wire.cpdailyToday, signal);
+    },
+    cpdailyCheckinHistory(channel: wire.CpdailyChannel, month: string, signal?: AbortSignal) {
+      return cpdaily('checkins/' + channel + '/history?month=' + encodeURIComponent(month), wire.cpdailyTaskList, signal);
+    },
+    cpdailyCheckinSummary(channel: wire.CpdailyChannel, month: string, signal?: AbortSignal) {
+      return cpdaily('checkins/' + channel + '/summary?month=' + encodeURIComponent(month), wire.cpdailyCheckinSummary, signal);
+    },
+    cpdailyCheckinDetail(channel: wire.CpdailyChannel, id: string, instance: string, signal?: AbortSignal) {
+      return cpdaily('checkins/' + channel + '/' + encodeURIComponent(id) + '/' + encodeURIComponent(instance),
+        wire.cpdailyCheckinDetail, signal);
+    },
+    cpdailySubmitCheckin(channel: wire.CpdailyChannel, id: string, instance: string,
+      input: PhonePosition & { photoUrl?: string }, signal?: AbortSignal) {
+      return cpdaily('checkins/' + channel + '/' + encodeURIComponent(id) + '/' + encodeURIComponent(instance) + '/submit',
+        wire.cpdailyActionReceipt, signal, {
+          ...input, position: '手机实时定位', confirmed: true,
+        }, 30_000);
+    },
+    /** Read the HTTPS Beta feed without sending the campus session. */
+    async latestBetaUpdate(currentVersion: number, signal?: AbortSignal) {
+      if (new URL(addresses.java).protocol !== 'https:' || !Number.isSafeInteger(currentVersion) || currentVersion < 1) throw new AppError('config');
+      try {
+        const metadata = await request(new URL('/updates/beta/latest.json', addresses.java).href,
+          wire.betaUpdate, timeouts.java, signal);
+        return metadata.versionCode > currentVersion ? metadata : null;
+      } catch (error) {
+        if (error instanceof AppError && error.kind === 'missing') return null;
+        throw error;
+      }
+    },
+    /** Pass only optional gateway authorization to the fixed-origin Android installer. */
+    applyBetaUpdate(update: wire.BetaUpdate, install: (code: number, size: number, digest: string,
+      header: string) => Promise<'INSTALLER' | 'PERMISSION'>) {
+      if (new URL(addresses.java).protocol !== 'https:') throw new AppError('config');
+      const metadata = wire.betaUpdate.parse(update);
+      return install(metadata.versionCode, metadata.size, metadata.sha256, authorization ?? '');
+    },
+    /** Device storage scope for the fixed Java origin. */
+    sessionStorageKey: 'aust.session.' + addresses.java.replace(/[^A-Za-z0-9._-]/g, '_'),
+    /** Replaces the in-memory opaque application session, never the gateway or school credentials. */
+    setSession(token: string | null) { session = token; },
+    /** Sends authorization to the fixed Java login route and returns the application's session. */
+    login(studentId: string, password: string, signal?: AbortSignal) {
+      return request(addresses.java + '/api/v1/auth/login', wire.login, 30_000, signal, { studentId, password }, true);
+    },
+    /** Revokes the app session server-side. The caller clears private UI state locally. */
+    logout() { return request(addresses.java + '/api/v1/auth/logout', z.object({ loggedOut: z.literal(true) }), timeouts.java, undefined, {}, true); },
+    me(signal?: AbortSignal) { return request(addresses.java + '/api/v1/auth/me', wire.user, timeouts.java, signal, undefined, true); },
+    secondProfile(signal?: AbortSignal) {
+      return request(addresses.java + '/api/v1/second-classroom/me', wire.secondProfile, timeouts.java, signal, undefined, true);
+    },
+    integrations(signal?: AbortSignal) { return request(addresses.java + '/api/v1/integrations/status', wire.integrations, timeouts.java, signal, undefined, true); },
+    projects(signal?: AbortSignal) { return request(addresses.java + '/api/v1/academic/projects', z.array(z.string()), timeouts.java, signal, undefined, true); },
+    semesters(project?: string, signal?: AbortSignal) {
+      const suffix = project ? '?' + new URLSearchParams({ bizTypeId: project }) : '';
+      return request(addresses.java + '/api/v1/academic/semesters' + suffix, wire.semesters, timeouts.java, signal, undefined, true);
+    },
+    /** Retrieve the authenticated student's official cumulative and term summaries. */
+    gradeOverview(signal?: AbortSignal, project?: string) {
+      const suffix = project ? '?' + new URLSearchParams({ bizTypeId: project }) : '';
+      return request(addresses.java + '/api/v1/academic/grades/me/overview' + suffix, wire.gradeOverview, timeouts.java, signal, undefined, true);
+    },
+    /** Read the official records within this identity's selected school semester. */
+    examSchedule(semester: string, project?: string, refresh = false, signal?: AbortSignal) {
+      const params = new URLSearchParams({ semesterId: semester });
+      if (project) params.set('bizTypeId', project);
+      if (refresh) params.set('refresh', 'true');
+      return request(addresses.java + '/api/v1/academic/exams/me?' + params, wire.examSchedule,
+        timeouts.java, signal, undefined, true).then(result => {
+        if (result.semesterId !== semester) throw new AppError('response');
+        return result;
+      });
+    },
+    /** Retrieve grades for one authenticated student's selected semester. */
+    semesterGrades(semester: string, signal?: AbortSignal, project?: string) {
+      const suffix = project ? '?' + new URLSearchParams({ bizTypeId: project }) : '';
+      return request(addresses.java + '/api/v1/academic/grades/me/semesters/' + encodeURIComponent(semester) + suffix,
+        wire.semesterGrades, timeouts.java, signal, undefined, true);
+    },
+    /** Confirm once, then independently verify every expected occurrence in the timetable. */
+    async confirmBatch(draft: wire.BatchDraft, allowConflict: boolean, signal?: AbortSignal) {
+      const receipt = await request(addresses.java + '/api/v1/academic/schedule/manual-courses/batch-drafts/' + draft.id + '/confirm',
+        z.object({ id: z.uuid(), semesterId: z.string(), courseIds: z.array(z.uuid()) }), timeouts.java, signal, { allowConflict }, true);
+      if (receipt.id !== draft.id || receipt.semesterId !== draft.semesterId || receipt.courseIds.length !== draft.groups.length
+        || new Set(receipt.courseIds).size !== receipt.courseIds.length) throw new AppError('response');
+      const dates = [...new Set(draft.groups.flatMap(group => group.dates))].sort();
+      const windows: { start: string; end: string }[] = [];
+      for (const date of dates) {
+        const last = windows.at(-1);
+        if (last && Date.parse(date) - Date.parse(last.start) <= 30 * 86_400_000) last.end = date;
+        else windows.push({ start: date, end: date });
+      }
+      const schedules = await Promise.all(windows.map(({ start, end }) => this.timetable(start, end, receipt.semesterId, signal)));
+      const occurrences = schedules.flatMap(schedule => schedule.courses);
+      const verified = draft.groups.every((group, index) => group.dates.every(date => occurrences.some(row =>
+        row.manualCourseId === receipt.courseIds[index] && row.course.date === date && row.source === group.source &&
+        row.course.courseName === group.course.name && row.course.semesterId === draft.semesterId &&
+        row.course.startTime.slice(0, 5) === group.course.startTime.slice(0, 5) &&
+        row.course.endTime.slice(0, 5) === group.course.endTime.slice(0, 5))));
+      if (!verified) throw new AppError('server', '已收到课表写入回执，暂时无法核实所有课次。可以重试核验。');
+      return dates[0];
+    },
+    /**
+     * Submit explicit confirmation for the exact reviewed operation.
+     * @param operation The Java preview containing the UUID and expected kind.
+     * @returns Its committed receipt or an error if the result cannot be verified.
+     */
+    async confirmCourseOperation(operation: wire.CourseOperation, ids?: string[]) {
+      const id = z.uuid().parse(operation.id);
+      const receipt = await request(addresses.java + '/api/v1/academic/schedule/manual-courses/assistant/operations/' + id + (ids ? '/confirm-selection' : '/confirm'),
+        wire.courseOperationReceipt, timeouts.java, undefined, ids ? { ids } : {}, true);
+      if (receipt.id !== id || receipt.kind !== operation.kind) throw new AppError('response');
+      return receipt;
+    },
+    /** Prepare restoration of exactly the AI courses from a committed removal. */
+    async previewRestore(ids: string[]) {
+      const preview = await request(addresses.java + '/api/v1/academic/schedule/manual-courses/assistant/operations',
+        wire.courseOperation, timeouts.java, undefined, { kind: 'RESTORE', scope: 'SELECTED', ids }, true);
+      if (preview.kind !== 'RESTORE' || preview.courses.length !== ids.length || preview.courses.some(row => !ids.includes(row.id))) {
+        throw new AppError('response');
+      }
+      return preview;
+    },
+    /** Reads the current student's persisted AI course audit history. */
+    assistantCourses(signal?: AbortSignal) {
+      return request(addresses.java + '/api/v1/academic/schedule/manual-courses/assistant?includeRevoked=true',
+        z.array(wire.assistantCourse), timeouts.java, signal, undefined, true);
+    },
+    /** Revokes only an owned AI course, then verifies that all its occurrences disappeared. */
+    async revokeAssistant(id: string, dates: string[], signal?: AbortSignal) {
+      const uuid = z.uuid().parse(id);
+      const result = await request(addresses.java + '/api/v1/academic/schedule/manual-courses/assistant/' + uuid + '/revoke',
+        z.object({ id: z.uuid(), semesterId: z.string(), revokedAt: z.string() }), timeouts.java, signal, {}, true);
+      const row = (await this.assistantCourses(signal)).find(entry => entry.id === uuid);
+      if (result.id !== uuid || !row?.revokedAt || row.dates.length) throw new AppError('server', '撤销回执已收到，暂时无法核实课表结果。');
+      return dates[0];
+    },
+    /** Loads one evaluated upstream page and category labels observed on that page. */
+    browseActivities(filters: { page: number; search: string; organization: string; start: string; end: string;
+      category: string; categoryId?: string; sortType?: string; status: wire.BrowseStatus }, signal?: AbortSignal) {
+      const params = new URLSearchParams({ page: String(filters.page), status: filters.status });
+      for (const key of ['search', 'organization', 'start', 'end', 'category'] as const) {
+        if (filters[key]) params.set(key, filters[key]);
+      }
+      if (filters.categoryId) params.set('categoryId', filters.categoryId);
+      if (filters.sortType) params.set('sortType', filters.sortType);
+      return request(addresses.java + '/api/v1/second-classroom/activities/browse?' + params,
+        wire.activityBrowse, 15_000, signal, undefined, true);
+    },
+    activityChoices(signal?: AbortSignal) {
+      return request(addresses.java + '/api/v1/second-classroom/activities?section=choices',
+        wire.activityChoices, timeouts.java, signal, undefined, true);
+    },
+    timetable(start: string, end: string, semester?: string, signal?: AbortSignal) {
+      const params = new URLSearchParams({ start, end });
+      if (semester) params.set('semesterId', semester);
+      return request(addresses.java + '/api/v1/academic/timetable?' + params, wire.timetable, timeouts.java, signal, undefined, true);
+    },
+    course(id: string, signal?: AbortSignal) {
+      if (!/^[1-9][0-9]{0,18}$/.test(id)) throw new AppError('missing');
+      return request(addresses.java + '/api/v1/academic/timetable/' + id, wire.occurrence, timeouts.java, signal, undefined, true);
+    },
+    syncState(signal?: AbortSignal) { return request(addresses.java + '/api/v1/academic/schedule/sync-status', wire.syncState, timeouts.java, signal, undefined, true); },
+    synchronize() { return request(addresses.java + '/api/v1/academic/schedule/current/sync', wire.syncState, timeouts.java, undefined, {}, true); },
+    draftCourse(course: wire.CourseInput) {
+      return request(addresses.java + '/api/v1/academic/schedule/manual-courses/drafts', wire.courseDraft, timeouts.java, undefined, course, true);
+    },
+    confirmCourse(id: string, allowConflict: boolean) {
+      const draft = z.uuid().parse(id);
+      return request(addresses.java + `/api/v1/academic/schedule/manual-courses/drafts/${draft}/confirm`, z.object({ id: z.uuid() }),
+        timeouts.java, undefined, { allowConflict }, true);
+    },
+    deleteManualCourse(id: string) {
+      const manual = z.uuid().parse(id);
+      return request(addresses.java + `/api/v1/academic/schedule/manual-courses/${manual}`, z.null(), timeouts.java, undefined, undefined, true, 'DELETE');
+    },
+    disconnectAcademic() { return request(addresses.java + '/api/v1/academic/session', z.null(), timeouts.java, undefined, undefined, true, 'DELETE'); },
+    linkSecond(studentCode: string, password: string, signal?: AbortSignal) {
+      return request(addresses.java + '/api/v1/second-classroom/auth/login', z.object({ authenticated: z.literal(true) }), 25_000,
+        signal, { studentCode, password }, true);
+    },
+    /** Request a transient, current-owner browser session after an explicit open action.
+     * @param signal Cancellation when the browser closes. @returns Verified official storage; never persists it.
+     */
+    secondWebSession(signal?: AbortSignal) {
+      return request(addresses.java + '/api/v1/second-classroom/auth/web-session', wire.secondWebSession,
+        25_000, signal, { confirmed: true }, true);
+    },
+    disconnectSecond() { return request(addresses.java + '/api/v1/second-classroom/auth/session', z.null(), timeouts.java, undefined, undefined, true, 'DELETE'); },
+    activities(filters: { keyword?: string; category?: string; date?: string; page: number }, signal?: AbortSignal) {
+      const params = new URLSearchParams({ pageNum: String(filters.page), pageSize: '10', search: filters.keyword ?? '' });
+      if (filters.category) params.set('classifyId', filters.category);
+      if (filters.date) params.set('activityTime', String(Date.parse(`${filters.date}T00:00:00+08:00`)));
+      return request(addresses.java + '/api/v1/second-classroom/activities?' + params, wire.activities, timeouts.java, signal, undefined, true);
+    },
+    myActivities(category: string, page: number, signal?: AbortSignal, pageSize = 10) {
+      const params = new URLSearchParams({ category, pageNum: String(page), pageSize: String(pageSize) });
+      return request(addresses.java + '/api/v1/second-classroom/my-activities?' + params, wire.myActivities, timeouts.java, signal, undefined, true);
+    },
+    transcript(signal?: AbortSignal) { return request(addresses.java + '/api/v1/second-classroom/transcript', wire.transcript, timeouts.java, signal, undefined, true); },
+    activity(id: string, signal?: AbortSignal) {
+      if (!/^[1-9][0-9]{0,18}$/.test(id)) throw new AppError('missing');
+      return request(addresses.java + '/api/v1/second-classroom/activities/' + id, wire.activity, timeouts.java, signal, undefined, true);
+    },
+    async activitySection(id: string, section: 'notices' | 'materials', signal?: AbortSignal) {
+      if (!/^[1-9][0-9]{0,18}$/.test(id)) throw new AppError('missing');
+      const result = await request(addresses.java + '/api/v1/second-classroom/activities/' + id + '?section=' + section,
+        wire.activitySection, timeouts.java, signal, undefined, true);
+      if (result.section !== section) throw new AppError('response');
+      return result;
+    },
+    participant(id: string, signal?: AbortSignal) {
+      if (!/^[1-9][0-9]{0,18}$/.test(id)) throw new AppError('missing');
+      return request(addresses.java + '/api/v1/second-classroom/activities/' + id + '/participant', z.record(z.string(), z.unknown()), timeouts.java, signal, undefined, true);
+    },
+    /** Check id's current eligibility; signal cancels this read. Returns verified preflight or throws. */
+    async enrollmentPreflight(id: string, signal?: AbortSignal) {
+      if (!/^[1-9][0-9]{0,18}$/.test(id)) throw new AppError('missing');
+      const data = await request(addresses.java + '/api/v1/second-classroom/activities/' + id + '/preflight',
+        wire.enrollmentPreflight, timeouts.java, signal, undefined, true);
+      if (data.activity.id !== id) throw new AppError('response');
+      return data;
+    },
+    /** Submit id once with requestId after the UI confirmation; returns acknowledgement, never inferred approval. */
+    enrollActivity(id: string, requestId: string) {
+      if (!/^[1-9][0-9]{0,18}$/.test(id) || !z.uuid().safeParse(requestId).success) throw new AppError('response');
+      return request(addresses.java + '/api/v1/second-classroom/activities/' + id + '/enroll',
+        wire.enrollmentResult, timeouts.java, undefined, { requestId, confirmed: true, personMaterial: [] }, true);
+    },
+    /** Submit a cancellation application once with explicit user reason; returns acknowledgement, never audit completion. */
+    cancelActivity(id: string, requestId: string, applyInfo: string) {
+      const reason = applyInfo.trim();
+      if (!/^[1-9][0-9]{0,18}$/.test(id) || !z.uuid().safeParse(requestId).success || !reason || reason.length > 500) {
+        throw new AppError('response');
+      }
+      return request(addresses.java + '/api/v1/second-classroom/activities/' + id + '/cancel',
+        wire.enrollmentResult, timeouts.java, undefined, { requestId, confirmed: true, applyInfo: reason }, true);
+    },
+    /** Read the teaching unit list used by the college filter. */
+    memories(signal?: AbortSignal) {
+      return request(addresses.java + '/api/v1/memories', z.array(wire.memory), timeouts.java, signal, undefined, true);
+    },
+    /** Save an explicitly edited preference input for the current account; return its durable ID. */
+    saveMemory(input: { memoryType: string; memoryKey: string; memoryValue: string[]; expiresAt?: string | null }) {
+      return request(addresses.java + '/api/v1/memories', z.object({ memoryId: z.uuid() }), timeouts.java,
+        undefined, { ...input, confirmed: true }, true);
+    },
+    /** Delete the confirmed owned id, or all owned rows when id is null; return the server acknowledgement. */
+    deleteMemory(id: string | null) {
+      if (id !== null) z.uuid().parse(id);
+      return request(addresses.java + '/api/v1/memories' + (id ? '/' + id : ''),
+        z.object({ deleted: z.union([z.boolean(), z.number().int().nonnegative()]) }), timeouts.java,
+        undefined, { confirmed: true }, true, 'DELETE');
+    },
+    /** Read the teaching unit list used by the college filter. */
+    colleges(signal?: AbortSignal) {
+      return request(addresses.java + '/api/v1/colleges', z.array(wire.college), timeouts.java, signal);
+    },
+    /** Load the university's maintained public service directory. */
+    services(signal?: AbortSignal) {
+      return request(addresses.java + '/api/v1/campus/services', wire.campusServices, timeouts.java, signal);
+    },
+    /** List buildings visible with the current personal academic authorization. */
+    campuses(signal?: AbortSignal) {
+      return request(addresses.java + '/api/v1/classrooms/campuses', wire.campusDirectory, timeouts.java, signal, undefined, true);
+    },
+    /** Read verified free periods for one selected building and school calendar date. */
+    classrooms(buildingId: string, date: string, signal?: AbortSignal) {
+      const query = new URLSearchParams({ buildingId, date });
+      return request(addresses.java + '/api/v1/classrooms/availability?' + query, wire.classroomAvailability, timeouts.java, signal, undefined, true);
+    },
+    /** Read the current student's recursive training plan. */
+    plan(signal?: AbortSignal) {
+      return request(addresses.java + '/api/v1/academic/plan/me', wire.academicPlan, timeouts.java, signal, undefined, true);
+    },
+    /** Read details for a course whose membership is checked by Java. */
+    planDetail(id: string, signal?: AbortSignal) {
+      if (!/^[1-9]\d{0,18}$/.test(id)) throw new AppError('missing');
+      return request(addresses.java + '/api/v1/academic/plan/courses/' + id + '/detail', wire.planSections, timeouts.java, signal, undefined, true);
+    },
+    /** Read coverage independently from matching notices so NO_SOURCE is distinguishable. */
+    async coverage(collegeId: number | null, signal?: AbortSignal): Promise<wire.Coverage> {
+      const search = collegeId === null ? '' : '?collegeId=' + collegeId;
+      const result = await request(addresses.java + '/api/v1/notices/coverage' + search, wire.coverage, timeouts.java, signal);
+      if ((result.college?.id ?? null) !== collegeId
+        || (result.configurationStatus === 'NO_SOURCE') !== (result.sources.length === 0)) throw new AppError('response');
+      return result;
+    },
+    /** Search a single zero-based Java page using the selected literal keyword and teaching unit. */
+    async notices(filters: Filters, page: number, size: number, signal?: AbortSignal): Promise<wire.Page> {
+      const search = new URLSearchParams({ page: String(page), size: String(size) });
+      if (filters.collegeId !== null) search.set('collegeId', String(filters.collegeId));
+      if (filters.keyword) search.set('keyword', filters.keyword);
+      for (const key of ['sourceCode', 'category', 'startDate', 'endDate'] as const) {
+        const value = filters[key];
+        if (value) search.set(key, value);
+      }
+      const result = await request(addresses.java + '/api/v1/notices?' + search, wire.page, timeouts.java, signal);
+      if (result.page !== page || result.size !== size || result.items.length > size
+        || (filters.collegeId !== null && result.items.some(item => item.collegeId !== filters.collegeId))) {
+        throw new AppError('response');
+      }
+      return result;
+    },
+    /** Read the authoritative announcement and verify its identifier. */
+    async detail(id: number, signal?: AbortSignal): Promise<wire.Detail> {
+      if (!Number.isSafeInteger(id) || id < 1) throw new AppError('missing');
+      const result = await request(addresses.java + '/api/v1/notices/' + id, wire.detail, timeouts.java, signal);
+      if (result.id !== id) throw new AppError('response');
+      return result;
+    },
+    /** Submit a question to the fixed Agent route and preserve semantic clarification statuses. */
+    async ask(question: string, sessionId: string, signal?: AbortSignal, image?: string,
+      progress?: (percent: number) => void, draftTime?: wire.DraftTimePatch): Promise<wire.Chat> {
+      const result = image ? await sendImage({ question, session_id: sessionId, image }, signal, progress) : await request(addresses.agent + '/api/v1/agent/chat', wire.chat, timeouts.agent, signal,
+        { question, session_id: sessionId, draft_time: draftTime }, true);
+      const citations = new Map(result.citations.map(reference => [reference.notice_id, reference]));
+      const ids = new Set(result.notices.map(item => item.id));
+      const publicUrls = new Set(result.public_sources.map(source => source.url));
+      if (citations.size !== result.citations.length || ids.size !== result.notices.length || ids.size !== citations.size
+        || (result.outcome === 'MATCHES') !== (ids.size + result.campus_cards.length + publicUrls.size > 0)
+        || publicUrls.size !== result.public_sources.length
+        || result.public_sources.some(source => !externalUrl(source.url, source.kind === 'OFFICIAL_WEB'))
+        || result.notices.some(item => {
+          const citation = citations.get(item.id);
+          return !citation || citation.title !== item.title || citation.source_url !== item.source_url
+            || !externalUrl(item.source_url, true);
+        })) throw new AppError('response');
+      return result;
+    },
+  };
+}
+
+export type CampusApi = ReturnType<typeof createApi>;
+
+/** Read the initial page only when Java confirms a configured source. */
+export async function initialNotices(api: CampusApi, filters: Filters, size: number, signal: AbortSignal) {
+  const coverage = await api.coverage(filters.collegeId, signal);
+  const page = coverage.configurationStatus === 'NO_SOURCE' ? null : await api.notices(filters, 0, size, signal);
+  return { coverage, page };
+}
+
+/** Merge overlapping Java pages without producing duplicate notice cards. */
+export function mergeNotices(items: wire.Notice[], incoming: wire.Notice[]): wire.Notice[] {
+  const index = new Map(items.map(item => [item.id, item]));
+  for (const item of incoming) index.set(item.id, item);
+  return [...index.values()];
+}
+
+/** Display a safe typed error message with a generic fallback for unexpected errors. */
+export function errorMessage(error: unknown) {
+  return error instanceof AppError ? error.message : '暂时无法完成操作，请重试。';
+}
+
+/** Keep narrative paragraphs while displaying duplicate citation rows as native cards. */
+export function answerNarrative(answer: string, ids: ReadonlySet<number>): string {
+  return answer.split('\n').filter(line => {
+    if (ids.size && /^\s*\|\s*(发布日期|---)/.test(line)) return false;
+    const id = /^\s*[-|].*（公告 ID (\d+)）\s*\|?\s*$/.exec(line);
+    return !id || !ids.has(Number(id[1]));
+  }).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}

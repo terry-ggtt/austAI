@@ -1,0 +1,10 @@
+# Used by production scripts only when a separate compatible provider is enabled.
+services:
+  agent:
+    secrets:
+      - source: vision_key
+        target: AUST_AGENT_VISION_API_KEY
+
+secrets:
+  vision_key:
+    file: ${AUST_VISION_KEY_FILE:?Set the separate vision credential file path}

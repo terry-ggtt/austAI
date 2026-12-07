@@ -1,0 +1,11 @@
+.env
+/.env.production
+/production.env
+secrets/
+tls/
+backups/
+java/aust-production.jar
+__pycache__/
+*.log
+
+/artifacts/*.tar

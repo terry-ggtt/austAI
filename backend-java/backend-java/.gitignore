@@ -1,0 +1,56 @@
+HELP.md
+target/
+.mvn/wrapper/maven-wrapper.jar
+!**/src/main/**/target/
+!**/src/test/**/target/
+
+### STS ###
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
+
+### IntelliJ IDEA ###
+.idea
+*.iws
+*.iml
+*.ipr
+
+### NetBeans ###
+/nbproject/private/
+/nbbuild/
+/dist/
+/nbdist/
+/.nb-gradle/
+build/
+!**/src/main/**/build/
+!**/src/test/**/build/
+
+### VS Code ###
+.vscode/
+
+# Local credentials
+.env
+.env.*
+!.env.example
+build-verification.log
+build-stage-two.log
+build-stage-three.log
+
+# Launcher process state and private local logs
+.local-runtime/
+
+# Stage-four local verification output
+stage-four-build.log
+
+# Offline school sources and review-only generated drafts
+/local/academic-js/
+/local/academic-drafts/
+/scripts/academic-api/node_modules/
+
+/target-api-build.log
+
+/classroom-build.log

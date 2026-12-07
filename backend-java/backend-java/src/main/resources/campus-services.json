@@ -1,0 +1,26 @@
+[
+  {
+    "id": "wifi",
+    "title": "校园无线网络使用说明",
+    "summary": "先确认手机或电脑是否已连接校园无线网，再按学校指南检查连接及认证设置。持续故障可在网上办事大厅搜索网络相关服务。",
+    "officialUrl": "https://metc.aust.edu.cn/info/1010/2639.htm"
+  },
+  {
+    "id": "academic",
+    "title": "教务管理系统",
+    "summary": "从学校公共服务页选择教务管理系统，也能从同一页面找到课表和成绩查询。",
+    "officialUrl": "https://www.aust.edu.cn/index/ggfw.htm"
+  },
+  {
+    "id": "services",
+    "title": "网上办事大厅",
+    "summary": "按办理事项名称搜索，或选择学生服务、教务服务、后勤服务等分类。",
+    "officialUrl": "https://service.aust.edu.cn/EIP/nonlogin/serviceHandleCenter/handleCenter.htm"
+  },
+  {
+    "id": "library",
+    "title": "图书馆电子资源指南",
+    "summary": "在图书馆官网查看学校已订购的电子资源和使用条件。",
+    "officialUrl": "https://lib.aust.edu.cn/electron.htm"
+  }
+]

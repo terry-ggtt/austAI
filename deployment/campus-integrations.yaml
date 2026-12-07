@@ -1,0 +1,9 @@
+services:
+  java:
+    secrets:
+      - source: second_classroom_cipher_key
+        target: aust.second-classroom.token-key
+
+secrets:
+  second_classroom_cipher_key:
+    file: ${AUST_SECOND_CLASSROOM_TOKEN_KEY_FILE:-./secrets/second_classroom_token_key}

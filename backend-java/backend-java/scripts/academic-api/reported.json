@@ -1,0 +1,75 @@
+[
+  {
+    "name": "classroom-rooms",
+    "path": "room/borrow/room/search",
+    "httpMethod": "POST",
+    "requestFields": [
+      "token",
+      "room_name"
+    ],
+    "conditionalFields": [],
+    "parametersComplete": false,
+    "module": "classroom",
+    "role": "UNKNOWN",
+    "writeOperation": "UNKNOWN",
+    "priority": "HIGH",
+    "status": "DISCOVERED",
+    "provenance": "USER_REPORTED_FRONTEND_CALL",
+    "sources": [
+      {
+        "file": "docs/classroom-request-evidence.md",
+        "line": 5,
+        "sha256": "4ae03386c1abc778a8124893dff326ff0cef201b6e073a1e488c13338ad9cbcd"
+      }
+    ],
+    "responseEvidence": null,
+    "unknowns": [
+      "FULL_METHOD_SOURCE",
+      "REQUIREDNESS",
+      "WIRE_ENCODING",
+      "PAGINATION_SEMANTICS",
+      "RESPONSE_SCHEMA",
+      "STUDENT_PERMISSION",
+      "COVERAGE"
+    ]
+  },
+  {
+    "name": "classroom-occupancy-page",
+    "path": "room/borrow/occupancy/page-search",
+    "httpMethod": "POST",
+    "requestFields": [
+      "token",
+      "start_date",
+      "end_date",
+      "room_id",
+      "room_name",
+      "page_no",
+      "page_size"
+    ],
+    "conditionalFields": [],
+    "parametersComplete": false,
+    "module": "classroom",
+    "role": "UNKNOWN",
+    "writeOperation": "UNKNOWN",
+    "priority": "HIGH",
+    "status": "DISCOVERED",
+    "provenance": "USER_REPORTED_FRONTEND_CALL",
+    "sources": [
+      {
+        "file": "docs/classroom-request-evidence.md",
+        "line": 5,
+        "sha256": "4ae03386c1abc778a8124893dff326ff0cef201b6e073a1e488c13338ad9cbcd"
+      }
+    ],
+    "responseEvidence": null,
+    "unknowns": [
+      "FULL_METHOD_SOURCE",
+      "REQUIREDNESS",
+      "WIRE_ENCODING",
+      "PAGINATION_SEMANTICS",
+      "RESPONSE_SCHEMA",
+      "STUDENT_PERMISSION",
+      "COVERAGE"
+    ]
+  }
+]

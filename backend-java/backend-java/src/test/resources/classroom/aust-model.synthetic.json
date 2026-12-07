@@ -1,0 +1,7 @@
+{
+  "fixtureNotice": "SYNTHETIC AUST INTERNAL MODEL ONLY. NOT SCHOOL RESPONSE EVIDENCE.",
+  "demoBuildings": [{"id": "B1", "name": "Demo building"}],
+  "demoRooms": [{"id": "R1", "name": "Demo room", "buildingId": "B1"}],
+  "demoOccupancy": [{"roomId": "R1", "start": "2026-11-17T08:00", "end": "2026-11-17T09:00"}],
+  "demoPage": 1, "demoSize": 2, "demoTotal": 1, "demoHasNext": false
+}

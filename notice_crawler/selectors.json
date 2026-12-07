@@ -1,0 +1,8 @@
+{
+  "row": ".xinwen_list li[id^=line_]",
+  "link": "a[href]",
+  "date": ".line2",
+  "next": ".p_next a",
+  "body": "#wenzhang .v_news_content",
+  "attachments": "a[href*=\"/system/_content/download.jsp\"]"
+}

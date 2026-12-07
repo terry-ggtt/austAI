@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { examStatus, officialExamStatus } from '../src/examPresentation';
+import { createApi } from '../src/api';
+import { timetableRows } from '../src/timetableGrid';
+
+const exam = { id: 'local1', name: 'Fixture exam', type: '期末', day: '2026-12-07',
+  start: '10:00', end: '11:20', room: 'Fixture room' };
+
+test('exam status uses the Shanghai date and switches at the exact start and end', () => {
+  assert.equal(examStatus(exam, Date.parse('2026-12-06T15:00:00Z')), '即将考试 · 还剩 11 小时 0 分钟');
+  assert.equal(examStatus(exam, Date.parse('2026-12-07T01:59:59Z')), '今天考试 · 还剩 1 分钟');
+  assert.equal(examStatus(exam, Date.parse('2026-12-07T02:00:00Z')), '考试进行中');
+  assert.equal(examStatus(exam, Date.parse('2026-12-07T03:20:00Z')), '已考完');
+});
+
+test('official countdown handles seconds and keeps school completion authoritative', () => {
+  const official = { day: exam.day, start: '10:00:00', end: '11:20' };
+  assert.equal(officialExamStatus(official, false, Date.parse('2026-12-06T15:00:00Z')), '距开考 11 小时 0 分钟');
+  assert.equal(officialExamStatus(official, false, Date.parse('2026-12-07T01:59:59Z')), '距开考 1 秒');
+  assert.equal(officialExamStatus(official, false, Date.parse('2026-12-07T02:00:00Z')), '考试进行中');
+  assert.equal(officialExamStatus(official, false, Date.parse('2026-12-07T03:20:00Z')), '时间已过 · 待教务确认');
+  assert.equal(officialExamStatus(official, true, Date.parse('2026-12-06T15:00:00Z')), '已完成');
+});
+
+test('weekly grid places distinct exams in an exact clock row without creating course occurrences', () => {
+  const days = ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13'];
+  const anotherDay = { ...exam, id: 'local2', day: days[1] };
+  const outsideWeek = { ...exam, id: 'local3', day: '2026-12-14' };
+  const rows = timetableRows(days, [], [exam, anotherDay, outsideWeek]);
+  const examRows = rows.filter(row => row.label === '考试');
+  assert.equal(examRows.length, 1);
+  assert.deepEqual(examRows[0].examCells, [[exam], [anotherDay], [], [], [], [], []]);
+  assert.equal(rows.flatMap(row => row.cells.flat()).length, 0);
+});
+
+test('official exam reads bind semester and project, force refresh, and trust finished', async () => {
+  const task = { courseCode: 'C-1', courseName: 'Fixture exam', date: '2026-12-07',
+    examTaskId: '11', examType: 2, examTypeName: '期末', finished: false, lessonId: '21',
+    lessonNo: 'L-1', placeName: 'Fixture room', timeStart: '10:00:00', timeEnd: '11:20' };
+  let response = { semesterId: '280', tasks: [task] };
+  const api = createApi({ java: 'http://127.0.0.1:8080', agent: 'http://127.0.0.1:8000' }, async (input, init) => {
+    const request = new URL(String(input));
+    assert.equal(request.pathname, '/api/v1/academic/exams/me');
+    assert.equal(request.searchParams.get('semesterId'), '280');
+    assert.equal(request.searchParams.get('bizTypeId'), 'project-1');
+    assert.equal(request.searchParams.get('refresh'), 'true');
+    assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer ' + 'x'.repeat(43));
+    return new Response(JSON.stringify(response));
+  });
+  api.setSession('x'.repeat(43));
+  const result = await api.examSchedule('280', 'project-1', true);
+  assert.equal(result.tasks[0].finished, false);
+  assert.notEqual(result.tasks[0].examTaskId, result.tasks[0].lessonId);
+  response = { semesterId: '280', tasks: [] };
+  assert.deepEqual((await api.examSchedule('280', 'project-1', true)).tasks, []);
+  response = { semesterId: '300', tasks: [] };
+  await assert.rejects(api.examSchedule('280', 'project-1', true));
+});

@@ -1,0 +1,182 @@
+{
+  "notice": "Synthetic values derived from user-described field contracts; not a raw capture.",
+  "campuses": [
+    {
+      "id": "campus-0",
+      "code": "code-0",
+      "name": "Demo Campus 0",
+      "buildings": [
+        {
+          "id": "b-0-0",
+          "code": "bc-0-0",
+          "name": "Demo Building 0"
+        },
+        {
+          "id": "b-0-1",
+          "code": "bc-0-1",
+          "name": "Demo Building 1"
+        },
+        {
+          "id": "b-0-2",
+          "code": "bc-0-2",
+          "name": "Demo Building 2"
+        },
+        {
+          "id": "b-0-3",
+          "code": "bc-0-3",
+          "name": "Demo Building 3"
+        },
+        {
+          "id": "b-0-4",
+          "code": "bc-0-4",
+          "name": "Demo Building 4"
+        },
+        {
+          "id": "b-0-5",
+          "code": "bc-0-5",
+          "name": "Demo Building 5"
+        },
+        {
+          "id": "b-0-6",
+          "code": "bc-0-6",
+          "name": "Demo Building 6"
+        },
+        {
+          "id": "b-0-7",
+          "code": "bc-0-7",
+          "name": "Demo Building 7"
+        },
+        {
+          "id": "b-0-8",
+          "code": "bc-0-8",
+          "name": "Demo Building 8"
+        }
+      ]
+    },
+    {
+      "id": "campus-1",
+      "code": "code-1",
+      "name": "Demo Campus 1",
+      "buildings": [
+        {
+          "id": "b-1-0",
+          "code": "bc-1-0",
+          "name": "Demo Building 0"
+        },
+        {
+          "id": "b-1-1",
+          "code": "bc-1-1",
+          "name": "Demo Building 1"
+        },
+        {
+          "id": "b-1-2",
+          "code": "bc-1-2",
+          "name": "Demo Building 2"
+        },
+        {
+          "id": "b-1-3",
+          "code": "bc-1-3",
+          "name": "Demo Building 3"
+        },
+        {
+          "id": "b-1-4",
+          "code": "bc-1-4",
+          "name": "Demo Building 4"
+        },
+        {
+          "id": "b-1-5",
+          "code": "bc-1-5",
+          "name": "Demo Building 5"
+        },
+        {
+          "id": "b-1-6",
+          "code": "bc-1-6",
+          "name": "Demo Building 6"
+        },
+        {
+          "id": "b-1-7",
+          "code": "bc-1-7",
+          "name": "Demo Building 7"
+        },
+        {
+          "id": "b-1-8",
+          "code": "bc-1-8",
+          "name": "Demo Building 8"
+        }
+      ]
+    }
+  ],
+  "plan": {
+    "name": "Demo Plan",
+    "plan_type": "UNVERIFIED-TYPE-SAMPLE",
+    "plan_course_groups": [
+      {
+        "group_name": "Demo root",
+        "plan_course_groups": [
+          {
+            "group_name": "Demo child",
+            "course_ids": [
+              "course-1"
+            ]
+          }
+        ]
+      }
+    ],
+    "plan_courses": [
+      {
+        "id": "course-1",
+        "course_code": "DEMO",
+        "course_name": "Synthetic course",
+        "credits": "2.50",
+        "period": 32,
+        "compulsory": "true",
+        "remark": null
+      },
+      {
+        "id": "course-2",
+        "course_code": "OPTION",
+        "course_name": "Synthetic option",
+        "credits": "unknown",
+        "period": "16",
+        "compulsory": false
+      }
+    ],
+    "plan_contexts": [],
+    "major_course_substitutions": [],
+    "std_course_substitutions": [],
+    "future_field": "ignored"
+  },
+  "holidays": [],
+  "grades": {
+    "semester_lessons": [
+      {
+        "code": "sem-code",
+        "id": "sem-id",
+        "lessons": [
+          {
+            "course_code": "DEMO",
+            "course_name": "SENSITIVE-GRADE",
+            "course_credit": "2.50",
+            "course_gp": "3.00",
+            "score_text": "优秀",
+            "passed": "true",
+            "exam_grades": [
+              {
+                "demo_component": "final",
+                "demo_score": "优秀"
+              },
+              {
+                "demo_component": "coursework",
+                "demo_score": "90"
+              }
+            ]
+          }
+        ],
+        "semester_credits": "2.50",
+        "semester_gp": "3.00"
+      }
+    ],
+    "total_credits": "2.50",
+    "total_gp": "3.00"
+  }
+}

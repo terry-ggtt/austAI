@@ -1,0 +1,13 @@
+# Applied only by beta/switch-access.sh after approval. The host bind must be a local NIC.
+services:
+  java:
+    ports: !override
+      - "${QINGTU_PUBLIC_BIND:?set approved host IPv4}:443:443"
+  gateway:
+    image: ${QINGTU_GATEWAY_IMAGE:?set verified gateway image ID}
+    volumes: !override
+      - ./beta/nginx-public.conf:/etc/nginx/nginx.conf:ro
+      - ${AUST_BETA_UPDATES_DIR:-./beta-updates}:/run/aust-beta-updates:ro
+      - /etc/letsencrypt/live/qingtu-beta-ip:/run/acme/live/qingtu-beta-ip:ro
+      - /etc/letsencrypt/archive/qingtu-beta-ip:/run/acme/archive/qingtu-beta-ip:ro
+      - ${QINGTU_IP_TLS_DIR:?set IP certificate symlink directory}:/run/tls:ro

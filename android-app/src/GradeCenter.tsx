@@ -1,0 +1,186 @@
+import { Fragment, useCallback, useMemo, useState } from 'react';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import Svg, { Circle, Line, Path } from 'react-native-svg';
+import type { CampusApi } from './api';
+import type { GradeOverview, GradeRow } from './contracts';
+import { Chip, Field, InfoRow, LinkCard, Panel, ReadError, c, sourceTime } from './campusUi';
+import { colors, IconButton, StatusBox, styles } from './ui';
+import { useRemote } from './useRemote';
+
+type Decimal = GradeOverview['totalGp'];
+
+/** Displays an official decimal or the reason the UI has no numeric value to display. */
+function metric(value: Decimal) {
+  return value?.status === 'PARSED' && value.value != null ? String(value.value) : '未提供';
+}
+
+/** Orders and filters course rows, leaving unranked text grades at the end. */
+export function presentGrades(rows: GradeRow[], query: string, sort: 'default' | 'score' | 'gp') {
+  const matches = rows.filter(row => !query.trim() || (row.name ?? '').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  if (sort === 'default') return matches;
+  return matches.sort((a, b) => {
+    const av = (sort === 'score' ? a.numericScore : a.gp)?.value;
+    const bv = (sort === 'score' ? b.numericScore : b.gp)?.value;
+    if (av == null && bv == null) return 0;
+    if (av == null) return 1;
+    if (bv == null) return -1;
+    return bv - av;
+  });
+}
+
+/** Plots dated official points and leaves unknown grades as gaps. */
+function GradeTrend({ years, onSelect }: { years: GradeOverview['years']; onSelect: (id: string) => void }) {
+  const [width, setWidth] = useState(0);
+  const terms = years.flatMap(year => year.semesters).filter(term => term.year != null && term.semester != null).reverse();
+  const [selected, setSelected] = useState<number>();
+  const known = terms.flatMap(term => term.gp?.value == null || term.gp.status !== 'PARSED' ? [] : [term.gp.value]);
+  if (!known.length) return <Text style={styles.subtitle}>暂无能按时间排序的教务绩点。</Text>;
+  const low = Math.max(0, Math.floor(Math.min(...known) * 2) / 2 - 0.5);
+  const span = Math.max(Math.ceil(Math.max(...known) * 2) / 2 - low, 0.5);
+  const chartWidth = Math.max(240, width, terms.length * 75);
+  const points = terms.map((term, i) => ({ term,
+    x: 24 + i * (chartWidth - 48) / Math.max(1, terms.length - 1),
+    y: term.gp?.value == null || term.gp.status !== 'PARSED' ? null : 80 - (term.gp.value - low) * 56 / span,
+  }));
+  return <View onLayout={event => setWidth(event.nativeEvent.layout.width)}>
+    {selected != null && points[selected] && <Text style={styles.subtitle} accessibilityLiveRegion="polite">
+      {points[selected].term.label ?? `${points[selected].term.year}.${points[selected].term.semester}`} · 绩点 {metric(points[selected].term.gp)}
+    </Text>}
+    <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+      <View style={{ width: chartWidth, height: 112 }} accessibilityLabel={terms.map(term => (term.label ?? '') + ' ' + metric(term.gp)).join('，')}>
+        <Svg width={chartWidth} height={90} pointerEvents="none">
+          {[24, 52, 80].map(y => <Line key={y} x1={24} y1={y} x2={chartWidth - 16} y2={y} stroke={colors.line} />)}
+          {points.map(({ x, y }, i) => {
+            const next = points[i + 1];
+            if (y == null) return null;
+            const midpoint = next ? (x + next.x) / 2 : x;
+            return <Fragment key={i}>
+              {next?.y != null && <Path d={`M ${x} ${y} C ${midpoint} ${y} ${midpoint} ${next.y} ${next.x} ${next.y}`}
+                stroke={colors.forest} strokeWidth={2} fill="none" />}
+              <Circle cx={x} cy={y} r={selected === i ? 6 : 4} fill={colors.forest} />
+            </Fragment>;
+          })}
+        </Svg>
+        {[24, 52, 80].map((top, i) => <Text key={top} style={[s.axis, { top: top - 8 }]}>{(low + span * (1 - i / 2)).toFixed(1)}</Text>)}
+        {points.map(({ term, x, y }, i) => <Pressable key={i} style={[s.point, { left: x - 24 }]}
+          accessibilityRole="button" accessibilityState={{ selected: selected === i }}
+          accessibilityLabel={`${term.label ?? `${term.year}.${term.semester}`} 绩点 ${metric(term.gp)}`}
+          onPress={() => setSelected(i)} onLongPress={term.id ? () => onSelect(term.id!) : undefined}>
+          {y != null && <Text style={[s.pointValue, { top: y - 22 }]}>{metric(term.gp)}</Text>}
+          <Text style={s.pointLabel}>{term.year}.{term.semester}</Text>
+        </Pressable>)}
+      </View>
+    </ScrollView>
+  </View>;
+}
+
+/** Opens the official cumulative overview, then loads the student's selected semester. */
+export function GradeCenter({ api, currentId, project, active = true, onScrollActivity }: {
+  api: CampusApi; currentId?: string | null; project?: string; active?: boolean; onScrollActivity?: () => void;
+}) {
+  const [semester, setSemester] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [sort, setSort] = useState<'default' | 'score' | 'gp'>('default');
+  const [selected, setSelected] = useState<GradeRow | null>(null);
+  const loadOverview = useCallback((signal: AbortSignal) => api.gradeOverview(signal, project), [api, project]);
+  const overview = useRemote(active, loadOverview);
+  const load = useCallback((signal: AbortSignal) => api.semesterGrades(semester!, signal, project), [api, semester, project]);
+  const term = useRemote(active && semester != null, load);
+  const data = overview.state.type === 'ready' ? overview.state.data : null;
+  const [visibleRows, setVisibleRows] = useState(20);
+  const currentGrade = currentId ? data?.years.flatMap(year => year.semesters).find(item => item.id === currentId) : undefined;
+  const chooseTerm = (id: string) => { setVisibleRows(20); setSemester(id); };
+  const rows = useMemo(() => term.state.type === 'ready' && term.state.data.summary.id === semester
+    ? presentGrades(term.state.data.courses, search, sort) : [], [term.state, semester, search, sort]);
+  const close = () => {
+    if (selected) setSelected(null);
+    else if (semester) { setSemester(null); setSearch(''); setSort('default'); }
+  };
+  return <ScrollView style={styles.root} testID="grade-center" onScrollBeginDrag={onScrollActivity} contentContainerStyle={[styles.content, { paddingBottom: 80 }]} keyboardShouldPersistTaps="handled"
+    showsVerticalScrollIndicator={false}
+    refreshControl={!semester ? <RefreshControl refreshing={overview.state.type === 'loading'} onRefresh={overview.retry} colors={[colors.forest]} /> : undefined}>
+    <View style={[c.row, { paddingTop: 8 }]}>{semester && <IconButton label="返回成绩总览" name="arrow-back" onPress={close} />}
+      <Text style={[styles.sectionTitle, c.grow]}>{selected ? '课程成绩' : semester ? '学期成绩' : '我的成绩'}</Text>
+      {!semester && <IconButton label="刷新成绩" name="refresh" onPress={overview.retry} />}
+    </View>
+    {!semester && <>
+      {overview.state.type === 'loading' && <StatusBox title="正在读取教务成绩" busy />}
+      {overview.state.type === 'error' && <ReadError error={overview.state.message} retry={overview.retry} />}
+      {data && <>
+        <Panel>
+          <Text style={c.eyebrow}>学业总览 · 教务核验</Text>
+          <View style={s.kpiGrid}>
+            <View style={s.kpiItem}>
+              <Text style={s.kpiLabel}>平均绩点</Text>
+              <Text style={s.kpiBig} testID="grade-total-gpa">{metric(data.totalGp)}</Text>
+            </View>
+            <View style={s.kpiDivider} />
+            <View style={s.kpiItem}>
+              <Text style={s.kpiLabel}>累计学分</Text>
+              <Text style={s.kpiBig}>{metric(data.totalCredits)}</Text>
+            </View>
+            <View style={s.kpiDivider} />
+            <View style={s.kpiItem}>
+              <Text style={s.kpiLabel}>已修课程</Text>
+              <Text style={s.kpiBig}>{data.courseCount}</Text>
+            </View>
+          </View>
+          <InfoRow label="当前学期绩点" value={currentGrade ? metric(currentGrade.gp) : '未提供'} />
+          <Text style={styles.subtitle}>教务数据读取时间 {sourceTime(data.fetchedAt)}</Text>
+        </Panel>
+        <Panel><Text style={styles.sectionTitle}>学期绩点走势</Text><GradeTrend years={data.years} onSelect={chooseTerm} /></Panel>
+        {data.years.map((year, index) => <Panel key={year.academicYear ?? index}>
+          <View style={s.yearHeader}>
+            <Text style={styles.sectionTitle}>{year.academicYear ? year.academicYear + ' 学年' : '学年未确认'}</Text>
+            <Text style={s.yearGpa} testID="grade-year-gpa">学年绩点 {year.gp?.status === 'PARSED' && year.gp.value != null
+              ? year.gp.value.toFixed(2) : '暂无法计算'}</Text>
+          </View>
+          {year.semesters.map((item, i) => item.id
+            ? <LinkCard key={item.id + '-' + i} title={item.label ?? '学期 ' + item.id} testID="grade-semester"
+              meta={item.courseCount + ' 门课程 · 学分 ' + metric(item.credits) + ' · 绩点 ' + metric(item.gp)}
+              onPress={() => chooseTerm(item.id!)} />
+            : <Text key={i} style={styles.subtitle}>教务未提供该学期的可查询标识。</Text>)}
+        </Panel>)}
+      </>}
+    </>}
+    {semester && selected && <Panel>
+      <Text style={styles.sectionTitle}>{selected.name ?? '课程名称未提供'}</Text>
+      <InfoRow label="总评成绩" value={selected.score ?? '未提供'} />
+      <InfoRow label="课程绩点" value={metric(selected.gp)} />
+      <InfoRow label="课程学分" value={metric(selected.credits)} />
+      {selected.code ? <InfoRow label="课程代码" value={selected.code} /> : null}
+      {selected.courseType ? <InfoRow label="课程类别" value={selected.courseType} /> : null}
+    </Panel>}
+    {semester && !selected && <>
+      {term.state.type === 'loading' && <StatusBox title="正在读取学期成绩" busy />}
+      {term.state.type === 'error' && <ReadError error={term.state.message} retry={term.retry} />}
+      {term.state.type === 'ready' && <Panel>
+        <Field value={search} onChangeText={setSearch} maxLength={120} placeholder="搜索课程名称" accessibilityLabel="搜索课程名称" />
+        <View style={c.row}>
+          <Chip text="教务顺序" selected={sort === 'default'} onPress={() => setSort('default')} />
+          <Chip text="按成绩" selected={sort === 'score'} onPress={() => setSort('score')} />
+          <Chip text="按绩点" selected={sort === 'gp'} onPress={() => setSort('gp')} />
+        </View>
+        {rows.length === 0 && <Text style={styles.subtitle}>没有匹配的课程。</Text>}
+        {rows.slice(0, visibleRows).map(row => <LinkCard key={row.ordinal} title={row.name ?? '课程名称未提供'}
+          meta={'成绩 ' + (row.score ?? '未提供') + ' · 学分 ' + metric(row.credits) + ' · 绩点 ' + metric(row.gp)
+            + (row.courseType ? ' · ' + row.courseType : '')} onPress={() => setSelected(row)} />)}
+        {rows.length > visibleRows && <Chip text="显示更多课程" onPress={() => setVisibleRows(limit => limit + 20)} />}
+      </Panel>}
+    </>}
+  </ScrollView>;
+}
+
+const s = StyleSheet.create({
+  kpiGrid: { flexDirection: 'row', alignItems: 'center', paddingVertical: 6 },
+  kpiItem: { flex: 1, alignItems: 'center', gap: 3 },
+  kpiDivider: { width: StyleSheet.hairlineWidth, height: 34, backgroundColor: colors.line },
+  kpiLabel: { fontSize: 11.5, color: colors.muted, fontWeight: '600' },
+  kpiBig: { fontSize: 24, lineHeight: 30, fontWeight: '800', color: colors.ink, fontVariant: ['tabular-nums'] },
+  yearHeader: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' },
+  yearGpa: { fontSize: 12.5, fontWeight: '700', color: colors.forest },
+  axis: { position: 'absolute', left: 0, fontSize: 9, color: colors.muted },
+  point: { position: 'absolute', top: 0, width: 48, height: 112 },
+  pointValue: { position: 'absolute', width: 48, textAlign: 'center', fontSize: 11, fontWeight: '700', color: colors.ink, fontVariant: ['tabular-nums'] },
+  pointLabel: { position: 'absolute', width: 48, textAlign: 'center', fontSize: 10.5, color: colors.muted, fontVariant: ['tabular-nums'], top: 93 },
+});

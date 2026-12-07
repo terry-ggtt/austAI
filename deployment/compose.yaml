@@ -1,0 +1,161 @@
+x-logs: &logs
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: [redis-server, --maxmemory, 128mb, --maxmemory-policy, volatile-lru, --save, "", --appendonly, "no"]
+    networks: [data]
+    logging: *logs
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_admin_password
+    secrets: [db_admin_password, db_password]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres-init.sh:/docker-entrypoint-initdb.d/10-aust.sh:ro
+    networks: [data]
+    logging: *logs
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, aust, -d, aust_ai]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  java:
+    image: aust-ai-java:2.0
+    build: ./java
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      AUST_PORT: "8081"
+      AUST_ACADEMIC_TERM_ID: ${AUST_ACADEMIC_TERM_ID:-}
+      AUST_ACADEMIC_TERM_NAME: ${AUST_ACADEMIC_TERM_NAME:-2026–2027 学年第一学期}
+      AUST_ACADEMIC_TERM_START: ${AUST_ACADEMIC_TERM_START:-2026-08-31}
+      AUST_ACADEMIC_TERM_END: ${AUST_ACADEMIC_TERM_END:-2027-01-17}
+      AUST_DB_URL: jdbc:postgresql://postgres:5432/aust_ai
+      AUST_DB_USER: aust
+      AUST_ACADEMIC_ENABLED: ${AUST_ACADEMIC_ENABLED:-false}
+      AUST_SECOND_CLASSROOM_ENABLED: ${AUST_SECOND_CLASSROOM_ENABLED:-false}
+      SPRING_CONFIG_IMPORT: configtree:/run/secrets/
+    secrets:
+      - source: db_password
+        target: spring.datasource.password
+    networks:
+      ingress:
+        gw_priority: 1
+      data: {}
+    ports:
+      - "${AUST_BIND_ADDRESS:-127.0.0.1}:${AUST_HTTPS_PORT:-443}:443"
+    mem_limit: 768m
+    logging: *logs
+    healthcheck:
+      test: [CMD-SHELL, "bash -ec 'exec 3<>/dev/tcp/127.0.0.1/8081; printf \"GET /actuator/health HTTP/1.0\\r\\nHost: 127.0.0.1\\r\\n\\r\\n\" >&3; head -1 <&3 | grep -q \" 200 \"'" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  agent:
+    image: aust-ai-agent:2.0
+    build:
+      context: ../ai-service
+      dockerfile: ../deployment/agent.Dockerfile
+    network_mode: service:java
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      java:
+        condition: service_healthy
+        restart: true
+    environment:
+      AUST_AGENT_ENVIRONMENT: production
+      AUST_AGENT_JAVA_BASE_URL: http://127.0.0.1:8081
+      AUST_AGENT_REDIS_URL: redis://redis:6379/0
+      AUST_AGENT_CONVERSATION_TTL: "900"
+      AUST_AGENT_PUBLIC_TOOLS_ENABLED: ${AUST_AGENT_PUBLIC_TOOLS_ENABLED:-true}
+      AUST_AGENT_WEB_SEARCH_API_KEY: ${AUST_AGENT_WEB_SEARCH_API_KEY:-}
+      AUST_AGENT_VISION_PROVIDER: ${AUST_AGENT_VISION_PROVIDER:-auto}
+      AUST_AGENT_VISION_BASE_URL: ${AUST_AGENT_VISION_BASE_URL:-}
+      AUST_AGENT_VISION_MODEL: ${AUST_AGENT_VISION_MODEL:-}
+      AUST_AGENT_VISION_API_KEY: ${AUST_AGENT_VISION_API_KEY:-}
+      AUST_AGENT_VISION_TIMEOUT: ${AUST_AGENT_VISION_TIMEOUT:-20}
+      AUST_AGENT_LLM_PROVIDER: ${AUST_AGENT_LLM_PROVIDER:?Choose enabled model provider}
+      AUST_AGENT_LLM_MODEL: ${AUST_AGENT_LLM_MODEL:-${DEEPSEEK_MODEL:-}}
+      AUST_AGENT_LLM_BASE_URL: ${AUST_AGENT_LLM_BASE_URL:-}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-}
+      AUST_AGENT_LLM_TIMEOUT: ${AUST_AGENT_LLM_TIMEOUT:-12}
+      AUST_AGENT_LLM_MAX_OUTPUT_TOKENS: ${AUST_AGENT_LLM_MAX_OUTPUT_TOKENS:-1024}
+      AUST_AGENT_LLM_CONCURRENCY: ${AUST_AGENT_LLM_CONCURRENCY:-2}
+      AUST_AGENT_LLM_DAILY_CALLS: ${AUST_AGENT_LLM_DAILY_CALLS:-200}
+      AUST_AGENT_LLM_TURN_CALLS: ${AUST_AGENT_LLM_TURN_CALLS:-8}
+    secrets:
+      - source: model_key
+        target: AUST_AGENT_LLM_API_KEY
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 384m
+    logging: *logs
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8001/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+
+  gateway:
+    image: nginx:1.28-alpine
+    network_mode: service:java
+    restart: unless-stopped
+    depends_on:
+      java:
+        condition: service_healthy
+        restart: true
+      agent:
+        condition: service_healthy
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./proxy-headers.conf:/etc/nginx/aust-proxy-headers.conf:ro
+      - ${AUST_TLS_DIR:-./tls}:/run/tls:ro
+      - ${AUST_BETA_UPDATES_DIR:-./beta-updates}:/run/aust-beta-updates:ro
+    secrets: [pilot_htpasswd]
+    logging: *logs
+    healthcheck:
+      test: [CMD-SHELL, "nginx -t -q && busybox nc -z 127.0.0.1 443"]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+
+networks:
+  ingress: {}
+  data:
+    internal: true
+
+secrets:
+  db_admin_password:
+    file: ${AUST_DB_ADMIN_PASSWORD_FILE:-./secrets/db_admin_password}
+  db_password:
+    file: ${AUST_DB_PASSWORD_FILE:-./secrets/db_password}
+  model_key:
+    file: ${AUST_MODEL_KEY_FILE:-./secrets/model_key}
+  pilot_htpasswd:
+    file: ${AUST_PILOT_HTPASSWD_FILE:-./secrets/pilot.htpasswd}
+
+volumes:
+  pgdata: {}

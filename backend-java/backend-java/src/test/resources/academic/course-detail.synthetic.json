@@ -1,0 +1,5 @@
+[
+  {"title":"分组","type":"list","content":[{"title":"子组","type":"list","content":[{"title":"课程说明","type":"text","content":"合成文本"}]}]},
+  {"title":"备注","type":"textarea"},
+  {"title":"未来节点","type":"future-kind","content":{"unverified":"preserved"}}
+]

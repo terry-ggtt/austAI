@@ -1,0 +1,76 @@
+# Apply after compose.yaml. Build Java and Agent off the CVM and preload the release images.
+services:
+  postgres:
+    image: mirror.ccs.tencentyun.com/library/postgres@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+    command: [postgres, -c, shared_buffers=64MB, -c, max_connections=20, -c, work_mem=2MB, -c, maintenance_work_mem=32MB]
+    mem_limit: 240m
+    healthcheck:
+      test: [CMD-SHELL, 'PGPASSWORD=$$(cat /run/secrets/db_password) psql -X -h 127.0.0.1 -U aust -d aust_ai -Atqc "select 1" | grep -qx 1']
+  redis:
+    image: mirror.ccs.tencentyun.com/library/redis@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
+    command:
+      - sh
+      - -ec
+      - |
+        umask 077
+        config=/run/aust-redis/redis.conf
+        password=$$(cat /run/secrets/redis_password)
+        case "$$password" in ''|*[!0-9a-f]*) exit 1 ;; esac
+        test "$${#password}" -eq 64
+        printf '%s\n' 'bind 0.0.0.0' 'protected-mode yes' 'dir /data' 'maxmemory 32mb' 'maxmemory-policy noeviction' 'appendonly yes' 'appendfsync everysec' 'save ""' "requirepass $$password" >"$$config"
+        chown redis:redis "$$config"
+        exec docker-entrypoint.sh redis-server "$$config"
+    secrets: [redis_password]
+    tmpfs: [/run/aust-redis:mode=0755]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: [CMD-SHELL, 'REDISCLI_AUTH=$$(cat /run/secrets/redis_password) redis-cli ping | grep -qx PONG']
+    mem_limit: 64m
+  java:
+    image: ${AUST_JAVA_IMAGE:?Set the fixed Java release image reference}
+    build: !reset null
+    pull_policy: never
+    mem_limit: 704m
+    environment:
+      JAVA_TOOL_OPTIONS: -Xms96m -Xmx512m -XX:NativeMemoryTracking=summary -XX:+UnlockDiagnosticVMOptions -XX:+PrintNMTStatistics
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: "5"
+      SPRING_PROFILES_ACTIVE: production
+    secrets:
+      - source: notice_import_token
+        target: aust.notices.import-token
+    ports: !override
+      - "${AUST_BIND_ADDRESS:-127.0.0.1}:${AUST_HTTPS_PORT:-443}:443"
+  agent:
+    image: ${AUST_AGENT_IMAGE:?Set the fixed Agent release image reference}
+    build: !reset null
+    pull_policy: never
+    mem_limit: 320m
+    command: [python, -m, uvicorn, "app.main:create_app", --factory, --host, 127.0.0.1, --port, "8001", --workers, "1", --no-proxy-headers]
+    environment:
+      AUST_AGENT_LLM_CONCURRENCY: ${AUST_AGENT_LLM_CONCURRENCY:-1}
+      AUST_AGENT_VISION_API_KEY: !reset null
+      AUST_AGENT_REDIS_URL: !reset null
+    secrets:
+      - source: redis_url
+        target: AUST_AGENT_REDIS_URL
+  gateway:
+    image: public.ecr.aws/docker/library/nginx@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236
+    mem_limit: 64m
+
+volumes:
+  redisdata: {}
+  pgdata:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /opt/aust-ai/data/postgresql
+
+secrets:
+  notice_import_token:
+    file: ${AUST_NOTICE_IMPORT_TOKEN_FILE:-/opt/aust-ai/config/secrets/notice_import_token}
+  redis_password:
+    file: ${AUST_REDIS_PASSWORD_FILE:-/opt/aust-ai/config/secrets/redis_password}
+  redis_url:
+    file: ${AUST_REDIS_URL_FILE:-/opt/aust-ai/config/secrets/redis_url}

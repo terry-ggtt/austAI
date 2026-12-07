@@ -1,0 +1,25 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+test('offline CLI regenerates both catalogs and removes stale discoveries',async t=>{
+    const dir=await mkdtemp(join(tmpdir(),'aust-api-test-'));
+    t.after(async()=>{if(resolve(dir).startsWith(resolve(tmpdir())+'\\aust-api-test-') || resolve(dir).startsWith(resolve(tmpdir())+'/aust-api-test-')) await rm(dir,{recursive:true,force:true});});
+    const input=join(dir,'js'),out=join(dir,'docs');await mkdir(input);
+    await writeFile(join(input,'synthetic.js'),'const apiUrlKey={q:"room/query"};http.post(getWholeUrl(apiUrlKey.q),{date:d})');
+    const run=()=>spawnSync(process.execPath,['cli.mjs',input,out],{encoding:'utf8'});
+    assert.equal(run().status,0);
+    let data=JSON.parse(await readFile(join(out,'academic-api-catalog.json'),'utf8'));
+    assert.equal(data.discoveredCount,1);assert.equal(data.endpoints[0].path,'room/query');
+    assert.match(await readFile(join(out,'academic-api-catalog.md'),'utf8'),/room\/query/);
+    await writeFile(join(input,'synthetic.js'),'const apiUrlKey={q:"exam/list"};');
+    assert.equal(run().status,0);
+    data=JSON.parse(await readFile(join(out,'academic-api-catalog.json'),'utf8'));
+    assert.equal(data.endpoints[0].path,'exam/list');assert.equal(data.endpoints[0].status,'DISCOVERED');
+    await writeFile(join(input,'synthetic.js'),'const =');
+    assert.equal(run().status,1);
+    data=JSON.parse(await readFile(join(out,'academic-api-catalog.json'),'utf8'));
+    assert.equal(data.diagnostics[0].code,'PARSE_ERROR');
+});

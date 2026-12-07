@@ -1,0 +1,14 @@
+{
+  "name": "Synthetic training plan",
+  "plan_type": "major",
+  "plan_courses": [],
+  "plan_course_groups": [{
+    "id": "group-root", "name": "基础类别", "course_type_name": "基础", "credits": "20.00", "remark": "分组要求",
+    "plan_courses": [],
+    "plan_course_groups": [{
+      "id": "group-child", "name": "专业类别", "credits": "10.00",
+      "plan_courses": [{"id": 133777, "course_code": "CODE-DIFFERENT", "course_name": "合成课程", "credits": "2.125", "period": "32", "compulsory": false, "remark": "必选"}]
+    }]
+  }],
+  "plan_contexts": [], "major_course_substitutions": [], "std_course_substitutions": []
+}
