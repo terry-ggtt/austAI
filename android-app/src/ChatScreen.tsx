@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Image, Keyboard, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { AiCharacter, type AiMood } from './AiCharacter';
-import { CompanionStage, companionActions } from './CompanionStage';
 import { MotionPressable, MotionSurface } from './motion';
 import { CourseOperationCard } from './CourseOperationCard';
 import { LeaveAssistantCard } from './LeaveChatCards';
@@ -30,7 +29,8 @@ const prompts: readonly { text: string; tag: string; icon: Parameters<typeof Ico
 ];
 
 type Attachment = { uri: string; content: string };
-type Turn = { id: number; question: string; attachment?: Attachment; draftTime?: import("./contracts").DraftTimePatch } & (
+type Turn = { id: number; question: string; attachment?: Attachment; draftTime?: import("./contracts").DraftTimePatch;
+  draftAction?: import("./contracts").DraftAction } & (
   { status: 'waiting' }
   | { status: 'answered'; data: Chat }
   | { status: 'error'; message: string }
@@ -56,7 +56,7 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
   resume?: { question: string; sequence: number }; openPortal: () => void;
   chatId?: string; canRestoreDraft: boolean; onNewChat: () => void;
 }) {
-  const { persona, openPicker, pickerVisible } = usePersona();
+  const { persona, openPicker } = usePersona();
   const [question, setQuestion] = useState('');
   const [focused, setFocused] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -106,7 +106,8 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
     active.controller.abort();
     setPending(false);
     setUpload(undefined);
-    setTurns(previous => previous.map(turn => turn.id === active.id ? { ...turn, status: 'error', message } : turn));
+    setTurns(previous => previous.map(turn => turn.id === active.id ? { ...turn, status: 'error',
+      message: turn.draftAction ? '已停止等待。操作可能已经提交，请先核对草稿或课表。' : message } : turn));
   }
 
   /** Select or photograph an image and retain its preview until sent or removed. */
@@ -139,7 +140,8 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
    * @param keepComposer Whether another unsent composer entry should be retained.
    * @returns Resolves after the turn is rendered or its error is shown.
    */
-  async function send(value: string, retryId?: number, image?: Attachment, keepComposer = false, draftTime?: import("./contracts").DraftTimePatch) {
+  async function send(value: string, retryId?: number, image?: Attachment, keepComposer = false,
+    draftTime?: import("./contracts").DraftTimePatch, draftAction?: import("./contracts").DraftAction) {
     const text = value.trim() || (image ? '看看这张图片，告诉我主要内容' : '');
     if (!text || request.current) return;
     Keyboard.dismiss();
@@ -156,13 +158,13 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
     const id = retryId ?? ++sequence.current;
     request.current = { controller, id };
     setPending(true);
-    const waiting: Turn = { id, question: text, attachment: image, draftTime, status: 'waiting' };
+    const waiting: Turn = { id, question: text, attachment: image, draftTime, draftAction, status: 'waiting' };
     setTurns(previous => retryId === undefined ? [...previous, waiting].slice(-16)
       : previous.map(turn => turn.id === id ? waiting : turn));
     try {
       const data = await api.ask(text, chatId ?? conversation.current, controller.signal, image?.content, percent => {
         if (!controller.signal.aborted) setUpload(percent);
-      }, draftTime);
+      }, draftTime, draftAction);
       if (!controller.signal.aborted) {
         if (data.course_changed_on) onCourseSaved(data.course_changed_on);
         if (data.course_task?.changed_on) onCourseSaved(data.course_task.changed_on);
@@ -202,8 +204,8 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
     : speakingPulse ? 'speaking'
     : 'idle';
 
-  const statusLine = pending ? '正在检索并核对校园数据…'
-    : latestTurn?.status === 'error' ? '刚才的查询遇到问题，可点击重试'
+  const statusLine = pending ? (latestTurn?.draftAction ? '正在提交并核对草稿…' : '正在等待回复…')
+    : latestTurn?.status === 'error' ? (latestTurn.draftAction ? '操作结果待核对' : '刚才的查询遇到问题，可点击重试')
     : latestTurn?.status === 'answered' ? '已回复'
     : '在线 · 课表、二课、公告与校园服务';
 
@@ -257,11 +259,9 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
           onPress={() => { void send('继续加课草稿'); }} testID="resume-course-draft" />}
         <MotionSurface style={s.stageCard}>
           <View style={s.stageTop}>
-            {active && !pickerVisible && companionActions[persona.id] ?
-              <CompanionStage key={persona.id} persona={persona} size={108} onTap={pokeCompanion} /> :
-              <MotionPressable accessibilityRole="button" accessibilityLabel="轻触学伴切换提示" onPress={pokeCompanion} scaleTo={0.94}>
+            <MotionPressable accessibilityRole="button" accessibilityLabel="轻触学伴切换提示" onPress={pokeCompanion} scaleTo={0.94}>
               <AiCharacter size={98} mood={cheered ? 'happy' : 'idle'} />
-            </MotionPressable>}
+            </MotionPressable>
             <View style={s.speechBubble}>
               <View style={s.speechTopRow}>
                 <Text style={[s.speechTag, { color: persona.accent }]}>{persona.badge}</Text>
@@ -300,9 +300,12 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
             {turn.attachment && <Image source={{ uri: turn.attachment.uri }} style={s.thumbnail} accessibilityLabel="已发送图片" />}
             <Text selectable style={s.questionText}>{turn.question}</Text>
           </View>
-          {turn.status === 'waiting' && <StatusBox title={turn.attachment ? upload !== undefined && upload < 100 ? '上传图片 ' + upload + '%' : '正在看图分析' : persona.name + '正在思考'} busy
-            action={{ title: '取消查询', run: () => cancel('本次查询已取消。') }} />}
-          {turn.status === 'error' && <StatusBox title="查询失败" action={{ title: '重试', run: () => { void send(turn.question, turn.id, turn.attachment, false, turn.draftTime); } }}>
+          {turn.status === 'waiting' && <StatusBox title={turn.attachment && upload !== undefined && upload < 100
+            ? '上传图片 ' + upload + '%' : '正在等待服务器回复'} busy
+            action={{ title: '停止等待', run: () => cancel('本次查询已取消。') }} />}
+          {turn.status === 'error' && <StatusBox title={turn.draftAction ? '操作结果待核对' : '查询失败'} action={turn.draftAction
+            ? { title: '核对草稿', run: () => { void send('继续加课草稿'); } }
+            : { title: '重试', run: () => { void send(turn.question, turn.id, turn.attachment, false, turn.draftTime); } }}>
             {turn.message}
           </StatusBox>}
           {turn.status === 'answered' && <>
@@ -314,14 +317,16 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
             {turn.data.course_operation && latestTurn?.id === turn.id && !pending && <CourseOperationCard key={turn.data.course_operation.id}
               api={api} operation={turn.data.course_operation} onChanged={onCourseSaved}
               onCancel={id => { void send(`取消课程操作 #${id}`); }} />}
-            {turn.data.course_task && !turn.data.course_action && lastDraftTurn === turn.id && <CourseBatchCard api={api} task={turn.data.course_task}
+            {turn.data.course_task && !turn.data.course_action && lastDraftTurn === turn.id && <CourseBatchCard task={turn.data.course_task}
               editable={!pending && latestTurn?.id === turn.id && turn.data.course_task.error !== 'DRAFT_STATUS_UNCONFIRMED'
                 && !(turn.id === latestTurn?.id && turn.data.clarification_options.some(option => option.kind === 'REPLY'))
                 && !turn.data.warnings.some(warning => warning.code === 'CONVERSATION_STORAGE_DEGRADED')}
               send={text => { void send(text); }}
+              onDraftAction={action => { void send(action.action === 'CONFIRM' ? '确认添加课程' : '取消加课草稿',
+                undefined, undefined, false, undefined, action); }}
               prepare={text => { setQuestion(text); input.current?.focus(); }}
               openPicker={target => { setClarifyTarget(target); setClarifyVisible(true); }}
-              onSaved={onCourseSaved} viewSchedule={viewSchedule} />}
+              viewSchedule={viewSchedule} />}
           </>}
         </View>
       ))}

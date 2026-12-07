@@ -1,6 +1,7 @@
 package dev.austai.backend;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import dev.austai.backend.academic.adapter.AcademicTrainingPlanAdapter;
 import dev.austai.backend.academic.dto.AcademicReadModels.*;
@@ -25,10 +26,20 @@ class AcademicRealPlanTest {
      * @throws Exception fixture failure
      */
     static JsonNode fixture(String file) throws Exception {
+        Path fixture = Path.of("tests/fixtures/academic", file);
+        assumeTrue(Files.isRegularFile(fixture), "Original decoded fixture is intentionally local");
         return tools.jackson.databind.json.JsonMapper.builder()
                 .enable(tools.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
                 .build()
-                .readTree(Files.readString(Path.of("tests/fixtures/academic", file)));
+                .readTree(Files.readString(fixture));
+    }
+
+    static ObjectNode syntheticPlan() throws Exception {
+        try (var input = AcademicRealPlanTest.class.getResourceAsStream("/academic/plan-tree.synthetic.json")) {
+            var plan = (ObjectNode) AcademicFixtures.JSON.readTree(input);
+            plan.remove("plan_courses");
+            return plan;
+        }
     }
 
     /**
@@ -116,15 +127,15 @@ class AcademicRealPlanTest {
     void rejectsMalformedPresentCourseCollections() throws Exception {
         var adapter = new AcademicTrainingPlanAdapter();
         for (String invalid : List.of("{}", "\"\"", "0", "null")) {
-            var raw = (ObjectNode) fixture("aust_my_plan_decoded.json");
+            var raw = syntheticPlan();
             raw.set("plan_courses", AcademicFixtures.JSON.readTree(invalid));
             assertEquals(
                     "SCHOOL_READ_RESPONSE_INVALID",
                     assertThrows(AcademicFailure.class, () -> adapter.adapt(raw)).code());
         }
-        var raw = (ObjectNode) fixture("aust_my_plan_decoded.json");
+        var raw = syntheticPlan();
         raw.putArray("plan_courses");
-        assertEquals(4, adapter.adapt(raw).courseTree().size());
+        assertEquals(1, adapter.adapt(raw).courseTree().size());
         ((ObjectNode) raw.get("plan_course_groups").get(0)).put("plan_courses", "invalid");
         assertThrows(AcademicFailure.class, () -> adapter.adapt(raw));
     }

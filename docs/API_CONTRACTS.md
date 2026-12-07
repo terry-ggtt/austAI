@@ -91,7 +91,7 @@
 
 ### 加课聊天和图片上传
 
-- POST /api/v1/agent/chat 保留 question、session_id。课程任务返回可选 course_task，包含 groups、active、Java batch 和可选错误码。ACK 仍由 Android 调 Java confirm 后回读课表校验。
+- POST /api/v1/agent/chat 保留 question、session_id。课程任务包含 revision、groups、active、Java batch 和可选错误码。Android 草稿卡通过 `draft_action` 发送 `action`（CONFIRM 或 CANCEL）、`draft_id`、`revision` 和确认时的 `allow_conflict`。尚未生成 Java 预览的草稿可使用空 draft_id 取消。Agent 按登录会话和修订号核验后调用 Java，确认只在回读课程记录匹配后返回 committed 和 changed_on。过期卡返回 STALE_COURSE_CARD，未核实回执返回 DRAFT_STATUS_UNCONFIRMED。现有 Java 路径保留供旧客户端使用。
 - ChatResponse 的 `clarification_options` 默认空数组，最多 4 项。每项有 `kind`、`label`、`message`。REPLY 由用户点击后在同一会话发送完整消息，EDIT 仅打开输入框，可预填字段前缀，最后一项通常为「自己补充」。旧响应可省略该字段。
 - 「课程名叫 …」「第 N 组课程名叫 …」「继续加课草稿」通过同一应用会话与 session_id 寻址。任务默认保留 24 小时，Java 预检有效期单独计算。存储退化通过已有 warnings 或 error_code 返回 CONVERSATION_STORAGE_DEGRADED。
 - POST /api/v1/agent/chat/image 使用同一应用身份。JSON 为 question、session_id、image，image 是单张 JPEG、PNG 或 WebP 的 Base64。最大 3 MiB 原图、1200 万像素和单边 6500 像素。服务返回同一 ChatResponse。已认证图片上传无配置时返回 VISION_DISABLED。

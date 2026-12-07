@@ -100,7 +100,8 @@ def test_plan_has_requirements_and_cannot_infer_progress():
                 {"name": "数学", "groups": [], "courses": [{"id": "456", "courseName": "基础数学"}]}]}]})
     result = ask("我的培养方案中数学还要修什么？", provider(tool("get_academic_plan", keyword="数学")),
                  httpx.MockTransport(send)).json()
-    assert result["composition"] == "MODEL" and any(row["id"] == "456" for row in result["campus_cards"])
+    assert result["composition"] == "DATA_ONLY" and any(row["id"] == "456" for row in result["campus_cards"])
+    assert "无法确定已修或剩余课程" in result["answer"]
 
 
 

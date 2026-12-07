@@ -222,7 +222,7 @@ def test_pending_choice_accepts_is_prefix_and_escapes_cleanly_on_unrelated_sente
         assert escaped["outcome"] == "CHAT" and "期末复习" in escaped["answer"]
 
 
-def test_conversational_route_lifts_legacy_token_floor_and_tolerates_length_finish_on_prose():
+def test_conversational_route_respects_configured_ceiling_and_accepts_truncated_prose():
     """Ensure legacy low llm_max_output_tokens (e.g. 320) does not truncate/reject open-ended chat answers."""
     seen_max_tokens = []
 
@@ -251,7 +251,7 @@ def test_conversational_route_lifts_legacy_token_floor_and_tolerates_length_fini
                                model_transport=httpx.MockTransport(model), clock=lambda: NOW)) as client:
         res = client.post(API, json={"question": "蓝桥杯省一大概需要掌握哪些算法？"}, headers={"Authorization": BEARER}).json()
         assert res["outcome"] == "CHAT" and res["composition"] == "MODEL"
-        assert seen_max_tokens == [1024]
+        assert seen_max_tokens == [320]
         assert "蓝桥杯" in res["answer"]
 
 

@@ -395,7 +395,10 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
       if (filters.categoryId) params.set('categoryId', filters.categoryId);
       if (filters.sortType) params.set('sortType', filters.sortType);
       return request(addresses.java + '/api/v1/second-classroom/activities/browse?' + params,
-        wire.activityBrowse, 15_000, signal, undefined, true);
+        wire.activityBrowse, 15_000, signal, undefined, true).then(result => {
+        if (result.query.queryStatus === 'FAILED') throw new AppError('server', '学校平台暂时无法读取。');
+        return result;
+      });
     },
     activityChoices(signal?: AbortSignal) {
       return request(addresses.java + '/api/v1/second-classroom/activities?section=choices',
@@ -561,9 +564,9 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
     },
     /** Submit a question to the fixed Agent route and preserve semantic clarification statuses. */
     async ask(question: string, sessionId: string, signal?: AbortSignal, image?: string,
-      progress?: (percent: number) => void, draftTime?: wire.DraftTimePatch): Promise<wire.Chat> {
+      progress?: (percent: number) => void, draftTime?: wire.DraftTimePatch, draftAction?: wire.DraftAction): Promise<wire.Chat> {
       const result = image ? await sendImage({ question, session_id: sessionId, image }, signal, progress) : await request(addresses.agent + '/api/v1/agent/chat', wire.chat, timeouts.agent, signal,
-        { question, session_id: sessionId, draft_time: draftTime }, true);
+        { question, session_id: sessionId, draft_time: draftTime, draft_action: draftAction }, true);
       const citations = new Map(result.citations.map(reference => [reference.notice_id, reference]));
       const ids = new Set(result.notices.map(item => item.id));
       const publicUrls = new Set(result.public_sources.map(source => source.url));

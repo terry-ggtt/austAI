@@ -1,10 +1,18 @@
-"""V2 offline tests: captured details plus explicitly simulated transport and pagination."""
+"""Offline coverage for detail identity, transport and recoverable pagination."""
 import json,time
 from unittest.mock import Mock
 from pathlib import Path
 import pytest,requests
 from notice_crawler.crawler import Client,parse_detail,collect,atomic_json
-from notice_crawler.tests.test_crawler import CONFIG,ROOT,URL,HTML
+from notice_crawler.tests.test_crawler import CONFIG,URL,HTML
+
+
+def detail_html(news='2007', attachment='/system/_content/download.jsp?test=1', suffix=''):
+    return (
+        f'''<script>_jsq_(1442, "/content.jsp", {news}, 1)</script>'''
+        f'<article id="wenzhang"><div id="vsb_content{suffix}" class="v_news_content">'
+        f'<p>用于测试公告身份、正文、附件和模版变化。</p><a href="{attachment}">测试附件</a></div></article>'
+    )
 
 @pytest.mark.parametrize('scheme',['http','https','socks5','socks5h'])
 def test_proxy(scheme,monkeypatch):
@@ -41,14 +49,16 @@ def test_disallow():
     assert c.raw.call_count==1
     c.close()
 
-@pytest.mark.parametrize('name,news',[('jsp','2007'),('info','1991')])
-def test_real_detail(name,news):
-    """Captured name HTML must expose verified news ID, full content and real attachment links."""
-    d=parse_detail((ROOT/f'crawler_evidence/v2/{name}.html').read_bytes(),URL,CONFIG)
-    assert d['notice_id']==news and len(d['content'])>100
-    assert len(d['attachments'])==1
-    assert len(d['content_hash'])==64
-    assert '学科竞赛科研诚信承诺书' in d['attachments'][0]['name'] if name=='jsp' else 'pan.baidu.com' in d['attachments'][0]['url']
+@pytest.mark.parametrize('suffix', ['', '2', '4'])
+def test_detail_template(suffix):
+    result = parse_detail(detail_html(suffix=suffix), URL, CONFIG)
+    assert result['notice_id'] == '2007'
+    assert '用于测试公告身份' in result['content']
+    assert len(result['content_hash']) == 64
+    assert result['attachments'] == [{
+        'name': '测试附件',
+        'url': 'https://cxcy.aust.edu.cn/system/_content/download.jsp?test=1',
+    }]
 
 def test_resume(tmp_path):
     """A failed second page resumes there and preserves previously completed records."""
@@ -58,13 +68,13 @@ def test_resume(tmp_path):
     assert stats['pages']==1 and stats['failed_pages']==1
     c.get=Mock(return_value=HTML.replace(b'wbnewsid=2009',b'wbnewsid=3009'))
     data,stats=collect(c,URL,CONFIG,2,False,checkpoint,True)
-    assert len(data)==21 and stats['pages']==2
+    assert len(data)==3 and stats['pages']==2
     assert c.get.call_args.args[0].endswith('/4.htm')
 
 def test_alias_identity():
-    """Two simulated list URLs sharing captured verified identity merge after detail resolution."""
+    """Two list URLs sharing verified identity merge after detail resolution."""
     html='<div class="xinwen_list"><li id="line_a"><a href="/content.jsp?wbnewsid=2007">A</a></li><li id="line_b"><a href="/info/1442/2007.htm">A</a></li></div>'
-    detail=(ROOT/'crawler_evidence/v2/jsp.html').read_bytes()
+    detail=detail_html()
     c=Mock();c.get.side_effect=[html,detail,detail]
     data,stats=collect(c,URL,CONFIG,1,True)
     assert len(data)==1 and data[0]['notice_id']=='2007'
@@ -84,7 +94,7 @@ def test_interrupt_resume(tmp_path):
     assert json.loads(checkpoint.read_text(encoding='utf8'))['stats']['pages']==1
     c.get=Mock(return_value=HTML.replace(b'wbnewsid=2009',b'wbnewsid=3009'))
     data,stats=collect(c,URL,CONFIG,2,False,checkpoint,True)
-    assert len(data)==21 and stats['pages']==2
+    assert len(data)==3 and stats['pages']==2
 
 def test_no_numeric_guess():
     """A path number alone is not inferred as a verified news identity."""
@@ -93,17 +103,11 @@ def test_no_numeric_guess():
     assert rows[0]['notice_id'] is None
     assert 'verified_identity' not in rows[0]
 
-@pytest.mark.parametrize('news',['2053','2050','1990','1984'])
-def test_real_alternate_templates(news):
-    """Captured news HTML verifies the observed numbered content containers."""
-    detail=parse_detail((ROOT/f'crawler_evidence/v2/failed_{news}.html').read_bytes(),URL,CONFIG)
-    assert detail['notice_id']==news and len(detail['content'])>100
-
 def test_retry_failed():
     """Only failed details are retried and original list fields survive successful repair."""
     from notice_crawler.crawler import retry_failed
     data=[dict(crawl_status='detail_failed',title='preserved',detail_url=URL,detail_error='old'),dict(crawl_status='complete')]
-    c=Mock();c.get.return_value=(ROOT/'crawler_evidence/v2/jsp.html').read_bytes();c.last_response={'url':URL}
+    c=Mock();c.get.return_value=detail_html();c.last_response={'url':URL}
     stats=retry_failed(c,data,CONFIG)
     assert stats['recovered']==1 and stats['detail_failures']==0
     assert data[0]['title']=='preserved' and data[0]['detail_error'] is None

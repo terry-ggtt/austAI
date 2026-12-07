@@ -80,3 +80,82 @@
 
 按 [OPERATIONS](modules/OPERATIONS.md) 的事实变化表增量维护。每次只更新受影响条目，重要设计写DECISIONS；新增入口写PROJECT_MAP；状态/恢复点写CURRENT_STATE；接口改动写API_CONTRACTS。最后检查链接和符号，临时日志不进入知识库；凭据和私有数据永不进入文档。证据文件清理后须把状态降级为历史记录或补充新证据。
 
+
+
+## AUST AI 全仓审计与重构
+
+基准为 `e450f743536152b09a76f1a7405b2081d03ceaf1`。主工作区包含独立 Java Git 状态和本地数据，使用同一基准的独立 worktree 验证。以下文件统计来自 Git 文件清单，计入新增根 CI 和忽略规则。代码行按项目源文件的物理行统计，排除依赖、构建输出和 fixture 目录。测试行按 test/tests 目录及测试文件名统计。
+
+| 模块 | 文件数前 → 后 | 生产代码行前 → 后 | 测试代码行前 → 后 |
+| --- | ---: | ---: | ---: |
+| Agent | 74 → 74 | 9,781 → 10,003 | 4,206 → 4,355 |
+| Android | 98 → 93 | 11,701 → 11,493 | 1,154 → 1,196 |
+| Java | 254 → 253 | 15,603 → 15,613 | 7,847 → 7,866 |
+| 部署 | 42 → 42 | 1,489 → 1,489 | 238 → 238 |
+| 公告采集 | 38 → 25 | 1,074 → 1,074 | 538 → 563 |
+| 根代码与文档 | 41 → 43 | 38 → 38 | 0 → 0 |
+| 合计 | 547 → 530 | 39,686 → 39,710 | 13,983 → 14,218 |
+
+70 份文档保留。根规则、项目索引和当前状态合计从 54,384 降至 11,551 字节，减少约 79%。两份长变更日志以基准提交归档。学伴图片及生成查看器共 3,593,945 → 960,282 字节，减少约 73%。文档字节和模型请求字符只衡量相应载荷体积。当前未达到生产和测试行数降幅目标。
+
+### 入口和依赖证据
+
+- Java 在主源码中有 21 个控制器注解位点、28 个服务注解位点、136 个请求映射和 6 个定时任务位点。用 `rg -n '@(RestController|Controller|Service|Scheduled)|@(Get|Post|Put|Delete|Patch|Request)Mapping' backend-java/backend-java/src/main/java` 列出全部位置。
+- Agent 的 FastAPI 入口是 `main.create_app`（健康、文字、图片三个路由）。`runtime.AgentRuntime` 调度 `deepseek.py` 六个节点，公告图和服务图各一个节点。工具全集及写权限在 `tool_registry.REGISTRY`，对应关系在 `intent.ALLOWED`。
+- Android 入口是 `index.ts` → `App.tsx` → 业务页面。请求经过 `src/api.ts` 和 `src/contracts.ts`，Expo 插件及原生桥接从 `app.config.ts` 及相关原生配置定位。部署通过 Compose、Nginx、Windows 启动器或 systemd 进入。公告入口从 `notice_crawler` 各 CLI 直接调度。完整业务定位见 [PROJECT_MAP](PROJECT_MAP.md)。
+- 通过 Git 清单、路径名和常见密钥格式扫描公开基准的两次提交。规则未命中疑似凭据，公开基准中五个环境文件均为示例。仓库历史后的其他远端引用、秘密有效性和非典型格式未验收。
+
+### 决策与回滚边界
+
+| 文件或符号 | 证据与依赖方 | 决定、风险及验证 |
+| --- | --- | --- |
+| `notice_crawler/**/__pycache__` | Git 跟踪 13 个 CPython 缓存。导入由 Python 源码完成 | 删除并根级忽略。采集、恢复和导入改用合成夹具，原始样本验收留作可选 |
+| `Start-Phone-Test.cmd`、`Stop-Phone-Test.cmd` | 原启动和停止脚本重复环境及退出码处理。使用者依赖双击入口 | 停止委托同一入口，仍委托 `deployment/phone_test.py` 执行；保留 USB、热点和防火墙模式边界 |
+| `recognize`、`route`、`compose`、`ModelBudget` | 旧流程在同一轮多次理解消息。工具执行仍依赖注册表、Java 和显式确认 | 合并常见只读计划，保留受预算约束的旧模型输出回退。日期快速路径、预算和越权参数走 HTTP 回归 |
+| `DraftAction`、`AgentRuntime._course_draft_action`、`CourseBatchCard` | 旧卡确认直接调用 Java，草稿取消走自由文本。Java 已以预览 ID 和事务防重 | 当前客户端按会话、修订和预览 ID 确认或取消。保留 Java 对旧客户端的合同。回滚 Android 卡片时一并回滚 Agent 对应协议，可保留数据库与旧接口 |
+| `CompanionStage.tsx`、`companionViewer.json`、`companion/{build.mjs,portrait.js,portrait.vert}` | 查验调用方只有聊天欢迎区、形象选择页和专用构建脚本。形象 ID 存在独立的 `PersonaProvider` | 删除 WebView Canvas 查看器和生成输入，保留原生立绘、选择及门户 WebView。通过类型、测试和 Android bundle 验证 |
+| `useRetainedRead`、`RetainedReadCache`、`browseActivities` | 首页原始活动列表和活动广场各查一次同类数据。资格口径来自 Java | 首页改用同一资格接口、查询键与账号缓存。同查询并发合并，账号切换和授权变化切换缓存。合成消费者测试验证一次请求 |
+| `ManualCourseService.previewGroups/conflicts` | 同组课次窗口以相同 owner、semester、日期读取两次 | 同一结果用于冲突和重复判定，事务及持久化入口沿用。跑隔离 PostgreSQL 和 Java–Agent 桥接 |
+| `notices/history.json` | 只有 `NoticeIT.historyAndIdempotence` 使用，关键断言为跨批次、重复导入、版本及附件数 | 以 51 条合成记录跨过 50 条批界，删除历史大样本。复验重复导入与附件计数 |
+| `AcademicPageController`、认证、Flyway、校园写入、Expo 原生桥接、定时任务 | 存在 Spring 注册、外部接口、构建或真实数据依赖 | 高风险保留，不能按静态引用推断可删除。Cpdaily 深度重整、停用有消费者的天气/搜索/记忆及更多接口删除待决策。全部改动均可从基准重新检出作对照 |
+
+基准最大的 30 个源文件，数字为物理行。Java 类名在 main/test 源码目录定位。其余路径按模块查找。
+
+| 排名 | 文件与行数 | 排名 | 文件与行数 |
+| ---: | --- | ---: | --- |
+| 1 | AcademicLoginIT.java 1370 | 16 | api.ts 612 |
+| 2 | deepseek.py 1338 | 17 | schemas.py 585 |
+| 3 | CpdailyScreen.tsx 1018 | 18 | NoticeIT.java 554 |
+| 4 | course_workflow.py 944 | 19 | LeaveChatCards.tsx 552 |
+| 5 | CpdailyService.java 923 | 20 | AppAuthenticationIT.java 484 |
+| 6 | SecondClassroomIT.java 902 | 21 | NoticeService.java 461 |
+| 7 | CourseClarifyModal.tsx 778 | 22 | test_academic_sprint.py 454 |
+| 8 | leave.py 761 | 23 | contracts.ts 450 |
+| 9 | ActivitiesScreen.tsx 710 | 24 | academic-ui.test.mjs 437 |
+| 10 | academic-ui/app.js 704 | 25 | public_info.py 424 |
+| 11 | runtime.py 677 | 26 | mobile.test.ts 422 |
+| 12 | ManualCourse.tsx 638 | 27 | AcademicClientTest.java 410 |
+| 13 | ChatScreen.tsx 629 | 28 | App.tsx 407 |
+| 14 | ManualCourseService.java 628 | 29 | services.py 406 |
+| 15 | phone_test.py 620 | 30 | crawler.py 399 |
+
+### 同条件测量
+
+对审计提交及重构 worktree 分别进行五轮本地 HTTP 请求。每轮使用相同模拟上海时间、固定模型响应和 Java 课表夹具。表中字符为序列化 messages 和工具定义的字符数，耗时为端到端本地中位数。课表均返回已同步窗口没有匹配课程，闲聊均正常回答。
+
+| 用例 | 模型次数前 → 后 | 输入字符前 → 后 | 中位耗时毫秒前 → 后 |
+| --- | ---: | ---: | ---: |
+| 今天有什么课 | 3 → 0 | 10,820 → 0 | 15.8 → 6.0 |
+| 帮我看看明天的课表 | 3 → 0 | 10,829 → 0 | 12.1 → 5.5 |
+| 下周课表 | 3 → 0 | 10,814 → 0 | 12.1 → 7.0 |
+| 今天心情不错 | 2 → 1 | 7,813 → 6,492 | 10.1 → 7.7 |
+
+复杂组合专项验证一次规划与一次总结，模型提交伪造记录 ID 时整批在 I/O 前拒绝。结构化课程确认与取消共用零模型路径。真实模型 Token、线上响应时长、真机请求次数和真实资格命中率未测。测试夹具的字符和本机耗时不能代表线上 Token 和延迟。
+
+### 测试分层
+
+- 基准 Agent 321 通过、4 跳过、17 排除，212.76 秒。重构后全套携带隔离 Redis 为 333 通过、17 个在线用例排除，254.59 秒；随后新增的两个组合规划断言单独通过。
+- 基准 Java 149 个单元用例有 19 个错误，主要是公开检出缺少本地样本。隔离 PostgreSQL 上 `mvn verify` 后单元 148 通过、1 原始样本跳过，集成 116 通过、1 桥接条件跳过。随后在同类型隔离库中显式执行 Java–Agent 桥接通过，覆盖图文加课、新旧卡及同步、撤销和恢复。
+- Android 基准 67 通过、1 个联网契约跳过。当前为 69 通过、1 跳过，类型检查及离线 Android bundle 导出通过。ADB 无连接设备，真机为 NOT_TESTED。
+- 公告采集及部署基准有两个集合导入错误。现为 73 通过、1 个原始证据跳过，另有 5 个子用例通过。
+- 快速回归用各模块单元测试。完整离线加隔离 Redis、Testcontainers、跨端桥接和 Android bundle。真实环境层单独记录设备、学校会话、写入授权和模型预算，GitHub Actions 只配置离线路径，本轮未触发远端运行。

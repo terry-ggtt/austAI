@@ -23,11 +23,12 @@ from test_deepseek import ask
 
 def test_second_class_status_requires_a_known_activity_reference():
     """A cancellation outcome is a Java read scoped to the selected activity."""
-    assert direct_read("我取消报名成功了吗", {}) is None
-    route = direct_read("活动ID 42 的取消报名成功了吗", {})
+    today = date(2026, 11, 20)
+    assert direct_read("我取消报名成功了吗", {}, today) is None
+    route = direct_read("活动ID 42 的取消报名成功了吗", {}, today)
     assert route is not None and route[1] == "get_second_class_participant"
     assert route[2].activity_id == "42"
-    route = direct_read("这个活动报名通过了吗", {"ACTIVITY": [("43", "合成活动")]})
+    route = direct_read("这个活动报名通过了吗", {"ACTIVITY": [("43", "合成活动")]}, today)
     assert route is not None and route[2].activity_id == "43"
 
 

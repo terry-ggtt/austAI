@@ -85,6 +85,11 @@ class ActionAck(BaseModel):
     id: UUID
 
 
+class BatchReceipt(ActionAck):
+    semesterId: str
+    courseIds: list[UUID]
+
+
 class CourseTimingConflict(BaseModel):
     title: str
     date: date
@@ -97,6 +102,7 @@ class AssistantCourse(BaseModel):
     batchId: UUID | None = None
     semesterId: str
     name: str
+    source: str | None = None
     dates: list[date]
     location: str | None = None
     startTime: time | None = None
@@ -791,6 +797,32 @@ async def _llm_edit_groups(model, question: str, groups: list[CourseProposal], t
         return cleaned
     except (ModelError, ValidationError, TimeoutError, ValueError, TypeError):
         return None
+
+
+async def confirm_draft(campus, task: CourseTask, allow_conflict: bool) -> CourseTask:
+    batch = task.batch
+    if batch is None or task.confirmation_blocked:
+        raise ToolError("DRAFT_NOT_FOUND")
+    receipt = await campus.read(f"{PATH}/batch-drafts/{batch.id}/confirm", BatchReceipt,
+                                payload={"allowConflict": allow_conflict})
+    if (receipt.id != batch.id or receipt.semesterId != batch.semesterId
+            or len(set(receipt.courseIds)) != len(batch.groups) or len(receipt.courseIds) != len(batch.groups)):
+        raise ToolError("UNVERIFIED_RECEIPT")
+    records = (await campus.read(f"{PATH}/assistant", AssistantCourses)).root
+    by_id = {record.id: record for record in records}
+    for identifier, group in zip(receipt.courseIds, batch.groups, strict=True):
+        record = by_id.get(identifier)
+        if (record is None or record.batchId != batch.id or record.semesterId != batch.semesterId
+                or record.revokedAt is not None or record.source != group.source or record.name != group.course.name
+                or record.location != group.course.location
+                or record.startTime is None or record.startTime.isoformat()[:5] != (group.course.startTime or "")[:5]
+                or record.endTime is None or record.endTime.isoformat()[:5] != (group.course.endTime or "")[:5]
+                or sorted(record.dates) != sorted(group.dates)):
+            raise ToolError("UNVERIFIED_RECEIPT")
+    return task.model_copy(update={
+        "committed": True, "batch": None, "error": None,
+        "changed_on": min(day for group in batch.groups for day in group.dates),
+    })
 
 
 async def run(question: str, previous: dict | None, campus, today: date, image_groups=None, *,

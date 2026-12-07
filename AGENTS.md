@@ -30,4 +30,4 @@
 
 模块：[Java](backend-java/backend-java/AGENTS.md) · [Agent](ai-service/AGENTS.md) · [Android](android-app/AGENTS.md) · [采集器](notice_crawler/AGENTS.md) · [部署](deployment/AGENTS.md)。从子目录启动时，若父级规则未载入，先读本文件；不要假设Git会跟踪根级文档。
 
-空教室按目录 ID 和房间归属核对，二课按主题先筛再核验资格。加课时间补项须携带当前草稿修订号和稳定组 ID，最终添加从确认卡提交。修改这些链路时同步运行[体验专项回归](docs/EXPERIENCE_REGRESSION.md)。
+空教室按目录 ID 和房间归属核对，二课按主题先筛再核验资格。加课时间补项须携带当前草稿修订号和稳定组 ID，确认卡提交明确动作和预览 ID。常规测试见 [README](README.md)，变更上述链路时运行[体验专项回归](docs/EXPERIENCE_REGRESSION.md)。

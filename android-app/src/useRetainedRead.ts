@@ -11,9 +11,9 @@ export const DIRECTORY_REFRESH = 15 * 60_000;
 /** Revalidate while visible and foregrounded, retaining the exact query's last good value. */
 export function useRetainedRead<T>(
   active: boolean, key: string, load: (signal: AbortSignal) => Promise<T>,
-  interval: number, scope: unknown,
+  interval: number, scope: unknown, shared?: RetainedReadCache<T>,
 ) {
-  const cache = useMemo(() => new RetainedReadCache<T>(), [scope]);
+  const cache = useMemo(() => shared ?? new RetainedReadCache<T>(), [scope, shared]);
   const [, render] = useState(0);
   const [requestVersion, setRequestVersion] = useState(0);
   const pending = useRef<{ cache: RetainedReadCache<T>; key: string } | null>(null);
@@ -41,10 +41,10 @@ export function useRetainedRead<T>(
       update();
       void (async () => {
         try {
-          const data = await load(attempt.signal);
+          const data = await cache.read(key, load, attempt.signal);
           if (!attempt.signal.aborted) cache.succeed(key, data, Date.now());
         } catch (error) {
-          if (!attempt.signal.aborted) cache.fail(key, {
+          if (!attempt.signal.aborted && !(error instanceof AppError && error.kind === 'cancelled')) cache.fail(key, {
             type: 'error', message: errorMessage(error), kind: error instanceof AppError ? error.kind : undefined,
           }, Date.now());
         }

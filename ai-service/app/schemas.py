@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
-from pydantic import AwareDatetime, AfterValidator, AliasGenerator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import AwareDatetime, AfterValidator, AliasGenerator, BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
 from pydantic.alias_generators import to_camel
 
 
@@ -166,11 +166,32 @@ class DraftTimePatch(BaseModel):
         return self
 
 
+class DraftAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["CONFIRM", "CANCEL"]
+    revision: UUID
+    draft_id: UUID | None
+    allow_conflict: StrictBool = False
+
+    @model_validator(mode="after")
+    def valid_action(self):
+        if (self.action == "CONFIRM" and self.draft_id is None) or (self.action == "CANCEL" and self.allow_conflict):
+            raise ValueError("Invalid course draft action")
+        return self
+
+
 class ChatRequest(BaseModel):
     draft_time: DraftTimePatch | None = None
+    draft_action: DraftAction | None = None
     model_config = ConfigDict(extra="forbid")
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
     session_id: Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9._-]{1,128}$")] | None = None
+
+    @model_validator(mode="after")
+    def valid_draft_command(self):
+        if self.draft_action and (self.draft_time or not self.session_id):
+            raise ValueError("Draft action requires a session and no simultaneous edit")
+        return self
 
 
 class Warning(BaseModel):

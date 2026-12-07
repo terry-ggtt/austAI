@@ -1,6 +1,5 @@
 """Offline importer and incremental workflow tests; real persistence is tested in Java/PostgreSQL."""
 import json
-from pathlib import Path
 from unittest.mock import Mock
 import pytest,requests
 from notice_crawler.import_client import load_records, submit, publication_date
@@ -31,16 +30,30 @@ def test_invalid_file(content,tmp_path):
     p=tmp_path/'bad.json';p.write_text(content,encoding='utf8')
     with pytest.raises(ValueError):load_records(p)
 
-def test_real_history():
-    """Both real history formats map to the same 133 complete wire DTOs."""
-    root=Path(__file__).resolve().parents[2]/'crawler_output/v2/final'
-    a=load_records(root/'notices.json');assert a==load_records(root/'notices.jsonl');assert len(a)==133
-    assert all(n['completeSnapshot'] for n in a)
+@pytest.fixture
+def complete_notice():
+    return {
+        'title': '合成竞赛通知', 'source': '安徽理工大学创新创业学院',
+        'detail_url': 'https://cxcy.aust.edu.cn/info/1/2000.htm', 'notice_id': '2000',
+        'canonical_url': 'https://cxcy.aust.edu.cn/info/1/2000.htm',
+        'fetched_at': '2026-03-30T08:00:00+00:00',
+        'content': '报名方式见正文。', 'publish_date': '2026-03-30',
+        'crawl_status': 'complete', 'attachments': [],
+    }
 
-def test_pipeline_repeated(tmp_path,monkeypatch):
+
+def test_history_formats(tmp_path, complete_notice):
+    array = tmp_path / 'notices.json'
+    lines = tmp_path / 'notices.jsonl'
+    array.write_text(json.dumps([complete_notice]), encoding='utf8')
+    lines.write_text(json.dumps(complete_notice) + '\n', encoding='utf8')
+    loaded = load_records(array)
+    assert loaded == load_records(lines)
+    assert len(loaded) == 1 and loaded[0]['completeSnapshot']
+
+def test_pipeline_repeated(tmp_path, monkeypatch, complete_notice):
     """Repeated runs isolate checkpoint paths and persist separate success logs."""
-    record=json.loads((Path(__file__).resolve().parents[2]/'crawler_output/v2/final/notices.json').read_text(encoding='utf8'))[0]
-    collect=Mock(return_value=([record],{'pages':1,'errors':[],'detail_failures':0,'stop_reason':'end_of_list'}));monkeypatch.setattr('notice_crawler.pipeline.collect',collect)
+    collect=Mock(return_value=([complete_notice],{'pages':1,'errors':[],'detail_failures':0,'stop_reason':'end_of_list'}));monkeypatch.setattr('notice_crawler.pipeline.collect',collect)
     monkeypatch.setattr('notice_crawler.pipeline.submit',Mock(return_value=[{'status':'success','inserted':0,'updated':0,'unchanged':1}]))
     monkeypatch.setattr('notice_crawler.pipeline.record_scan', Mock(return_value=True))
     a=run('http://localhost',None,2,tmp_path,TOKEN);b=run('http://localhost',None,2,tmp_path,TOKEN)

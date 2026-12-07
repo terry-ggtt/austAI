@@ -7,20 +7,26 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Properties;
 
-/** The one-room example is user supplied; the 63-room batch is explicitly synthetic. */
+/** Synthetic school-shaped occupancy fixtures used to exercise the protocol and timetable rules. */
 final class ClassroomFixtures {
     private ClassroomFixtures() {}
 
     /**
-     * @return the provided single-room example
+     * @return a synthetic one-room day with free units 5, 6 and 9
      * @throws Exception on missing fixture
      */
     static JsonNode example() throws Exception {
-        try (var input =
-                ClassroomFixtures.class.getResourceAsStream(
-                        "/classroom/occupancy.user-example.json")) {
-            return AcademicFixtures.JSON.readTree(input);
-        }
+        return AcademicFixtures.JSON.readTree("""
+                [{
+                  "date": "2026-11-17", "max_unit": 12,
+                  "rooms": [{
+                    "room_id": "521", "room_code": "046101", "room_name": "合成示例教室",
+                    "building_code": "21", "building_name": "明理南楼", "campus_code": "4",
+                    "floor": "1", "room_capacity": 89, "room_type": "多媒体教室",
+                    "occupy_units": "111100110111"
+                  }]
+                }]
+                """);
     }
 
     /**

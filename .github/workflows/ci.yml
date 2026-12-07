@@ -1,0 +1,100 @@
+name: Offline checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      agent: ${{ steps.paths.outputs.agent }}
+      android: ${{ steps.paths.outputs.android }}
+      java: ${{ steps.paths.outputs.java }}
+      operations: ${{ steps.paths.outputs.operations }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: paths
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            paths=$(git ls-files)
+          else
+            paths=$(git diff --name-only "$BASE" HEAD)
+          fi
+          select_job() {
+            if printf '%s\n' "$paths" | grep -qE "^($2|\.github/workflows/ci\.yml$)"; then
+              echo "$1=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "$1=false" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          select_job agent 'ai-service/|deployment/'
+          select_job android 'android-app/'
+          select_job java 'backend-java/backend-java/'
+          select_job operations 'deployment/|notice_crawler/|[^/]+\.cmd$'
+  agent:
+    needs: changes
+    if: needs.changes.outputs.agent == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ai-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install '.[test]'
+      - run: python -m pytest -q -m 'not live_java and not live_llm'
+  android:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: android-app/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+  java:
+    needs: changes
+    if: needs.changes.outputs.java == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend-java/backend-java
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend-java/backend-java/pom.xml
+      - run: mvn -B verify
+  operations:
+    needs: changes
+    if: needs.changes.outputs.operations == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -r notice_crawler/requirements.txt pytest
+      - run: python -m pytest -q notice_crawler/tests deployment/test_hotspot_test.py deployment/test_phone_test.py

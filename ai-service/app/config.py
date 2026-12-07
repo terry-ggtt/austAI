@@ -25,9 +25,10 @@ class Settings(BaseSettings):
     deepseek_model: str = Field(default="deepseek-flash", validation_alias="DEEPSEEK_MODEL")
     deepseek_url: AnyHttpUrl | None = Field(default=None, validation_alias="DEEPSEEK_BASE_URL")
     llm_max_output_tokens: int = Field(default=1024, ge=32, le=2048)
+    llm_max_input_chars: int = Field(default=24000, ge=4000, le=100000)
     llm_concurrency: int = Field(default=2, ge=1, le=12)
     llm_daily_calls: int = Field(default=200, ge=1, le=10000)
-    llm_turn_calls: int = Field(default=8, ge=1, le=16)
+    llm_turn_calls: int = Field(default=2, ge=1, le=16)
     timezone: str = "Asia/Shanghai"
     redis_url: SecretStr | None = None
     vision_provider: Literal["auto", "disabled", "compatible"] = "auto"

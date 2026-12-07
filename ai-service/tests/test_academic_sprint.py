@@ -74,6 +74,54 @@ def chat(client, question, *, auth=BEARER, session="suite", suffix="", **extra):
                        json={"question": question, "session_id": session, **extra}).json()
 
 
+@pytest.mark.parametrize("action,scenario", [("CONFIRM", "verified"), ("CONFIRM", "unknown"), ("CANCEL", "verified")])
+def test_structured_draft_action_uses_current_revision_without_model(action, scenario):
+    from uuid import uuid4
+
+    course_id = str(uuid4())
+    writes = []
+    draft = None
+
+    def java(request):
+        if request.url.path.endswith(("/confirm", "/cancel")):
+            writes.append(request.url.path)
+            if scenario == "unknown":
+                raise httpx.ReadTimeout("synthetic acknowledgement lost", request=request)
+            if action == "CONFIRM":
+                return httpx.Response(200, json={"id": DRAFT_ID, "semesterId": "fixture-term", "courseIds": [course_id]})
+        if request.url.path.endswith("/assistant"):
+            group = draft["batch"]["groups"][0]
+            course = group["course"]
+            return httpx.Response(200, json=[{
+                "id": course_id, "batchId": DRAFT_ID, "semesterId": "fixture-term",
+                "name": course["name"], "location": course["location"], "startTime": course["startTime"],
+                "endTime": course["endTime"], "source": group["source"], "dates": group["dates"],
+            }])
+        return java_mock(request)
+
+    def no_model(_request):
+        pytest.fail("A structured draft action should never call the model")
+
+    with TestClient(create_app(settings(), java_transport=httpx.MockTransport(java),
+                               model_transport=httpx.MockTransport(no_model), clock=lambda: NOW)) as client:
+        draft = chat(client, "帮我添加一节实验课，下周三下午2点到5点，在明德楼A302，课程叫嵌入式系统实验。")["course_task"]
+        assert draft["batch"]["id"] == DRAFT_ID
+        command = {"action": action, "draft_id": DRAFT_ID, "revision": draft["revision"]}
+        assert chat(client, "操作", draft_action=command, auth=OTHER)["tool_status"] == "STALE_COURSE_CARD"
+        stale = dict(command, revision=str(uuid4()))
+        assert chat(client, "操作", draft_action=stale)["tool_status"] == "STALE_COURSE_CARD"
+        assert writes == []
+        result = chat(client, "操作", draft_action=command)
+        if scenario == "unknown":
+            assert result["error_code"] == "DRAFT_STATUS_UNCONFIRMED"
+        elif action == "CONFIRM":
+            assert result["course_task"]["committed"] and result["course_task"]["changed_on"]
+        else:
+            assert result["course_task"]["active"] is False
+        assert chat(client, "操作", draft_action=command)["tool_status"] == "STALE_COURSE_CARD"
+        assert len(writes) == 1
+
+
 def test_context_edit_retry_and_identity():
     """Reuse prior entities without a topic guess, preserve them on Java failure, and isolate both keys."""
     failures = 1

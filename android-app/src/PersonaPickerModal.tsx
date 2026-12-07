@@ -1,7 +1,6 @@
 import { Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AiCharacter } from './AiCharacter';
-import { CompanionStage, companionActions } from './CompanionStage';
 import { MotionPressable } from './motion';
 import { PERSONAS, usePersona } from './personas';
 import { Button, colors, Icon, IconButton, styles } from './ui';
@@ -22,11 +21,8 @@ export function PersonaPickerModal() {
         </View>
 
         <ScrollView contentContainerStyle={s.content} showsVerticalScrollIndicator={false}>
-          {/* Live Selected Stage Preview */}
           <View style={[s.previewCard, { borderColor: persona.accent + '33' }]}>
-            {pickerVisible && (companionActions[persona.id]
-              ? <CompanionStage key={persona.id} persona={persona} size={190} />
-              : <AiCharacter size={98} mood="happy" personaOverride={persona} />)}
+            {pickerVisible && <AiCharacter size={132} mood="happy" personaOverride={persona} />}
             <View style={s.previewInfo}>
               <View style={s.previewTitleRow}>
                 <Text style={s.previewName}>{persona.name}</Text>
@@ -35,7 +31,6 @@ export function PersonaPickerModal() {
                 </View>
               </View>
               <Text style={s.previewSub}>{persona.subtitle}</Text>
-              {companionActions[persona.id] && <Text style={s.previewSub}>拖动看视差 · 轻点{companionActions[persona.id]}</Text>}
               <View style={s.quoteBox}>
                 <Text style={s.quoteText} numberOfLines={2}>“{persona.tips[0]}”</Text>
               </View>

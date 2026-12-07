@@ -17,6 +17,82 @@ from conftest import API, NOW
 from test_deepseek import BEARER, USAGE, settings, tool
 
 
+@pytest.mark.parametrize("question,start,end", [
+    ("今天有什么课", "2026-11-20", "2026-11-20"),
+    ("帮我看看明天的课表", "2026-11-21", "2026-11-21"),
+    ("下周课表", "2026-11-23", "2026-11-29"),
+])
+def test_explicit_schedule_uses_no_model(question, start, end):
+    calls = []
+
+    def java(request):
+        assert request.url.path == "/api/v1/academic/timetable"
+        calls.append((request.url.params["start"], request.url.params["end"]))
+        return httpx.Response(200, json={"status": "READY", "courses": []})
+
+    def no_model(_request):
+        pytest.fail("An explicit schedule request does not need a model")
+
+    with TestClient(create_app(settings(), java_transport=httpx.MockTransport(java),
+                               model_transport=httpx.MockTransport(no_model), clock=lambda: NOW)) as client:
+        response = client.post(API, json={"question": question}, headers={"Authorization": BEARER}).json()
+    assert response["outcome"] == "LIMITED_NO_MATCH" and response["composition"] == "DATA_ONLY"
+    assert calls == [(start, end)]
+
+
+def test_general_chat_can_answer_in_one_planner_call():
+    payloads = []
+
+    def model(request):
+        payloads.append(json.loads(request.content))
+        result = {"intent": "general_chat", "confidence": 1, "answer": "你好，今天想聊些什么？"}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(result)}}], "usage": USAGE})
+
+    with TestClient(create_app(settings(), model_transport=httpx.MockTransport(model), clock=lambda: NOW)) as client:
+        response = client.post(API, json={"question": "今天心情不错"}).json()
+    assert response["outcome"] == "CHAT" and "你好" in response["answer"]
+    assert len(payloads) == 1
+
+
+@pytest.mark.parametrize("forged", [False, True])
+def test_combined_plan_validates_arguments_before_dispatch(forged):
+    model_calls, reads = [], []
+
+    def model(request):
+        model_calls.append(request)
+        if len(model_calls) > 1:
+            return httpx.Response(200, json={"choices": [{"message": {"content": "已查看核验结果。"}}]})
+        plan = {
+            "intent": "multi_intent", "confidence": 1, "tasks": [
+                {"intent": "schedule_query", "confidence": 1, "required_tools": ["get_courses_by_date"],
+                 "extracted_slots": {"tool_arguments": {"start": "2026-11-21", "end": "2026-11-21"}}},
+                {"intent": "campus_link_query", "confidence": 1, "required_tools": ["get_campus_services"],
+                 "extracted_slots": {"tool_arguments": {"activity_id": "3"} if forged else {}}},
+            ],
+        }
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(plan)}}]})
+
+    def java(request):
+        path = request.url.path
+        reads.append(path)
+        if path.endswith("/timetable"):
+            return httpx.Response(200, json={"status": "READY", "courses": []})
+        assert path == "/api/v1/campus/services"
+        return httpx.Response(200, json=[])
+
+    with TestClient(create_app(settings(), java_transport=httpx.MockTransport(java),
+                               model_transport=httpx.MockTransport(model), clock=lambda: NOW)) as client:
+        response = client.post(API, json={"question": "查明天的课表，顺便给办事入口"},
+                               headers={"Authorization": BEARER}).json()
+    if forged:
+        assert response["error_code"] == "MODEL_OUTPUT_REJECTED" and not reads
+        assert len(model_calls) == 1
+    else:
+        assert response["outcome"] != "ERROR"
+        assert sorted(reads) == ["/api/v1/academic/timetable", "/api/v1/campus/services"]
+        assert len(model_calls) == 2
+
+
 def test_model_budget_charges_retries_and_resets_per_turn(caplog):
     """Repeated intent parsing should exhaust only the current turn's budget and log safe identifiers."""
     calls = []

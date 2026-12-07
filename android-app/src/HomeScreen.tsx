@@ -8,10 +8,13 @@ import { HomeAiAssistant } from './HomeAiAssistant';
 import { coursePeriods, coursesForDay, homeActivityDetails, shortcutColumns } from './homePresentation';
 import { colors, Icon, IconButton, NoticeRow, StatusBox, styles } from './ui';
 import { ACTIVITY_REFRESH, useRetainedRead } from './useRetainedRead';
+import { activityBrowseKey, emptyActivityFilters } from './activityPresentation';
+import type { RetainedReadCache } from './retainedReadCache';
 
 type Props = {
   api: CampusApi; refreshVersion?: number; active: boolean; signed: boolean; ask: () => void; list: () => void; open: (id: number) => void;
   campusScope: unknown; activityRevision: number;
+  activityCache: RetainedReadCache<Awaited<ReturnType<CampusApi['browseActivities']>>>;
   schedule: () => void; second: () => void; rooms: () => void; account: () => void; services: () => void; plan: () => void;
   leave: () => void; checkin: () => void;
   courseDetail: (id: string) => void; activityDetail: (id: string) => void;
@@ -26,7 +29,7 @@ function formatHeaderDate(day: string) {
 }
 
 /** Read the current timetable, activity page and public notices through their existing campus APIs. */
-export function HomeScreen({ api, campusScope, activityRevision, refreshVersion, active, signed, ask, list, open, schedule, second, rooms, account, services, plan, leave, checkin, courseDetail, activityDetail }: Props) {
+export function HomeScreen({ api, campusScope, activityRevision, activityCache, refreshVersion, active, signed, ask, list, open, schedule, second, rooms, account, services, plan, leave, checkin, courseDetail, activityDetail }: Props) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!active) return;
@@ -64,8 +67,10 @@ export function HomeScreen({ api, campusScope, activityRevision, refreshVersion,
   const notices = useCampusRead(active, readNotices);
   const readCourses = useCallback((signal: AbortSignal) => api.timetable(day, day, undefined, signal), [api, day, refreshVersion]);
   const today = useCampusRead(active && signed, readCourses);
-  const readActivities = useCallback((signal: AbortSignal) => api.activities({ page: 1 }, signal), [api]);
-  const secondFeed = useRetainedRead(active && signed, String(activityRevision), readActivities, ACTIVITY_REFRESH, campusScope);
+  const readActivities = useCallback((signal: AbortSignal) =>
+    api.browseActivities({ ...emptyActivityFilters, page: 1, category: '', status: 'ELIGIBLE' }, signal), [api]);
+  const secondFeed = useRetainedRead(active && signed, activityBrowseKey(activityRevision, 'ELIGIBLE', 1, emptyActivityFilters),
+    readActivities, ACTIVITY_REFRESH, campusScope, activityCache);
   const courses = today.state.type === 'ready' ? coursesForDay(today.state.data, day) : null;
 
   const rows = courses?.state === 'ready' ? courses.rows : [];
@@ -158,11 +163,14 @@ export function HomeScreen({ api, campusScope, activityRevision, refreshVersion,
         {!signed ? <HomeState icon="school-outline" title="登录后查看二课活动" detail="第二课堂支持独立账号授权与学时筛选。" />
           : secondFeed.state.type === 'loading' ? <HomeState title="正在读取活动" busy />
           : secondFeed.state.type === 'error' ? <ReadError error={secondFeed.state.message} retry={secondFeed.retry} />
-          : secondFeed.state.data.list.length ? <View style={s.stackList}>
-            {secondFeed.state.data.list.slice(0, 3).map(item =>
-              <HomeActivity key={item.id} item={item} open={activityDetail} />)}
-          </View>
-          : <HomeState icon="school-outline" title="平台当前没有返回活动" />}
+          : <View style={s.stackList}>
+            {secondFeed.state.data.items.length
+              ? secondFeed.state.data.items.slice(0, 3).map(({ activity: item }) =>
+                <HomeActivity key={item.id} item={item} open={activityDetail} />)
+              : <HomeState icon="school-outline" title="暂未核验到可报名的活动" />}
+            {secondFeed.state.data.query.queryStatus === 'PARTIAL' &&
+              <Text style={styles.subtitle}>部分活动的报名资格暂未核实。</Text>}
+          </View>}
       </MotionSurface>
 
       {/* Campus Notices Feed */}

@@ -394,15 +394,15 @@ class AcademicClientTest {
      * @throws Exception fixture failure
      */
     @Test
-    void realPlanEnvelopeRegression() throws Exception {
-        var original = AcademicRealPlanTest.fixture("aust_my_plan_decoded.json");
+    void nestedPlanEnvelopeRegression() throws Exception {
+        var original = AcademicRealPlanTest.syntheticPlan();
         body = AcademicFixtures.envelope(original.toString()).toString();
         var decoded = new AcademicReadClient(client).plan(session(), "project");
         assertEquals(original, decoded);
         var plan =
                 new dev.austai.backend.academic.adapter.AcademicTrainingPlanAdapter()
                         .adapt(decoded);
-        assertEquals(4, plan.courseTree().size());
+        assertEquals(1, plan.courseTree().size());
         assertTrue(plan.courses().isEmpty());
         assertEquals(original.get("plan_course_groups"), plan.courseGroups());
         assertEquals(1, calls.get());

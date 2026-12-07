@@ -1,4 +1,11 @@
-import type { Activity, CampusCard, Chat } from './contracts';
+import type { Activity, BrowseStatus, CampusCard, Chat } from './contracts';
+
+export const emptyActivityFilters = { search: '', organization: '', start: '', end: '', categoryId: '', sortType: '' };
+
+export function activityBrowseKey(revision: number, status: BrowseStatus, page: number, filters: typeof emptyActivityFilters) {
+  return JSON.stringify([revision, status, page, filters.search, filters.organization,
+    filters.start, filters.end, filters.categoryId, filters.sortType]);
+}
 
 export type ActivityCampus = '淮南校区' | '合肥校区' | '线上' | '淮南/合肥校区' | '校区未注明' | null;
 

@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from langgraph.graph import StateGraph, START, END
 from app.agent.checkpoint import RedisCheckpoints, RedisConversations
+from app.clients.model import ModelBudget, ModelError
 from app.agent.clarification import PENDING_CHOICE
 from app.schemas import ChatRequest, ChatResponse, CourseProposal, CourseTask, Coverage, EditOption, ReplyOption
 from app.agent.intent import IntentResult
@@ -128,3 +129,17 @@ def test_course_preview_survives_worker_restart_until_interrupted():
             with pytest.raises(TaskConflict):
                 await store.save(owner, preview, public=False, task_revision=str(preview.request_id))
     asyncio.run(roundtrip())
+@pytest.mark.skipif(not os.environ.get("AUST_TEST_REDIS_URL"), reason="Dedicated disposable Redis required")
+def test_model_budget_is_shared_by_workers():
+    from redis.asyncio import Redis
+
+    async def run():
+        async with (Redis.from_url(os.environ["AUST_TEST_REDIS_URL"]) as first,
+                    Redis.from_url(os.environ["AUST_TEST_REDIS_URL"]) as second):
+            workers = [ModelBudget(2, first), ModelBudget(2, second)]
+            await workers[0].reserve()
+            await workers[1].reserve()
+            with pytest.raises(ModelError, match="MODEL_BUDGET_EXHAUSTED"):
+                await workers[0].reserve()
+
+    asyncio.run(run())

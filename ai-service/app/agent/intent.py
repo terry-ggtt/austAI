@@ -93,6 +93,7 @@ class IntentTask(BaseModel):
 
 
 class IntentResult(IntentTask):
+    answer: str | None = Field(default=None, max_length=2000)
     secondary_intents: list[Intent] = Field(default_factory=list, max_length=3)
     tasks: list[IntentTask] = Field(default_factory=list, max_length=4)
 
@@ -175,7 +176,7 @@ async def recognize(model, question, references, tools, request_id):
          '打招呼寒暄、日常闲聊、情绪倾诉、通用学习/编程/考研/备考问题、写作润色、无需查询本人教务或二课后台即可解答的校园生活经验与通用规则咨询（如绩点怎么算、转专业怎么准备、大一怎么规划）以及对前文的开放追问，一律归为 general_chat，设 confidence=1 且 clarification_required=false。'
          '口语化的校园业务表达应直接归入对应业务意图并保持高置信度（如「待会上啥课/下午有安排没」->schedule_query，「找个地方自习/哪间教室空着」->classroom_query，「最近有啥能混学时的活动」->eligible_activity_query，「把课记进课表」->course_create）。'
          '仅当用户明确要查询或操作具体校园业务记录，但缺少核心指代且 references 历史中也无法消解时（如无上下文单独说「看看那个」「查一下这个」），才降低 confidence 或使用 unknown 并设 clarification_required=true；严禁因用户未按固定模板提问而要求澄清。'
-         'references 中的 HISTORY 和 COMPRESSED_HISTORY 是历史文本或摘录，仅用于消解指代。以本次问题为准。'
+         'references 中的 HISTORY 是最近对话摘录，仅用于消解指代。以本次问题为准。'
          '记忆只限用户明确要求记住、查看或删除；不要把普通陈述自动存为偏好。'
          '不要扩大用户偏好：计算机不等于人工智能。entities/extracted_slots 保留原话。'
          'memory_update 的 extracted_slots 必须为 memory_type（interest/activity_preference/reply_preference/explicit_note）、'
@@ -184,15 +185,23 @@ async def recognize(model, question, references, tools, request_id):
          '记忆操作由独立节点处理，required_tools必须为空。'
          '报名只引导活动详情确认。查询同步进度使用 schedule_sync_status；查询账号连接状态使用 integration_status。'
          '区分 AI 课程记录查询、创建、修改、删除和恢复。恢复已删除课程使用 course_restore，撤销已添加课程使用 course_undo。target 仅填写用户原话中的课程名称。禁止生成记录ID或猜测全部范围。'
-         '查询助手添加过的课程使用 assistant_course_history。服务端按意图选择工具，required_tools 留空。'
+         'general_chat 在 answer 直接回复。不要猜测个人记录、校园实时数据或声称已执行操作。'
+         '普通只读任务可以在 required_tools 放一个工具名，在 extracted_slots.tool_arguments 填查询参数。'
+         '不要传记录 ID、学期 ID、账号、链接或路径。拿不准工具时省略参数。查询助手添加过的课程使用 assistant_course_history。'
          '普通竞赛使用 competition_query/search_competitions；明确二课范围才使用 second_class_query。'
          'enrollment_query 查询本人记录；second_class_enroll 只引导确认。'
+         '常用只读工具：get_courses_by_date(start,end)，get_today_courses()，get_next_course()，'
+         'get_academic_plan(keyword)，get_exam_schedule(course)，get_campus_services()。'
          + '\nJSON schema: ' + json.dumps(schema, ensure_ascii=False)},
-        {'role': 'user', 'content': json.dumps({'question': question, 'references': references}, ensure_ascii=False)},
+        {'role': 'user', 'content': json.dumps({'question': question, 'references': {
+            **{key: value for key, value in references.items() if key not in {'HISTORY', 'COMPRESSED_HISTORY'}},
+            'HISTORY': [{key: value[:400] for key, value in row.items() if key in {'user', 'assistant'}}
+                        for row in references.get('HISTORY', [])[-2:]],
+        }}, ensure_ascii=False)},
     ]}
     for attempt in range(2):
         try:
-            output = await model.complete(payload, request_id, retry=True)
+            output = await model.complete(payload, request_id, retry=False)
             content = output.get('content')
             if not isinstance(content, str) or len(content) > 12000:
                 raise ValueError('Invalid intent content')

@@ -10,6 +10,7 @@ from uuid import UUID
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from redis.exceptions import RedisError
 
 from app.agent.telemetry import current_turn, event
 from app.config import Settings
@@ -71,16 +72,51 @@ class Usage(BaseModel):
 
 EVIDENCE = TypeAdapter(Annotated[list[Evidence], Field(min_length=1, max_length=5)])
 HTTP_ERRORS = {401: ModelCode.AUTHENTICATION, 403: ModelCode.FORBIDDEN, 429: ModelCode.RATE_LIMITED}
+OUTPUT_LIMITS = {"plan": 768, "summary": 384, "chat": 640}
+
+
+class ModelBudget:
+    def __init__(self, daily_limit: int, redis=None):
+        self.daily_limit = daily_limit
+        self.redis = redis
+        self.day: date | None = None
+        self.calls = 0
+
+    async def reserve(self) -> None:
+        started = perf_counter()
+        turn = current_turn.get()
+        if turn is not None and turn.model_attempts >= turn.model_limit:
+            event("agent.model_budget", stage="turn", result="EXHAUSTED", started=started)
+            raise ModelError(ModelCode.BUDGET)
+        day = datetime.now(timezone.utc).date()
+        if self.redis is not None:
+            try:
+                async with self.redis.pipeline(transaction=True) as batch:
+                    batch.incr(f"aust:agent:model-calls:{day}")
+                    batch.expire(f"aust:agent:model-calls:{day}", 172800)
+                    calls, _ = await batch.execute()
+            except (RedisError, TimeoutError, OSError):
+                event("agent.model_budget", stage="shared_day", result="UNAVAILABLE", started=started)
+                raise ModelError(ModelCode.BUDGET) from None
+        else:
+            if day != self.day:
+                self.day, self.calls = day, 0
+            self.calls += 1
+            calls = self.calls
+        if calls > self.daily_limit:
+            event("agent.model_budget", stage="day", result="EXHAUSTED", started=started)
+            raise ModelError(ModelCode.BUDGET)
+        if turn is not None and not turn.reserve_model_attempt():
+            event("agent.model_budget", stage="turn", result="EXHAUSTED", started=started)
+            raise ModelError(ModelCode.BUDGET)
 
 
 class CompatibleComposer:
-    def __init__(self, client: httpx.AsyncClient, settings: Settings):
-        """Use the shared HTTP client and settings, with an in-process call budget."""
+    def __init__(self, client: httpx.AsyncClient, settings: Settings, budget: ModelBudget | None = None):
         self.client = client
         self.settings = settings
         self.slots = asyncio.Semaphore(settings.llm_concurrency)
-        self.budget_day: date | None = None
-        self.calls = 0
+        self.budget = budget or ModelBudget(settings.llm_daily_calls)
 
     async def layout(self, evidence: list[dict], *, request_id: UUID | None = None) -> Layout:
         """Return a layout for verified evidence with request_id for logs, or raise ModelError."""
@@ -113,9 +149,12 @@ class CompatibleComposer:
         """Send payload with the shared budget; retry transient failures only when requested."""
         model = self.settings
         payload = dict(payload)
-        min_tokens = int(payload.pop("_min_output_tokens", 0))
+        purpose = payload.pop("_purpose", "plan" if payload.get("response_format") or payload.get("tools") else "chat")
+        if len(json.dumps(payload, ensure_ascii=False)) > model.llm_max_input_chars:
+            raise ModelError(ModelCode.BUDGET)
         token_field = "max_completion_tokens" if model.llm_provider == "openai" else "max_tokens"
-        payload = {**payload, "model": model.llm_model, token_field: min(max(model.llm_max_output_tokens, min_tokens), 2048)}
+        payload = {**payload, "model": model.llm_model,
+                   token_field: min(model.llm_max_output_tokens, OUTPUT_LIMITS[purpose])}
         if model.llm_provider == "dashscope":
             payload["enable_thinking"] = False
         if model.llm_provider == "deepseek":
@@ -125,36 +164,26 @@ class CompatibleComposer:
         async with self.slots:
             for attempt in range(2 if retry else 1):
                 started = perf_counter()
-                day = datetime.now(timezone.utc).date()
-                if day != self.budget_day:
-                    self.budget_day, self.calls = day, 0
-                if self.calls >= model.llm_daily_calls:
-                    event("agent.model_budget", stage="worker_day", result="EXHAUSTED", started=started)
-                    raise ModelError(ModelCode.BUDGET)
-                turn = current_turn.get()
-                if turn is not None and not turn.reserve_model_attempt():
-                    event("agent.model_budget", stage="turn", result="EXHAUSTED", started=started)
-                    raise ModelError(ModelCode.BUDGET)
-                self.calls += 1
+                await self.budget.reserve()
                 try:
                     message = await self._send(payload, request_id)
                 except ModelError as error:
-                    event("agent.model", stage="text", result=error.code.value, started=started, retry=bool(attempt))
+                    event("agent.model", stage=purpose, result=error.code.value, started=started, retry=bool(attempt))
                     if not retry or attempt or error.code not in {ModelCode.UPSTREAM, ModelCode.UNAVAILABLE}:
                         raise
                     await asyncio.sleep(0.2)
                 except asyncio.CancelledError:
-                    event("agent.model", stage="text", result="CANCELLED", started=started, retry=bool(attempt))
+                    event("agent.model", stage=purpose, result="CANCELLED", started=started, retry=bool(attempt))
                     raise
                 else:
-                    event("agent.model", stage="text", result="SUCCESS", started=started, retry=bool(attempt))
+                    event("agent.model", stage=purpose, result="SUCCESS", started=started, retry=bool(attempt))
                     return message
         raise ModelError()
 
     async def _send(self, payload: dict, request_id: UUID | None) -> dict:
         """Send one request and log only safe usage information correlated by request_id."""
         model = self.settings
-        deadline = max(model.llm_timeout, 15.0) if model.llm_timeout >= 5.0 else model.llm_timeout
+        deadline = model.llm_timeout
         try:
             async with asyncio.timeout(deadline):
                 response = await self.client.post(
@@ -177,6 +206,19 @@ class CompatibleComposer:
             usage = Usage.model_validate(body.get("usage")) if isinstance(body, dict) else None
         except ValidationError:
             usage = None
+        turn = current_turn.get()
+        if usage and turn is not None:
+            turn.prompt_tokens += usage.prompt_tokens
+            turn.completion_tokens += usage.completion_tokens
+            turn.model_usage_reports += 1
+            raw_usage = body["usage"]
+            prompt_details = raw_usage.get("prompt_tokens_details")
+            cache_hit = raw_usage.get("prompt_cache_hit_tokens")
+            if cache_hit is None and isinstance(prompt_details, dict):
+                cache_hit = prompt_details.get("cached_tokens")
+            if type(cache_hit) is int and 0 <= cache_hit <= usage.prompt_tokens:
+                turn.cached_prompt_tokens += cache_hit
+                turn.model_cache_reports += 1
         LOG.info("event=llm_usage request_id=%s provider=%s prompt_tokens=%s completion_tokens=%s total_tokens=%s",
                  request_id, model.llm_provider, usage.prompt_tokens if usage else "unknown",
                  usage.completion_tokens if usage else "unknown", usage.total_tokens if usage else "unknown")

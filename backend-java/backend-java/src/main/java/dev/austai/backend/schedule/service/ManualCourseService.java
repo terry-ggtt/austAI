@@ -1,6 +1,7 @@
 package dev.austai.backend.schedule.service;
 
 import dev.austai.backend.schedule.repository.CourseSessionRepository;
+import dev.austai.backend.schedule.entity.CourseSessionEntity;
 import dev.austai.backend.classroom.config.ClassroomTimetable;
 import dev.austai.backend.schedule.repository.ScheduleWriteLock;
 import dev.austai.backend.security.model.AuthFailure;
@@ -185,8 +186,8 @@ public class ManualCourseService {
         for (var group : groups) {
             var input = normalizeTimes(group.course());
             var dates = dates(term, input);
-            var collisions = new ArrayList<>(conflicts(owner, term.id(), input, dates, null));
             var existing = courses.findAcademicWindow(owner, term.id(), dates.getFirst(), dates.getLast());
+            var collisions = new ArrayList<>(conflicts(existing, input, dates, null));
             if (existing.stream().map(row -> row.toModel()).anyMatch(row -> dates.contains(row.date())
                     && duplicate(input, row.courseName(), row.classroom(), row.startTime(), row.endTime()))) {
                 throw new AuthFailure(409, "DUPLICATE_COURSE");
@@ -603,13 +604,22 @@ public class ManualCourseService {
 
     /** Lists overlap in half-open intervals; adjacent classes are not conflicts. */
     private List<Conflict> conflicts(String owner, String semester, Input input, List<LocalDate> dates, UUID skip) {
+        var existing = courses.findAcademicWindow(owner, semester, dates.getFirst(), dates.getLast());
+        return conflicts(existing, input, dates, skip);
+    }
+
+    private List<Conflict> conflicts(List<CourseSessionEntity> existing, Input input, List<LocalDate> dates, UUID skip) {
         var dateSet = java.util.Set.copyOf(dates);
-        return courses.findAcademicWindow(owner, semester, dates.getFirst(), dates.getLast()).stream()
-                .filter(row -> skip == null || !skip.equals(row.manualCourseId()))
-                .filter(row -> dateSet.contains(row.toModel().date()) && row.toModel().startTime().isBefore(input.endTime())
-                        && input.startTime().isBefore(row.toModel().endTime()))
-                .map(row -> new Conflict(row.id(), row.toModel().courseName(), row.toModel().date(),
-                        row.toModel().startTime(), row.toModel().endTime())).toList();
+        var found = new ArrayList<Conflict>();
+        for (var row : existing) {
+            if (skip != null && skip.equals(row.manualCourseId())) continue;
+            var course = row.toModel();
+            if (dateSet.contains(course.date()) && course.startTime().isBefore(input.endTime())
+                    && input.startTime().isBefore(course.endTime())) {
+                found.add(new Conflict(row.id(), course.courseName(), course.date(), course.startTime(), course.endTime()));
+            }
+        }
+        return List.copyOf(found);
     }
 
     /** Inserts the display projection; the manual foreign key protects source and ownership. */

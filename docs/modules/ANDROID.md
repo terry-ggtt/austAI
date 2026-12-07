@@ -36,7 +36,7 @@ V1.3 的课程生命周期、二课筛选、授权交互和验证见 [交付与�
 
 ## 轻办公 UI 体系、6 款可选 AI 学伴与官方网页
 
-六位学伴在形象展厅和聊天空状态使用各自的透明 PNG 做 2.5D 展示。离线 WebView 通过连续网格按原画坐标驱动头、手、耳、尾或环，支持拖动视差、轻触和间歇性招呼。星奈歪头撒娇，芝士柴雀跃摇尾，AURA 光环回旋，NOVA 敬礼，陆星河点头，林知夏举起笔记板。小头像沿用轻量立绘。后台和减少动态效果时暂停动画，图形初始化失败时回退到原有立绘组件。编辑 `android-app/companion/portrait.vert`、`portrait.js` 或角色原图后，在 Android 工程运行 `npm run build:companions` 重新打包查看器与纹理。
+形象展厅和聊天空状态复用透明学伴立绘及原生点击动效。六款形象 ID 与本地保存键沿用旧版。二课官方门户继续使用自己的 WebView。
 
 全局视觉由 `src/ui.tsx` 与 `src/campusUi.tsx` 提供暖白纸感色板（`#F7F7F4`）、细边卡片、`SegmentedTabs` 分段切换器与 `InfoRow` 键值行。`src/personaCatalog.ts` 与 `src/personas.tsx` 提供 6 款本地持久化（`SecureStore`）的高清透明 AI 学伴（软萌系「星奈」、卡通萌宠「芝士柴」、高级极光智核「AURA」、女性向清朗学长「陆星河」、男性向温柔学姐「林知夏」、科技潮玩「NOVA」），`PersonaPickerModal.tsx` 提供实时预览展厅，可从聊天页顶栏「切换形象」、首页浮窗长按或个人工作台装扮卡片随时切换。`src/AiCharacter.tsx` 结合高清立绘、SVG 主题光环、呼吸浮动及 `idle / happy / thinking / speaking / alert` 情绪徽章，并在减少动态效果或后台时自动静止。
 

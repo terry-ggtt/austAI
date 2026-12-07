@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { errorMessage } from './api';
-import { activityStatus, canEnroll, creditLabels, detectActivityCampus, formatCampusLocation, type ActivityCampus } from './activityPresentation';
+import { activityBrowseKey, activityStatus, canEnroll, creditLabels, detectActivityCampus, emptyActivityFilters, formatCampusLocation, type ActivityCampus } from './activityPresentation';
 import { cancellationMessage, enrollmentMessage, newRequestUuid, participationAction, participationState, readActivityParticipation } from './enrollment';
 import type { CampusApi } from './api';
 import { c, Chip, Field, InfoRow, Panel, ReadError, SegmentedTabs, sourceTime, StatusBadge, validDay } from './campusUi';
 import { ACTIVITY_REFRESH, DIRECTORY_REFRESH, type RetainedRead, useRetainedRead } from './useRetainedRead';
+import type { RetainedReadCache } from './retainedReadCache';
 import { AppError } from './network';
 import type { Activity, CampusCard } from './contracts';
 import { MotionPressable } from './motion';
@@ -29,7 +30,7 @@ const viewTabs = [
   { id: 'all', label: '全部活动' },
   { id: 'mine', label: '我的报名', testID: 'my-activities' },
 ] as const;
-const emptyBrowseFilters = { search: '', organization: '', start: '', end: '', categoryId: '', sortType: '' };
+const emptyBrowseFilters = emptyActivityFilters;
 
 function CampusTag({ campus }: { campus: ActivityCampus }) {
   if (!campus) return null;
@@ -185,9 +186,10 @@ export function RecommendedActivityCard({ card, open }: { card: CampusCard; open
 
 /** Browse activity feeds and view the current member's records and transcript. */
 export function ActivitiesScreen({ api, signed, active, authorize, open, openPortal, onScrollActivity, myActivitiesRequest,
-  scope, activityRevision, bound }: {
+  scope, activityRevision, bound, activityCache }: {
   api: CampusApi; signed: boolean; active: boolean; authorize: () => void; open: (id: string, allowed?: boolean) => void; openPortal: () => void; onScrollActivity?: () => void; myActivitiesRequest?: number;
   scope: unknown; activityRevision: number; bound: RetainedRead<Awaited<ReturnType<CampusApi['integrations']>>>;
+  activityCache: RetainedReadCache<Awaited<ReturnType<CampusApi['browseActivities']>>>;
 }) {
   const [view, setView] = useState<'recommended' | 'all' | 'mine'>('recommended');
   const [page, setPage] = useState(1);
@@ -206,12 +208,9 @@ export function ActivitiesScreen({ api, signed, active, authorize, open, openPor
   const connected = bound.state.type === 'ready' && bound.state.data.secondClassroom.status === 'ACTIVE';
   const enabled = signed && active && connected;
   const status = view === 'recommended' ? 'ELIGIBLE' : 'ALL';
-  const browse = useRetainedRead(enabled && !mine, JSON.stringify([activityRevision, status, page, appliedFilters]), useCallback(
-    async (signal: AbortSignal) => {
-      const reply = await api.browseActivities({ page, category: '', ...appliedFilters, status }, signal);
-      if (reply.query.queryStatus === 'FAILED') throw new AppError('server', '学校平台暂时无法读取。');
-      return reply;
-    }, [api, page, appliedFilters, status]), ACTIVITY_REFRESH, scope);
+  const browse = useRetainedRead(enabled && !mine, activityBrowseKey(activityRevision, status, page, appliedFilters),
+    useCallback((signal: AbortSignal) => api.browseActivities({ page, category: '', ...appliedFilters, status }, signal),
+      [api, page, appliedFilters, status]), ACTIVITY_REFRESH, scope, activityCache);
   const choices = useRetainedRead(enabled && !mine && showBrowseFilters, 'choices', api.activityChoices, DIRECTORY_REFRESH, scope);
   const own = useRetainedRead(enabled && mine, JSON.stringify([activityRevision, memberCategory, page]),
     useCallback((signal: AbortSignal) => api.myActivities(memberCategory, page, signal),

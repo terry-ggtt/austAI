@@ -49,7 +49,7 @@ flowchart LR
 
 ## 测试与配置定位
 
-每轮的模型调用预算由 `AUST_AGENT_LLM_TURN_CALLS` 控制，默认 8 次。意图结构纠正、模型传输重试、正文整理和图片请求共用该轮预算。文本供应商还受每次输出 Token 上限、调用超时、并发和单进程 UTC 日用量限制。三个层次分别控制单次成本、单轮放大和进程额度。
+每轮默认最多 2 次模型请求，由 `AUST_AGENT_LLM_TURN_CALLS` 配置。结构纠正、文本请求和图片共用额度。今天、明天及整周课表可直接调用 Java。闲聊可在结构化规划中直接回答，复杂只读计划可在同一轮返回工具参数，旧响应仍支持受同一预算约束的工具选择。规划、闲聊和证据整理分别限制输出，且均受 `AUST_AGENT_LLM_MAX_OUTPUT_TOKENS` 上限约束。输入最多默认 24,000 字符，以 JSON 序列化长度限制，意图提示使用最近两轮摘录。配置 Redis 时文本和图片共享 UTC 日额度，计数器不可用时暂停模型调用，确定性业务仍可执行。未配置 Redis 的本地环境使用进程内额度。
 
 按响应的 `X-Request-ID` 或 `request_id` 查询 Agent 日志。该 ID 也传入 Java 请求。JSON 事件 `agent.turn` 记录最终路由、耗时、结果和写请求尝试数，`agent.workflow` 记录意图和图阶段，`agent.tool` 记录工具与读写分类，`agent.model`、`agent.model_budget` 和 `agent.storage` 记录模型尝试、预算拒绝及缓存退化。现有 `llm_usage` 提供供应商报告的 Token 用量。事件字段只含生成的请求 ID、固定结果码、名称与数值。设计参考书中关于分层、预算和按阶段观测的做法。[AI Agent Book](https://waylandz.com/ai-agent-book/) · [可观测性章节](https://waylandz.com/ai-agent-book/%E7%AC%AC22%E7%AB%A0-%E5%8F%AF%E8%A7%82%E6%B5%8B%E6%80%A7/)
 

@@ -1,8 +1,6 @@
-import { useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { errorMessage, type CampusApi } from './api';
 import { c, Chip, InfoRow, Panel, StatusBadge } from './campusUi';
-import type { CourseTask } from './contracts';
+import type { CourseTask, DraftAction } from './contracts';
 import type { ClarifyTab, ClarifyTarget } from './CourseClarifyModal';
 import { MotionPressable } from './motion';
 import { Button, colors, Icon, styles } from './ui';
@@ -15,41 +13,19 @@ const names: Record<string, string> = {
 
 /**
  * Renders the current task with a labeled row per field.
- * @param props Current task, Java API, edit permission, chat actions and timetable callbacks.
+ * @param props Current task, edit permission, draft actions and timetable navigation.
  * @returns A draft or receipt panel, or null when no course groups are visible.
  */
-export function CourseBatchCard({ api, task, editable, send, prepare, openPicker, onSaved, viewSchedule }: {
-  api: CampusApi; task: CourseTask; editable: boolean; send: (text: string) => void; prepare: (text: string) => void;
+export function CourseBatchCard({ task, editable, send, prepare, openPicker, onDraftAction, viewSchedule }: {
+  task: CourseTask; editable: boolean; send: (text: string) => void; prepare: (text: string) => void;
   openPicker?: (target: ClarifyTarget) => void;
-  onSaved: (date: string) => void; viewSchedule: () => void;
+  onDraftAction: (action: DraftAction) => void; viewSchedule: () => void;
 }) {
-  const submitting = useRef(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [saved, setSaved] = useState(task.committed);
-  const [attempted, setAttempted] = useState(false);
   const batch = task.batch;
+  const saved = task.committed;
+  const revision = task.revision;
   const hasConflicts = batch?.groups.some(group => group.conflicts.length > 0) ?? false;
   const previewExpired = Boolean(batch && Date.parse(batch.expiresAt) <= Date.now());
-
-  /** Save the current preview by ID and notify the parent after timetable verification. */
-  async function confirm() {
-    if (!editable || !batch || submitting.current || saved) return;
-    submitting.current = true;
-    setBusy(true);
-    setAttempted(true);
-    setError('');
-    try {
-      const date = await api.confirmBatch(batch, hasConflicts);
-      setSaved(true);
-      onSaved(date);
-    } catch (failure) {
-      setError(errorMessage(failure));
-    } finally {
-      submitting.current = false;
-      setBusy(false);
-    }
-  }
 
   if (!task.active || !task.groups.length) return null;
   const allFromImage = task.groups.every(group => group.source === 'AI_IMAGE');
@@ -79,7 +55,7 @@ export function CourseBatchCard({ api, task, editable, send, prepare, openPicker
         {group.teacher && <InfoRow label="教师" value={group.teacher} />}
         {date && <InfoRow label={verified ? '实际上课日期' : '上课日期'} value={date} />}
         {!allFromImage && group.source === 'AI_IMAGE' && <InfoRow label="来源" value="图片识别" />}
-        {missing.length > 0 && (editable && !saved && !busy && openPicker ? (
+        {missing.length > 0 && (editable && !saved && openPicker ? (
           <MotionPressable accessibilityRole="button" testID={`group-missing-${index + 1}`}
             onPress={() => {
               const firstMissing = missing[0];
@@ -98,7 +74,7 @@ export function CourseBatchCard({ api, task, editable, send, prepare, openPicker
         {verified?.conflicts.map((conflict, i) => <Text key={i} style={[styles.subtitle, { fontWeight: '700' }]}>
           冲突 · {conflict.title}{'\n'}{conflict.date} {conflict.startTime.slice(0, 5)}–{conflict.endTime.slice(0, 5)}
         </Text>)}
-        {editable && !saved && !busy && <View style={c.row}>
+        {editable && !saved && <View style={c.row}>
           {openPicker ? (
             <Chip text={missing.includes('time') ? '选择节次/时间' : missing.includes('course_name') ? '填写课程信息' : '弹出修改'}
               selected={missing.length > 0}
@@ -117,15 +93,15 @@ export function CourseBatchCard({ api, task, editable, send, prepare, openPicker
         </View>}
       </View>;
     })}
-    {error ? <Text accessibilityLiveRegion="polite" style={styles.subtitle}>{error}</Text> : null}
-    {editable && !saved && previewExpired && !attempted && <StatusBadge text="预览已过期，请重新预览" warning />}
+    {editable && !saved && (previewExpired || !revision) && <StatusBadge text="请重新预览并核对草稿" warning />}
     {saved && <Button title="查看课表" onPress={viewSchedule} />}
-    {editable && !saved && batch && (!previewExpired || attempted) && <Button
-      title={busy ? '正在保存并核对…' : attempted ? '重试确认与核验' : hasConflicts ? '确认保留冲突并添加全部' : '确认添加全部'}
-      disabled={busy} testID="confirm-course-batch" onPress={() => { void confirm(); }} />}
-    {editable && !saved && !busy && <View style={c.row}>
+    {editable && !saved && batch && revision && !previewExpired && <Button
+      title={hasConflicts ? '确认保留冲突并添加全部' : '确认添加全部'}
+      testID="confirm-course-batch"
+      onPress={() => onDraftAction({ action: 'CONFIRM', draft_id: batch.id, revision, allow_conflict: hasConflicts })} />}
+    {editable && !saved && <View style={c.row}>
       <Chip text={batch || task.error ? '重新预览' : '检查冲突'} onPress={() => send('重新预览')} />
-      <Chip text="取消草稿" onPress={() => send('取消加课')} />
+      {revision && <Chip text="取消草稿" onPress={() => onDraftAction({ action: 'CANCEL', draft_id: batch?.id ?? null, revision })} />}
     </View>}
   </Panel>;
 }

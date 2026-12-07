@@ -4,7 +4,6 @@
   "private": true,
   "main": "index.ts",
   "scripts": {
-    "build:companions": "node companion/build.mjs",
     "start": "expo start --localhost --port 8082",
     "android": "expo run:android --port 8082",
     "typecheck": "tsc --noEmit",

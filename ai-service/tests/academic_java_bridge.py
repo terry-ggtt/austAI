@@ -50,13 +50,20 @@ def verify(port: int, token: str):
         before = java.get("/api/v1/academic/timetable/current-semester")
         before.raise_for_status()
         assert not any(row["course"]["courseName"] == "BridgeText" for row in before.json()["courses"])
-        card = java.post(f"/api/v1/academic/schedule/manual-courses/batch-drafts/{text['id']}/confirm",
-                         json={"allowConflict": False})
-        card.raise_for_status()
-        image = send("识别课表并加课", "/image", image=rendered_fixture())["course_task"]["batch"]
-        edited = send("第一组地点换成Z902")["course_task"]["batch"]
+        def confirm_card(task):
+            return send("确认草稿", draft_action={
+                "action": "CONFIRM", "revision": task["revision"], "draft_id": task["batch"]["id"],
+            })
+
+        committed = confirm_card(prompt["course_task"])
+        assert committed["course_task"]["committed"] and committed["course_task"]["changed_on"]
+        image_task = send("识别课表并加课", "/image", image=rendered_fixture())["course_task"]
+        edited_task = send("第一组地点换成Z902")["course_task"]
+        image, edited = image_task["batch"], edited_task["batch"]
         assert image["groups"][0]["course"]["location"] == "Z901"
         assert edited["groups"][0]["course"]["location"] == "Z902"
+        assert confirm_card(image_task)["tool_status"] == "STALE_COURSE_CARD"
+        assert confirm_card(edited_task)["course_task"]["committed"]
         for draft, source in [(text, "AI_TEXT"), (edited, "AI_IMAGE")]:
             confirm = f"/api/v1/academic/schedule/manual-courses/batch-drafts/{draft['id']}/confirm"
             receipt = java.post(confirm, json={"allowConflict": False})

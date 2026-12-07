@@ -26,12 +26,12 @@ from app.agent.competition import COMPETITION_TOOL_BUDGET
 from app.agent.conversation import Conversations, SECRET_TEXT, STORAGE_FIELDS, TaskConflict, chat_messages
 from app.agent.deepseek import Context as DeepSeekContext, direct_read
 from app.agent.memory import NOTE_SAVE, memory_read_requested, read_memories, reply_preference
-from app.agent.services import Context as ServiceContext, PrivateCampus, ToolError, is_private_service
+from app.agent.services import SHANGHAI, Context as ServiceContext, PrivateCampus, ToolError, is_private_service
 from app.agent.state import Context
 from app.agent.telemetry import Turn, event, storage_failure
 from app.agent.vision import ImageRequest, MAX_BODY_BYTES, VisionFailure, VisionProvider, clean_image
 from app.clients.java import JavaClient
-from app.clients.model import Composer
+from app.clients.model import Composer, ModelBudget, ModelError
 from app.config import Settings
 from app.schemas import ChatRequest, ChatResponse, CourseProposal, CourseTask, Coverage, ReplyOption, Warning, WeatherContext
 from app.tools.campus import CampusTools, ToolBudgetExceeded
@@ -126,6 +126,8 @@ class AgentRuntime:
     vision: VisionProvider | None
     public_info: PublicInfo | None
 
+    model_budget: ModelBudget | None = None
+
     async def load_references(self, key: bytes | None) -> dict:
         """Load key's short-term context and return an empty snapshot when the shared store is unavailable."""
         if self.redis_conversations is None:
@@ -196,6 +198,8 @@ class AgentRuntime:
                     return await until_disconnect(disconnected, self._text_workflow(body, turn, authorization, image_proposals))
         except ClientDisconnected:
             turn.status = 499
+            if turn.campus_write_attempts:
+                return error_response(request_id, body.session_id, "WRITE_UNCONFIRMED", WRITE_UNCONFIRMED)
             return error_response(request_id, body.session_id, "CANCELLED", "已取消查询。")
         except TimeoutError:
             if turn.campus_write_attempts:
@@ -221,6 +225,8 @@ class AgentRuntime:
         Returns the selected workflow's response and updates the transport metadata on turn.
         """
         request_id, clock, config = turn.request_id, self.clock, self.config
+        if body.draft_action is not None:
+            return await self._course_draft_action(body, turn, authorization)
         private_for_leave = PrivateCampus(self.java_http, authorization)
         leave_key = self.conversations.key(private_for_leave.bearer, body.session_id)
         leave_refs = await self.load_references(leave_key) if (not body.draft_time and image_proposals is None and body.session_id) else {}
@@ -277,7 +283,7 @@ class AgentRuntime:
         public_follow_up = bool(body.session_id and WEATHER_FOLLOW_UP.fullmatch(body.question))
         if (body.draft_time or image_proposals is not None or chat_enabled or explicit_activity_request and len(clauses) <= 4
                 or public_hint or public_follow_up
-                or "草稿" in body.question or direct_read(body.question, {}) or reply_preference(body.question)
+                or "草稿" in body.question or direct_read(body.question, {}, clock().astimezone(SHANGHAI).date()) or reply_preference(body.question)
                 or NOTE_SAVE.fullmatch(body.question) or memory_read_requested(body.question)
                 or body.session_id and re.search(r"第\s*[一二三四五六七八九十两\d]+\s*[条节个项]", body.question)
                 or grades.grade_intent(body.question) or academic_reads.is_exam_query(body.question) or direct_room_query(body.question)
@@ -306,6 +312,59 @@ class AgentRuntime:
         turn.status = state["status_code"]
         result = state["response"]
         return result.model_copy(update={"warnings": [*result.warnings, offline_warning]}) if offline else result
+
+    async def _course_draft_action(self, body: ChatRequest, turn: Turn, authorization: str | None) -> ChatResponse:
+        turn.route, turn.no_store = "course_draft_action", True
+        action = body.draft_action
+        campus = PrivateCampus(self.java_http, authorization)
+        key = self.conversations.key(campus.bearer, body.session_id)
+        common = dict(request_id=turn.request_id, session_id=body.session_id,
+                      composition="DATA_ONLY", coverage=Coverage(status="NOT_CHECKED"))
+        if key is None:
+            return ChatResponse(**common, answer="请先登录，再核对草稿。", outcome="ACTION",
+                                authorization_required="ACADEMIC")
+        references = await self.load_references(key)
+        if turn.storage_degraded:
+            return error_response(turn.request_id, body.session_id, "CONVERSATION_STORAGE_DEGRADED",
+                                  "暂时无法读取当前草稿，请稍后重试。")
+        raw = references.get("COURSE_TASK")
+        task = CourseTask.model_validate(raw) if raw else None
+        if (task is None or not task.active or task.committed or task.revision != action.revision
+                or task.error == "DRAFT_STATUS_UNCONFIRMED"
+                or (task.batch.id if task.batch else None) != action.draft_id):
+            return ChatResponse(**common, answer="这张草稿卡已失效，请打开最新草稿。", outcome="CLARIFY",
+                                tool_status="STALE_COURSE_CARD")
+        turn.task_revision = references.get("TASK_REVISION")
+        if action.action == "CANCEL":
+            if task.batch is None:
+                try:
+                    await campus.read("auth/me", ObjectResult)
+                except ToolError as failure:
+                    return ChatResponse(**common, answer="暂时无法核验当前登录。", outcome="ERROR",
+                                        error_code=str(failure), authorization_required=failure.authorization)
+            text, task, outcome = await course_workflow.run(
+                "", raw, campus, self.clock().astimezone(SHANGHAI).date(), cancel=True,
+            )
+        else:
+            try:
+                task = await course_workflow.confirm_draft(campus, task, action.allow_conflict)
+                text, outcome = "课程已添加，并已核对课表记录。", "ACTION"
+            except ToolError as failure:
+                error = str(failure)
+                if error in {"AUTH_REQUIRED", "SESSION_EXPIRED"}:
+                    return ChatResponse(**common, answer="请重新登录，再核对草稿。", outcome="ACTION",
+                                        authorization_required="ACADEMIC", error_code=error)
+                if error in {"DRAFT_NOT_FOUND", "DRAFT_EXPIRED", "DRAFT_CONFLICTS_CHANGED", "COURSE_CONFLICT", "DRAFT_CANCELLED"}:
+                    task = task.model_copy(update={"error": error, "batch": None})
+                    text = "草稿预览已失效或冲突发生变化，请重新预览。"
+                else:
+                    task = task.model_copy(update={"error": "DRAFT_STATUS_UNCONFIRMED"})
+                    text = "暂时无法核对添加结果，请先查看课表或 AI 加课记录。"
+                outcome = "ERROR"
+        response = ChatResponse(**common, answer=text, outcome=outcome, course_task=task, error_code=task.error,
+                                authorization_required="ACADEMIC" if task.error in {"AUTH_REQUIRED", "SESSION_EXPIRED"} else None)
+        turn.remember = (key, response, False, None)
+        return response
 
     async def _interpret_choice(self, body: ChatRequest, turn: Turn, pending: PendingClarification,
                                 prior_course: dict, custom_time: str | None, model) -> str | ChatResponse | None:
@@ -497,7 +556,8 @@ class AgentRuntime:
             if identity_problem:
                 return identity_problem
             activity_clauses, explicit_activity = classify_activity(question)
-            if (body.draft_time or continued_room(question, references) or chat_enabled or direct_read(question, references) or reply_preference(question)
+            if (body.draft_time or continued_room(question, references) or chat_enabled
+                    or direct_read(question, references, clock().astimezone(SHANGHAI).date()) or reply_preference(question)
                     or grades.grade_intent(question) or academic_reads.is_exam_query(question) or direct_room_query(question) or explicit_activity and len(activity_clauses) <= 4):
                 return await run_graph(question, "campus")
             if is_private_service(question):
@@ -641,8 +701,13 @@ class AgentRuntime:
                 if SECRET_TEXT.search(image_request.question):
                     raise VisionFailure("SENSITIVE_INPUT")
                 image = await asyncio.to_thread(clean_image, image_request.image)
-                if not turn.reserve_model_attempt():
-                    raise VisionFailure("MODEL_BUDGET_EXHAUSTED")
+                try:
+                    if self.model_budget is not None:
+                        await self.model_budget.reserve()
+                    elif not turn.reserve_model_attempt():
+                        raise ModelError()
+                except ModelError:
+                    raise VisionFailure("MODEL_BUDGET_EXHAUSTED") from None
                 started = perf_counter()
                 if PHOTO_COURSE.search(image_request.question) or course_workflow.handles(image_request.question, None):
                     groups = await until_disconnect(disconnected, self.vision.recognize(image, image_request.question))

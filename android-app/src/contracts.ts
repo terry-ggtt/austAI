@@ -115,6 +115,10 @@ const aiSource = z.enum(['AI_TEXT', 'AI_IMAGE']);
 export const batchDraft = z.object({ id: z.uuid(), semesterId: z.string(), expiresAt: z.string(),
   groups: z.array(courseDraft.omit({ id: true, expiresAt: true }).extend({ source: aiSource })).min(1).max(20) });
 export type DraftTimePatch = { revision:string; ids:string[]; start_time?:string; end_time?:string; start_section?:number; end_section?:number };
+export type DraftAction = { revision: string } & (
+  { action: 'CONFIRM'; draft_id: string; allow_conflict: boolean } |
+  { action: 'CANCEL'; draft_id: string | null }
+);
 const courseProposal = z.object({ draft_item_id: z.uuid().optional(),
   course_name: z.string().nullish(), course_type: z.string().nullish(), semester_id: z.string().nullish(),
   classroom: z.string().nullish(), teacher: z.string().nullish(), weeks: z.array(z.number().int()),

@@ -19,7 +19,7 @@ from app.agent.services import build_service_graph
 from app.agent.telemetry import event, track_java_request, turn_scope
 from app.agent.vision import CompatibleVision
 from app.clients.java import JavaClient
-from app.clients.model import CompatibleComposer, PROVIDER_URLS
+from app.clients.model import CompatibleComposer, ModelBudget, PROVIDER_URLS
 from app.config import Settings
 from app.schemas import ChatRequest, ChatResponse, Coverage, Warning
 from app.tools.public_info import PublicInfo
@@ -50,6 +50,16 @@ def create_app(settings=None, *, java_transport=None, composer=None, model_trans
                     transport=public_transport,
                 ))
                 public_info = PublicInfo(public_http, config.web_search_api_key)
+            redis_conversations = None
+            saver = None
+            redis = None
+            if config.redis_url:
+                from redis.asyncio import Redis
+                redis = Redis.from_url(config.redis_url.get_secret_value(), socket_timeout=2, socket_connect_timeout=2)
+                resources.push_async_callback(redis.aclose)
+                saver = RedisCheckpoints(redis, config.conversation_ttl)
+                redis_conversations = RedisConversations(redis, config.conversation_ttl, config.course_task_ttl)
+            budget = ModelBudget(config.llm_daily_calls, redis)
             model = composer
             if model is None and config.llm_provider != "disabled":
                 base_url = str(config.llm_base_url or PROVIDER_URLS[config.llm_provider]).rstrip("/") + "/"
@@ -58,7 +68,7 @@ def create_app(settings=None, *, java_transport=None, composer=None, model_trans
                     limits=httpx.Limits(max_connections=12, max_keepalive_connections=6),
                     transport=model_transport,
                 ))
-                model = CompatibleComposer(model_http, config)
+                model = CompatibleComposer(model_http, config, budget)
             image_provider = vision
             vision_url = config.vision_base_url
             vision_model = config.vision_model
@@ -74,20 +84,11 @@ def create_app(settings=None, *, java_transport=None, composer=None, model_trans
                     base_url=str(vision_url).rstrip("/") + "/", timeout=config.vision_timeout,
                     follow_redirects=False, trust_env=False))
                 image_provider = CompatibleVision(vision_http, vision_model, vision_key.get_secret_value())
-            redis_conversations = None
-            saver = None
-            if config.redis_url:
-                from redis.asyncio import Redis
-                redis = Redis.from_url(config.redis_url.get_secret_value(), socket_timeout=2, socket_connect_timeout=2)
-                resources.push_async_callback(redis.aclose)
-                await redis.ping()
-                saver = RedisCheckpoints(redis, config.conversation_ttl)
-                redis_conversations = RedisConversations(redis, config.conversation_ttl, config.course_task_ttl)
             app.state.agent = AgentRuntime(
                 config=config, clock=clock, java=JavaClient(client, config.java_attempts), java_http=client,
                 graph=build_graph(), service_graph=build_service_graph(), deepseek_graph=build_deepseek_graph(saver),
                 conversations=Conversations(config.conversation_ttl, config.course_task_ttl), redis_conversations=redis_conversations,
-                composer=model, vision=image_provider, public_info=public_info,
+                composer=model, vision=image_provider, public_info=public_info, model_budget=budget,
             )
             yield
 
@@ -136,6 +137,9 @@ def create_app(settings=None, *, java_transport=None, composer=None, model_trans
                 response.headers["Cache-Control"] = "no-store"
             event("agent.turn", stage=turn.route, result=result.outcome, started=turn.started,
                   http_status=turn.status, model_attempts=turn.model_attempts, error_code=result.error_code or "",
+                  prompt_tokens=turn.prompt_tokens, completion_tokens=turn.completion_tokens,
+                  model_usage_reports=turn.model_usage_reports, cached_prompt_tokens=turn.cached_prompt_tokens,
+                  model_cache_reports=turn.model_cache_reports,
                   campus_write_attempts=turn.campus_write_attempts, storage_degraded=turn.storage_degraded,
                   warnings=len(result.warnings))
             return result

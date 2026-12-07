@@ -246,6 +246,27 @@ test('verified campus tool cards are accepted independently of notice citations'
   assert.equal(result.composition, 'DATA_ONLY');
 });
 
+test('course draft buttons submit an explicit action, preview ID and revision once', async () => {
+  const action = {
+    action: 'CONFIRM' as const,
+    draft_id: 'c760a885-e647-4eff-8477-751244a6b2ed',
+    revision: '1e2bdf0f-cbc4-4f0c-afff-f410fb2d9faf',
+    allow_conflict: false,
+  };
+  let requests = 0;
+  const api = createApi(testAddresses, async (url, init) => {
+    requests++;
+    assert.equal(url, testAddresses.agent + '/api/v1/agent/chat');
+    assert.deepEqual(JSON.parse(String(init?.body)), {
+      question: '确认添加课程', session_id: 'fixture', draft_action: action,
+    });
+    return json({ answer: '课程已添加，并已核对课表记录。', notices: [], citations: [],
+      outcome: 'ACTION', request_id: 'fixture', error_code: null, coverage: { status: 'NOT_CHECKED' }, warnings: [] });
+  });
+  assert.equal((await api.ask('确认添加课程', 'fixture', undefined, undefined, undefined, undefined, action)).outcome, 'ACTION');
+  assert.equal(requests, 1);
+});
+
 test('clarification options keep reply actions separate from the final editable choice', async () => {
   const response = {
     answer: '前两组的时间需要确认。', notices: [], citations: [], outcome: 'CLARIFY',

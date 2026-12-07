@@ -36,3 +36,24 @@ test('denied authorization drops private query snapshots and caches cannot share
   assert.equal(first.get('mine:1')?.state.type, 'error');
   assert.equal(first.get('mine:2'), undefined);
 });
+
+test('two consumers share one request and leaving either page keeps the other request alive', async () => {
+  const cache = new RetainedReadCache<string>();
+  const home = new AbortController();
+  const activities = new AbortController();
+  let calls = 0;
+  let finish!: (value: string) => void;
+  const load = (signal: AbortSignal) => {
+    assert.equal(signal.aborted, false);
+    calls += 1;
+    return new Promise<string>(resolve => { finish = resolve; });
+  };
+  const left = assert.rejects(cache.read('eligible:1', load, home.signal));
+  const stayed = cache.read('eligible:1', load, activities.signal);
+  home.abort();
+  await Promise.resolve();
+  assert.equal(calls, 1);
+  finish('same page');
+  await left;
+  assert.equal(await stayed, 'same page');
+});

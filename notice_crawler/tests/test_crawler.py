@@ -1,4 +1,4 @@
-"""Tests use captured real list HTML; detail fixture is explicitly synthetic."""
+"""Offline tests use synthetic HTML matching the configured selectors."""
 import json
 from pathlib import Path
 from unittest.mock import Mock
@@ -7,14 +7,18 @@ import requests
 from notice_crawler.crawler import Client, parse_list, parse_detail, collect, export
 ROOT=Path(__file__).resolve().parents[2]
 CONFIG=json.loads((ROOT/'notice_crawler/selectors.json').read_text(encoding='utf-8-sig'))
-HTML=(ROOT/'crawler_evidence/socks5.html').read_bytes()
+HTML = (
+    '<div class="xinwen_list"><li id="line_1">'
+    '<a href="/content.jsp?wbnewsid=2009">测试竞赛通知</a><span class="line2">2026-03-30</span></li>'
+    '<li id="line_2"><a href="/content.jsp?wbnewsid=2010">测试竞赛补充通知</a></li></div>'
+    '<div class="p_next"><a href="/jstz/4.htm">下一页</a></div>'
+).encode()
 URL='https://cxcy.aust.edu.cn/jstz/5.htm'
 
-def test_real_list():
-    """Verify Chinese titles, dates, relative URLs, next page and IDs against captured HTML."""
+def test_list_template():
     rows,nxt=parse_list(HTML,URL,CONFIG)
-    assert len(rows)==20
-    assert rows[0]['title']=='关于举办2026年安徽理工大学第十一届程序设计大赛的通知'
+    assert len(rows)==2
+    assert rows[0]['title']=='测试竞赛通知'
     assert rows[0]['publish_date']=='2026-03-30'
     assert rows[0]['notice_id']=='2009'
     assert rows[0]['detail_url'].startswith('https://cxcy.aust.edu.cn/content.jsp?')
@@ -37,11 +41,11 @@ def test_network(error,monkeypatch):
     c.close()
 
 def test_dedupe_detail_failure():
-    """Repeated real list pages deduplicate; inaccessible details retain original metadata."""
+    """Repeated list pages deduplicate; inaccessible details retain original metadata."""
     c=Mock()
-    c.get.side_effect=[HTML]+[requests.Timeout('detail')]*20+[HTML]
+    c.get.side_effect=[HTML]+[requests.Timeout('detail')]*2+[HTML]
     rows,stats=collect(c,URL,CONFIG,2,True)
-    assert len(rows)==20 and stats['pages']==1 and stats['details']==0
+    assert len(rows)==2 and stats['pages']==1 and stats['details']==0
     assert all(r['body'] is None and r['detail_error'] for r in rows)
 
 def test_synthetic_detail():

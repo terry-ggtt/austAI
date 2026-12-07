@@ -1,0 +1,39 @@
+# Language dependencies and build output
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+*.egg-info/
+node_modules/
+.expo/
+dist/
+target/
+.gradle/
+*.apk
+*.aab
+*.log
+
+# Local credentials and machine-specific settings
+.env
+.env.*
+!.env.*example
+!.env.example
+*.jks
+*.keystore
+*.p12
+*.pfx
+.idea/
+local.properties
+.local-runtime/
+.phone-build/
+.public-build/
+
+# Local artifacts and raw evidence
+/crawler_evidence/
+/crawler_output/
+/notice_delivery/
+/docs/researchs/
+/android-app/artifacts/
+/deployment/artifacts/
+/deployment/phone-test-verification.json
+*.har

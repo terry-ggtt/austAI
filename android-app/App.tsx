@@ -16,6 +16,7 @@ import { HomeAiAssistant } from './src/HomeAiAssistant';
 import { ExamsScreen, useExams } from './src/ExamsScreen';
 import { useRemote } from './src/useRemote';
 import { ACTIVITY_REFRESH, useRetainedRead } from './src/useRetainedRead';
+import { RetainedReadCache } from './src/retainedReadCache';
 import { GradeCenter } from './src/GradeCenter';
 import { AccountScreen } from './src/AccountScreen';
 import { ActivitiesScreen, ActivityDetail } from './src/ActivitiesScreen';
@@ -142,6 +143,8 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
   const detailRoute = current?.kind === 'activity' ? current : lastActivity;
   const servicesVisible = !credential && checked && current?.kind === 'services';
   const campusScope = useMemo(() => ({ api, revision, bindingRevision }), [api, revision, bindingRevision]);
+  const activityCache = useMemo(() => new RetainedReadCache<Awaited<ReturnType<CampusApi['browseActivities']>>>(),
+    [campusScope]);
   const campusBinding = useRetainedRead(!!session && !masked && (tab === 'activities' || tab === 'account'),
     'integrations', api.integrations, ACTIVITY_REFRESH, campusScope);
 
@@ -265,7 +268,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
     <View style={masked ? s.hidden : styles.root} importantForAccessibility={masked ? 'no-hide-descendants' : 'auto'}>
       <View key={revision} style={styles.root}>
         <MotionSurface active={tab === 'home' && !masked} style={tab === 'home' ? styles.root : s.hidden}>
-          <HomeScreen api={api} campusScope={campusScope} activityRevision={activityRevision} refreshVersion={courseChange?.revision} signed={!!session} active={tab === 'home' && !masked}
+          <HomeScreen api={api} campusScope={campusScope} activityRevision={activityRevision} activityCache={activityCache} refreshVersion={courseChange?.revision} signed={!!session} active={tab === 'home' && !masked}
             ask={() => navigate('chat')} list={() => push({ kind: 'notices' })} open={id => push({ kind: 'notice', id })}
             schedule={() => navigate('schedule')} second={() => navigate('activities')} rooms={() => push({ kind: 'rooms' })}
             services={() => push({ kind: 'services' })} plan={() => push({ kind: 'plan' })}
@@ -276,7 +279,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
           <TimetableScreen api={api} exams={exams.rows} onEditorVisibility={setAssistantSuppressed} addedDate={courseChange?.date} refreshVersion={courseChange?.revision} active={tab === 'schedule' && !masked} signed={!!session} authorize={() => authorize('ACADEMIC')} open={openCourse} onScrollActivity={dockAssistant} />
         </MotionSurface>}
         {visited.has('activities') && <MotionSurface active={tab === 'activities' && !masked} style={tab === 'activities' ? styles.root : s.hidden}>
-          <ActivitiesScreen myActivitiesRequest={myActivitiesRequest} scope={campusScope} activityRevision={activityRevision}
+          <ActivitiesScreen myActivitiesRequest={myActivitiesRequest} scope={campusScope} activityRevision={activityRevision} activityCache={activityCache}
             bound={campusBinding} onScrollActivity={dockAssistant} openPortal={() => push({ kind: 'second-portal' })} api={api}
             active={tab === 'activities' && !masked} signed={!!session} authorize={authorizeSecond}
             open={(id, allowEnrollment) => push({ kind: 'activity', id, allowEnrollment })} />

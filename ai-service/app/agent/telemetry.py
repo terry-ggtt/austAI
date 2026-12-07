@@ -26,6 +26,11 @@ class Turn:
     no_store: bool = False
     route: str = "unassigned"
     model_attempts: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cached_prompt_tokens: int = 0
+    model_usage_reports: int = 0
+    model_cache_reports: int = 0
     campus_write_attempts: int = 0
     storage_degraded: bool = False
     started: float = field(default_factory=perf_counter)

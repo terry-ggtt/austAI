@@ -172,8 +172,8 @@ def test_tool_failure_is_not_an_empty_schedule():
     assert result["outcome"] == "ERROR" and not result["campus_cards"]
 
 
-def test_limited_retry_is_metered(caplog):
-    """Retry one transient 503 and record usage only after a successful model response."""
+def test_planner_failure_does_not_repeat_semantic_inference(caplog):
+    """A planner transport failure stops before another attempt or campus execution."""
     attempts = []
     good = provider(content="你好。").handler
     def model(request):
@@ -182,7 +182,8 @@ def test_limited_retry_is_metered(caplog):
         return httpx.Response(503) if len(attempts) == 1 else good(request)
     with caplog.at_level("INFO", logger="uvicorn.error.aust_model"):
         result = ask("你好", httpx.MockTransport(model), java_fixture([]))
-    assert len(attempts) == 3 and result.status_code == 200 and "total_tokens=120" in caplog.text
+    assert len(attempts) == 1 and result.status_code == 503
+    assert "total_tokens=120" not in caplog.text
 
 
 ADD = "帮我添加一节实验课，下周三下午2点到5点，在明德楼A302，课程叫嵌入式系统实验。"

@@ -75,15 +75,17 @@ class NoticeIT extends PostgresIntegrationSupport {
     }
 
     /**
-     * Real 133-record fixture imported twice in API-sized batches, with no extra versions or
-     * attachments.
+     * Cross one batch boundary, then repeat with no extra versions or attachments.
      */
     @Test
-    void historyAndIdempotence() throws Exception {
-        var data =
-                json.readValue(getClass().getResourceAsStream("/notices/history.json"), Batch.class)
-                        .notices();
-        assertEquals(133, data.size());
+    void historyAndIdempotence() {
+        var data = java.util.stream.IntStream.rangeClosed(1, 51).mapToObj(index -> {
+            var url = "https://cxcy.aust.edu.cn/info/1/" + index + ".htm";
+            return new Item("test_source", null, "关于合成测试活动 " + index, "竞赛通知", "测试来源",
+                    LocalDate.of(2026, 1, 1), url, url, "合成公告正文", "complete",
+                    OffsetDateTime.parse("2026-01-02T00:00:00Z"), true,
+                    List.of(new Attachment("报名表", "https://example.org/forms/" + index + ".pdf")));
+        }).toList();
         for (int pass = 0; pass < 2; pass++) {
             int added = 0, unchanged = 0;
             for (int i = 0; i < data.size(); i += 50) {
@@ -91,12 +93,12 @@ class NoticeIT extends PostgresIntegrationSupport {
                 added += r.inserted();
                 unchanged += r.unchanged();
             }
-            assertEquals(pass == 0 ? 133 : 0, added);
-            assertEquals(pass == 0 ? 0 : 133, unchanged);
+            assertEquals(pass == 0 ? data.size() : 0, added);
+            assertEquals(pass == 0 ? 0 : data.size(), unchanged);
         }
-        assertEquals(133, count("campus_notice"));
+        assertEquals(data.size(), count("campus_notice"));
         assertEquals(0, count("campus_notice_version"));
-        assertTrue(count("campus_notice_attachment") > 200);
+        assertEquals(data.size(), count("campus_notice_attachment"));
         assertTrue(service.list(0, 20, null, null).items().getFirst().title().contains("关于"));
     }
 
