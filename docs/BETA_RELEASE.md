@@ -221,3 +221,5 @@ Beta 6 APK 已用原备案证书签名，大小为 82,407,713 字节，SHA-256 �
 Beta 11 的 Java 和 Agent 已部署至现有 HTTPS 网关。服务器内已验证 SSE 和旧版 JSON，公网鉴权探测按现有规则返回 401。PostgreSQL 和 Redis 容器 ID 保持原值，Flyway 最高版本仍为 V22。切换前数据库备份为 `/opt/aust-ai/backups/aust-ai-20261207T155320Z-uago7ThH`，应用回滚配置快照为 `/opt/aust-ai/backups/cutover-beta11-dmwjtZ7u`。
 
 Android 源码版本为 `2.1.0-beta.11`（versionCode 14）。原生更新器、今日校园和门户隐私桥接保留在 `android-app/plugins/android`，生成的外层原生工程仍排除在 Git 之外。设备交互、真实学校授权与真实写入待验收。
+
+2026-12-08 已发布 Android Beta 11。包名 `dev.austai.campus`，版本号 14，四种 ABI 齐全，备案证书和 APK v2 签名校验通过。公网完整下载为 79,999,265 字节，复算 SHA-256 为 `08ea797ca99525f4b29d8d3c744b276c035502049fdf667ee8f7e28db789509b`。更新清单已指向新版，Beta 10 安装包仍返回 HTTP 200。上一版清单快照保存在 `/opt/aust-ai/backups/ota-beta11-vucjPX5s`。[Beta 11 公网安装包](https://43.143.94.32/updates/beta/qingtu-14-08ea797ca99525f4b29d8d3c744b276c035502049fdf667ee8f7e28db789509b.apk)
