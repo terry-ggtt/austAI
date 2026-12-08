@@ -216,3 +216,8 @@ Beta 6 APK 已用原备案证书签名，大小为 82,407,713 字节，SHA-256 �
 
 - **公网与内部实测**：外部工作站经正式 TLS 证书直连 `https://43.143.94.32` 核验 `/api/v1/colleges` 与 `/updates/beta/latest.json` 返回 `200`；新增私有路由 `/api/v1/cpdaily/session`、`/api/v1/cpdaily/session/qrcode`、`/api/v1/cpdaily/leaves/unreported`、`/api/v1/cpdaily/cc-candidates`、`/api/v1/cpdaily/approve-flow` 与 `/api/v1/agent/chat` 匿名请求均返回 `401`。线上容器内验证「我要请假」（返回 3 项快捷原因 + 1 项自定义输入，向前兼容已安装的 Beta 9 客户端）、「帮我销假」（`REPORT`）及「今天有查寝吗」（`CHECKIN`）均返回预期结构且 `Cache-Control: no-store`。
 - **Android Beta 10 安装包就绪**：已编译并校验 `dev.austai.campus` `2.1.0-beta.10`（`versionCode 13`，四种 ABI 齐全，非 debuggable，内置 `https://43.143.94.32`）。待签名产物为 `android-app/artifacts/QingTu-v2.1.0-beta.10-unsigned.apk`（82,442,578 字节，SHA-256 为 `a749b5afdb40a764646c3642eed5090dca63b1c5783b58dbd2503913b7193577`）。因备案证书 `austai-release.p12` 口令仅由持有者交互输入，在本机 PowerShell 执行 `.\android-app\Publish-Beta10.ps1` 输入口令即可秒级完成 v2 签名、校验备案证书并原子发布至公网 `/updates/beta/latest.json` 触发应用内自动更新。
+## 2026-12-07 Beta 11 流式对话与离线课表
+
+Beta 11 的 Java 和 Agent 已部署至现有 HTTPS 网关。服务器内已验证 SSE 和旧版 JSON，公网鉴权探测按现有规则返回 401。PostgreSQL 和 Redis 容器 ID 保持原值，Flyway 最高版本仍为 V22。切换前数据库备份为 `/opt/aust-ai/backups/aust-ai-20261207T155320Z-uago7ThH`，应用回滚配置快照为 `/opt/aust-ai/backups/cutover-beta11-dmwjtZ7u`。
+
+Android 源码版本为 `2.1.0-beta.11`（versionCode 14）。原生更新器、今日校园和门户隐私桥接保留在 `android-app/plugins/android`，生成的外层原生工程仍排除在 Git 之外。设备交互、真实学校授权与真实写入待验收。
