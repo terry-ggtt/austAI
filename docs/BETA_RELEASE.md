@@ -237,3 +237,5 @@ Android Beta 12（versionCode 15）已发布。APK 沿用 `dev.austai.campus` �
 Agent 从 GitHub 提交 `ac5190c` 构建，现用 Linux amd64 镜像为 `sha256:7ff067239555ef8860d3b39d76b11b3723130a1d952256068969fbd0103c5d4f`。部署仅替换 Agent 容器，Java、网关、PostgreSQL 和 Redis 容器 ID 保持原值。数据库备份 `/opt/aust-ai/backups/aust-ai-20261208T115908Z-vqERQ0TH` 已通过摘要和目录校验，回滚配置快照为 `/opt/aust-ai/backups/cutover-beta13-EY8xXFeY`。
 
 容器健康检查、规则改名、请假草稿 TTL、JSON 与 SSE 烟测通过。公网学院接口返回 200，匿名 Agent 聊天和请假表单规则返回 401。真实校园写入和实体设备扫码待验收。
+
+Android Beta 13（2.1.0-beta.13，versionCode 16）已发布。APK 沿用 `dev.austai.campus` 和原备案证书，v2 验签通过，大小为 104,893,076 字节，SHA-256 为 `31d3ce6c5bc9a1735f2868e5a67876ac367f169ad8f9acd3321b79bd435561d1`。应用更新客户端可从 Beta 12 发现 Beta 13，Beta 13 无待安装更新。新旧 APK 的公网分段请求均返回 206，Beta 13 公网完整下载的大小和摘要与清单一致。上一版清单保存在 `/opt/aust-ai/backups/ota-beta13-IcdXGnjY`。[Beta 13 公网安装包](https://43.143.94.32/updates/beta/qingtu-16-31d3ce6c5bc9a1735f2868e5a67876ac367f169ad8f9acd3321b79bd435561d1.apk)
