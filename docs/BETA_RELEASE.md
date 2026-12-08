@@ -223,3 +223,11 @@ Beta 11 的 Java 和 Agent 已部署至现有 HTTPS 网关。服务器内已验�
 Android 源码版本为 `2.1.0-beta.11`（versionCode 14）。原生更新器、今日校园和门户隐私桥接保留在 `android-app/plugins/android`，生成的外层原生工程仍排除在 Git 之外。设备交互、真实学校授权与真实写入待验收。
 
 2026-12-08 已发布 Android Beta 11。包名 `dev.austai.campus`，版本号 14，四种 ABI 齐全，备案证书和 APK v2 签名校验通过。公网完整下载为 79,999,265 字节，复算 SHA-256 为 `08ea797ca99525f4b29d8d3c744b276c035502049fdf667ee8f7e28db789509b`。更新清单已指向新版，Beta 10 安装包仍返回 HTTP 200。上一版清单快照保存在 `/opt/aust-ai/backups/ota-beta11-vucjPX5s`。[Beta 11 公网安装包](https://43.143.94.32/updates/beta/qingtu-14-08ea797ca99525f4b29d8d3c744b276c035502049fdf667ee8f7e28db789509b.apk)
+
+## 2026-12-08 Beta 12 今日校园和图片链路修复
+
+Java、Agent 和现有 HTTPS 网关于上海轻量机部署完成。Java 镜像为 `sha256:7073d4c6bad0de7509e991050ed053f84304ed67b369f445f44054adc4d02dd9`，Agent 镜像为 `sha256:54c4d0a485f41940edfe59de7aa4236e8e5df30e61f1348d2bc44a04a32d5db3`。PostgreSQL 和 Redis 沿用原容器，22 个 Flyway 文件与上一线上镜像逐一匹配。
+
+切换前数据库备份已验证，路径为 `/opt/aust-ai/backups/aust-ai-20261208T013415Z-s9UccbsP`。应用回滚快照为 `/opt/aust-ai/backups/cutover-beta12-nJyyqMOq`。内部 JSON 与 SSE 烟测通过。公网学院接口返回 200，未登录的表单规则入口返回 401。实体设备、真实请假提交和真实学校附件仍待验收。
+
+Android Beta 12 的版本号为 `2.1.0-beta.12`，versionCode 为 15，正式更新清单等待备案签名。
