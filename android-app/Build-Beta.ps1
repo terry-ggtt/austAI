@@ -72,6 +72,8 @@ try {
     $apk = "$stage/signed.apk"
     & "$toolsDir/zipalign.exe" -P 16 -f 4 $unsigned $aligned
     if ($LASTEXITCODE) { throw 'APK alignment failed.' }
+    $updates = Join-Path $PSScriptRoot 'artifacts/beta-updates'
+    New-Item -ItemType Directory -Path $updates -Force | Out-Null
     $secure = Read-Host 'Filed PKCS12 password' -AsSecureString
     $env:AUST_RELEASE_STORE_PASSWORD = [Net.NetworkCredential]::new('', $secure).Password
     & $signer.FullName sign --ks $store --ks-key-alias austai-release --ks-pass env:AUST_RELEASE_STORE_PASSWORD --key-pass env:AUST_RELEASE_STORE_PASSWORD --out $apk $aligned
@@ -88,8 +90,6 @@ try {
         throw 'A different APK already exists for this version. Increment the Beta version before publishing.'
     }
     Copy-Item -LiteralPath $apk -Destination $dest
-    $updates = Join-Path $PSScriptRoot 'artifacts/beta-updates'
-    New-Item -ItemType Directory -Path $updates -Force | Out-Null
     $release = Join-Path $updates "qingtu-$($version.versionCode)-$digest.apk"
     Copy-Item -LiteralPath $apk -Destination $release
     $manifest = Join-Path $updates 'latest.json'
