@@ -230,4 +230,4 @@ Java、Agent 和现有 HTTPS 网关于上海轻量机部署完成。Java 镜像�
 
 切换前数据库备份已验证，路径为 `/opt/aust-ai/backups/aust-ai-20261208T013415Z-s9UccbsP`。应用回滚快照为 `/opt/aust-ai/backups/cutover-beta12-nJyyqMOq`。内部 JSON 与 SSE 烟测通过。公网学院接口返回 200，未登录的表单规则入口返回 401。实体设备、真实请假提交和真实学校附件仍待验收。
 
-Android Beta 12 的版本号为 `2.1.0-beta.12`，versionCode 为 15，正式更新清单等待备案签名。
+Android Beta 12（versionCode 15）已发布。APK 沿用 `dev.austai.campus` 和原备案证书，v2 验签通过。大小为 80,151,158 字节，SHA-256 为 `0955269026e7cee1df3b63a1dbe15a74e3b9a9d99a850f6050cc4300c4604d5c`。Beta 11 可发现更新且旧 APK 仍可下载，Beta 12 无待安装更新。已从服务器 HTTPS 网关完整读取新版并复算摘要，公网分段请求返回 206。上一版清单保存在 `/opt/aust-ai/backups/ota-beta12-MPj0FFSn`。[Beta 12 公网安装包](https://43.143.94.32/updates/beta/qingtu-15-0955269026e7cee1df3b63a1dbe15a74e3b9a9d99a850f6050cc4300c4604d5c.apk)
