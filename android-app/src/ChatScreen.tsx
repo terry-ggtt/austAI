@@ -363,8 +363,9 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
             <Text selectable style={s.questionText}>{turn.question}</Text>
           </View>
           {turn.status === 'waiting' && <>
-            <StatusBox title={turn.attachment && upload !== undefined && upload < 100 ? '上传图片 ' + upload + '%'
-              : turn.stage ? stageLabel[turn.stage] : '正在等待服务器回复'} busy
+            <StatusBox title={turn.attachment && upload !== undefined
+              ? (upload < 100 ? '上传图片 ' + upload + '%' : '图片已上传，正在识别')
+              : (turn.stage ? stageLabel[turn.stage] : '正在等待服务器回复')} busy
               action={{ title: '停止等待', run: () => cancel('已停止等待，涉及提交时请查看对应页面的最新状态。') }} />
             {(turn.delta || turn.streamError || turn.cards?.length) ? <View style={s.answer}>
               {turn.delta && <ChatMarkdown value={turn.delta} official={new Set()} />}

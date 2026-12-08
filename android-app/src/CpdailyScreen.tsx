@@ -19,7 +19,7 @@ import {
   openCpdailyApp,
 } from './CpdailyWidgets';
 import { AppError } from './network';
-import { ccPersonLabel, formatLeaveDuration, leaveReasonShortcuts, selectLeaveType } from './cpdailyPresentation';
+import { ccPersonLabel, formatLeaveDuration, leaveApproverId, leaveReasonShortcuts, selectLeaveType } from './cpdailyPresentation';
 import { currentCpdailyLocation } from './cpdailyLocation';
 import { CpdailyAuthPanel } from './PlatformLogin';
 import { Button, colors, Icon, IconButton, StatusBox, styles } from './ui';
@@ -427,8 +427,9 @@ function Apply({ api, reconnect, form, update, intent, complete, records }: Page
   const [ccOpen, setCcOpen] = useState(false);
   const [picker, setPicker] = useState<{ target: 'start' | 'end'; kind: 'date' | 'clock' } | null>(null);
   const [preview, setPreview] = useState<Awaited<ReturnType<CampusApi['cpdailyLeavePreview']>> | null>(null);
-  const [approver, setApprover] = useState('');
+  const [approverChoice, setApproverChoice] = useState<{ key: string; id: string }>();
   const [agreed, setAgreed] = useState(false);
+  const [includePosition, setIncludePosition] = useState(false);
   const [unknown, setUnknown] = useState(false);
   const [official, setOfficial] = useState(false);
   const today = campusDay();
@@ -445,6 +446,22 @@ function Apply({ api, reconnect, form, update, intent, complete, records }: Page
   }, [api, selectedCode]);
   const rules = useCampusRead(selectedCode !== undefined, loadRules, false);
   const policy = rules.state.type === 'ready' && rules.state.data.type === selectedCode ? rules.state.data.rules : undefined;
+  const start = form.start.trim().replace(' ', 'T');
+  const end = form.end.trim().replace(' ', 'T');
+  const approvalKey = JSON.stringify([selectedCode, start, end]);
+  const loadApprovers = useCallback(async (signal: AbortSignal) => {
+    if (selectedCode === undefined) throw new Error('请先选择请假类型。');
+    return { key: approvalKey, flow: await api.cpdailyApproveFlow({ type: selectedCode, start, end }, signal) };
+  }, [api, approvalKey, selectedCode, start, end]);
+  const sendPosition = includePosition || !!policy?.locationRequired;
+  const canLoadApprovers = selectedCode !== undefined && !!duration && !!policy && !policy.officialReason;
+  const approvals = useCampusRead(canLoadApprovers, loadApprovers, false);
+  const flow = canLoadApprovers && approvals.state.type === 'ready' && approvals.state.data.key === approvalKey
+    ? approvals.state.data.flow : undefined;
+  const preferredApprover = approverChoice?.key === approvalKey ? approverChoice.id : '';
+  const chosenFlow = preview ?? flow;
+  const approver = chosenFlow ? leaveApproverId(chosenFlow, preferredApprover) : '';
+  const chooseApprover = (id: string) => setApproverChoice({ key: approvalKey, id });
   const attachments = form.attachments ?? [];
   const maxAttachments = Math.min(selected?.maxAttachments ?? 4, policy?.maxAttachments ?? 4);
   const ccPeople = form.cc ?? [];
@@ -471,8 +488,9 @@ function Apply({ api, reconnect, form, update, intent, complete, records }: Page
   function handleError(error: unknown) {
     if (error instanceof AppError) {
       if (error.kind === 'binding') reconnect();
+      if (error.code === 'CPDAILY_LEAVE_LOCATION_REQUIRED') rules.retry();
       if (['CPDAILY_USE_OFFICIAL', 'CPDAILY_APPLY_REJECTED', 'CPDAILY_NATIVE_SIGN_REQUIRED',
-        'CPDAILY_LEAVE_LOCATION_REQUIRED', 'CPDAILY_LEAVE_QUESTIONS_REQUIRED', 'CPDAILY_LEAVE_REASON_RULE_REQUIRED'].includes(error.code ?? '')) {
+        'CPDAILY_LEAVE_QUESTIONS_REQUIRED', 'CPDAILY_LEAVE_REASON_RULE_REQUIRED'].includes(error.code ?? '')) {
         setOfficial(true);
       }
     }
@@ -517,22 +535,24 @@ function Apply({ api, reconnect, form, update, intent, complete, records }: Page
   }
 
   function requestPreview() {
-    if (!selected || !valid) return;
+    if (!selected || !valid || !approver || busy || preview) return;
     setPhase('preview');
     setOfficial(false);
     void run(async signal => {
+      const position = sendPosition ? await currentCpdailyLocation(signal) : undefined;
+      if (signal.aborted) return;
       const response = await api.cpdailyLeavePreview({
-        ...form, type: selected.code, out, start: form.start.trim().replace(' ', 'T'), end: form.end.trim().replace(' ', 'T'),
+        ...form, type: selected.code, out, start, end, position,
       }, signal);
       if (signal.aborted) return;
-      setApprover(response.defaultApproverId);
+      chooseApprover(leaveApproverId(response, approver));
       setAgreed(false);
       setPreview(response);
     }, handleError);
   }
 
   function confirm() {
-    if (!preview || busy || unknown) return;
+    if (!preview || !approver || busy || unknown || (preview.disclaimer && !agreed)) return;
     setPhase('submit');
     void run(async signal => {
       const receipt = await api.cpdailyLeaveConfirm(preview.id, approver, signal, agreed);
@@ -551,7 +571,7 @@ function Apply({ api, reconnect, form, update, intent, complete, records }: Page
   const fallbackDay = picker?.target === 'end' ? parts(form.start)[0] || today : today;
   const uploadTitle = progress == null ? '准备附件…' : progress < 100 ? '上传附件 ' + progress + '%' : '学校正在处理附件…';
   const buttonTitle = busy && phase === 'preview' ? '核对中…' : busy && phase === 'submit' ? '提交中…'
-    : unknown ? '查看请假记录' : preview ? '确认提交' : '提交';
+    : unknown ? '查看请假记录' : preview ? '确认提交' : '预览请假申请';
   const busyLocked = busy || unknown;
   return <View style={{ flex: 1 }}>
     <ScrollView contentContainerStyle={[styles.content, { gap: 10 }]} keyboardShouldPersistTaps="handled">
@@ -568,14 +588,17 @@ function Apply({ api, reconnect, form, update, intent, complete, records }: Page
         {out && <InfoRow label="目的地" value={form.destination} />}
         {out && policy?.chooseAttendance && <InfoRow label="晚上归寝" value={form.attendance === '1' ? '是' : '否'} />}
         <InfoRow label="请假原因" value={form.reason} />
+        {sendPosition && <InfoRow label="定位" value="已采集本次手机实时位置" />}
         {attachments.length > 0 && <InfoRow label="附件" value={attachments.length + ' 张'} />}
         {ccPeople.length > 0 && <InfoRow label="抄送人" value={ccPeople.map(ccPersonLabel).join('、')} />}
         {preview.steps.length > 0 && <InfoRow label="审批流程" value={preview.steps.join("、")} />}
-        {preview.defaultApproverId
-          ? <InfoRow label="审批人" value={preview.approvers.find(person => person.id === approver)?.name ?? ''} />
-          : <><Text style={c.label}>选择审批人</Text>
-            {preview.approvers.map(person => <Chip key={person.id} text={[person.name, person.role].filter(Boolean).join(' · ')}
-              selected={approver === person.id} onPress={() => { if (!busyLocked) setApprover(person.id); }} />)}
+        {preview.approvers.length === 1
+          ? <InfoRow label="审批人" value={preview.approvers[0].name} />
+          : <><Text style={c.label}>审批人 *</Text>
+            {!approver && <Text style={styles.subtitle}>审批名单已更新，请重新选择。</Text>}
+            <View style={s.wrapRow}>{preview.approvers.map(person => <Chip key={person.id}
+              text={[person.name, person.role].filter(Boolean).join(' · ')}
+              selected={approver === person.id} onPress={() => { if (!busyLocked) chooseApprover(person.id); }} />)}</View>
           </>}
         {!!preview.disclaimer && <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: agreed, disabled: busyLocked }}
           onPress={() => setAgreed(current => !current)} disabled={busyLocked} style={s.agreeRow}>
@@ -651,7 +674,7 @@ function Apply({ api, reconnect, form, update, intent, complete, records }: Page
           maxLength={300} style={{ minHeight: 78, textAlignVertical: 'top' }} />
         <Text style={[styles.subtitle, { alignSelf: 'flex-end' }]}>{reasonLen}/300</Text>
         {(selected || attachments.length > 0) && <>
-          <Text style={c.label}>添加附件{policy?.attachmentRequired ? ' *' : ''}</Text>
+          <Text style={c.label}>添加附件{policy?.attachmentRequired ? ' *' : policy ? '（选填）' : ''}</Text>
           <View style={s.wrapRow}>
             {attachments.map((url, index) => <View key={url} style={s.attachThumbWrap}>
               <Image source={{ uri: photoUris[url] ?? url }} style={s.attachThumb} accessibilityLabel={'附件 ' + (index + 1)} />
@@ -682,20 +705,45 @@ function Apply({ api, reconnect, form, update, intent, complete, records }: Page
             {problem}
           </StatusBox>}
         </>}
+        <Text style={c.label}>审批人 *</Text>
+        {!canLoadApprovers ? <Text style={styles.subtitle}>{policy?.officialReason
+          ? '请在今日校园查看该类型的审批流程。' : '请先选择请假类型并填写有效的起止时间。'}</Text>
+          : flow ? <>
+            {flow.steps.length > 0 && <InfoRow label="审批流程" value={flow.steps.join(' → ')} />}
+            {flow.approvers.length === 1 ? <Text style={styles.subtitle}>
+              {[flow.approvers[0].name, flow.approvers[0].role].filter(Boolean).join(' · ')}
+            </Text> : flow.approvers.length > 1 ? <View style={s.wrapRow}>
+              {flow.approvers.map(person => <Chip key={person.id}
+                text={[person.name, person.role].filter(Boolean).join(' · ')}
+                selected={approver === person.id} onPress={() => { if (!busyLocked) chooseApprover(person.id); }} />)}
+            </View> : <StatusBox title="学校未返回审批人" action={{ title: '重新读取', run: approvals.retry }} />}
+          </> : approvals.state.type === 'error' ? <StatusBox title="无法读取学校审批人"
+            action={approvals.state.kind === 'binding' ? { title: '去授权', run: reconnect } : { title: '重试', run: approvals.retry }}>
+            {approvals.state.message}
+          </StatusBox> : <StatusBox title="正在读取学校审批流程" busy />}
         <Pressable accessibilityRole="button" accessibilityLabel="抄送人" disabled={busy} onPress={() => setCcOpen(true)}>
           <View style={s.formRow}>
-            <Text style={c.label}>抄送人</Text>
-            <Text style={styles.subtitle}>{ccPeople.length ? '已选 ' + ccPeople.length + ' 人' : '请选择'} ›</Text>
+            <Text style={c.label}>抄送人（选填）</Text>
+            <Text style={styles.subtitle}>{ccPeople.length ? '已选 ' + ccPeople.length + ' 人' : '未选择'} ›</Text>
           </View>
         </Pressable>
         {ccPeople.length > 0 && <Text style={styles.subtitle}>{ccPeople.map(ccPersonLabel).join('、')}</Text>}
+        {policy && !policy.officialReason && <>
+          <View style={s.formRow}>
+            <Text style={c.label}>{policy.locationRequired ? '手机定位 *' : '手机定位（选填）'}</Text>
+            {!policy.locationRequired && <Switch accessibilityLabel="附上手机实时位置" value={includePosition}
+              disabled={busyLocked} onValueChange={setIncludePosition} />}
+          </View>
+          <Text style={styles.subtitle}>{policy.locationRequired ? '学校要求定位。点击预览时会获取手机实时位置。'
+            : includePosition ? '点击预览时会获取手机实时位置。' : '开启后可随请假申请提供手机实时位置。'}</Text>
+        </>}
       </Panel>}
       {phase !== 'upload' && !!problem && <StatusBox title={unknown ? '提交待核对' : '请假申请提示'}
         action={official ? { title: '打开今日校园', run: () => void openCpdailyApp() } : undefined}>{problem}</StatusBox>}
     </ScrollView>
     <View style={s.footer}>
       <Button title={buttonTitle} testID="cpdaily-leave-submit" busy={busy && phase !== 'upload'}
-        disabled={busy || (!unknown && (preview ? !approver || (!!preview.disclaimer && !agreed) : !valid))}
+        disabled={busy || (!unknown && (!approver || (preview ? !!preview.disclaimer && !agreed : !valid)))}
         onPress={unknown ? records : preview ? confirm : requestPreview} />
     </View>
     {picker && <CpdailyTimePickerModal kind={picker.kind}

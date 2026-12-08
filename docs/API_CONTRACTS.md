@@ -142,11 +142,11 @@ Java 路由前缀 `/api/v1/cpdaily`，全部使用本人青途应用会话。今
 |POST|`/leaves/{id}/withdraw`|撤回并删除本人尚在审批中的假条（需显式 `confirmed: true`）|
 |POST|`/leaves/{id}/report`|用户确认后采集手机 WGS84 坐标，核验假条归属及校方 BD-09 围栏后提交销假|
 |GET|`/leave-types`|学校开启的假种、是否必离校、事由最少字数和附件上限|
-|GET|`/leave-form-rules?type=14`|所选假种的 `maxAttachments`、`attachmentRequired`、`chooseAttendance`、`officialReason`。学校 H5 将 `enableAttach=1` 用作附件必填标记|
+|GET|`/leave-form-rules?type=14`|所选假种的 `maxAttachments`、`attachmentRequired`、`chooseAttendance`、`locationRequired`、`officialReason`。学校 H5 将 `enableAttach=1` 用作附件必填标记|
 |POST|`/approve-flow`|按假种与北京时间动态读取可选审批人（标记辅导员角色，唯一候选可自动填入）与审批节点|
 |GET|`/cc-candidates?role=teacher\|student&keyword=`|读取上次抄送与历史记录，或按姓名/学工号搜索师生抄录人|
 |POST|`/attachments`|校验 ≤3 MiB JPEG/PNG 实际编码及尺寸，传至今日校园 OBS 后通过校方预览接口取得 HTTPS URL。请假仅接收当前绑定上传的附件|
-|POST|`/leave-preview`|按北京时间校验假种、事由、离校目的地、抄录人及附件，返回五分钟有效的一次性预览 ID、学校免责声明、候选审批人、默认项与审批节点。离校且校方要求时需传 `attendance`（学校枚举 `"1"` / `"0"`）|
+|POST|`/leave-preview`|按北京时间校验假种、事由、离校目的地、抄录人及附件，返回五分钟有效的一次性预览 ID、学校免责声明、候选审批人、默认项与审批节点。校方要求定位或用户选择提供定位时，`position` 携带手机实测 WGS84、采集时间和精度。Java 核验后转换为学校使用的坐标，预览阶段不提交申请。离校且校方要求时需传 `attendance`（学校枚举 `"1"` / `"0"`）|
 |POST|`/leave-confirm`|提交明确确认的预览与审批人，学校有声明时同时传 `disclaimerAccepted: true`。回执含假条 `id` 和 `verification`（`VERIFIED` 带已核验的 `detail`，`PENDING` 需重新读取详情）|
 |GET|`/checkins`|辅导员签到、专用查寝、宿管查寝的今日任务，各通道单独标明是否成功读取|
 |GET|`/checkins/{source}/history?month=YYYY-MM`|指定通道月度历史明细|

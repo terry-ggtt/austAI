@@ -35,3 +35,55 @@ test('a legacy JSON response or an interrupted stream is handled without another
     assert.equal(requests, 1);
   }
 });
+
+test('AI image upload reads the JSON course draft and reports uploaded bytes', async () => {
+  const original = globalThis.XMLHttpRequest;
+  const uploaded: number[] = [];
+  const revision = 'e2c29577-9faa-486e-8e09-378ac4b1eb15';
+  const item = { draft_item_id: '3d54e103-d32f-4140-a887-80323c5ae14d', course_name: null,
+    source: 'AI_IMAGE', weeks: [4, 6], parity: 'EVEN', day_of_week: 3,
+    start_section: 9, end_section: 12, missing_fields: ['course_name'], uncertain_fields: [] };
+  const draft = { ...response, outcome: 'CLARIFY', answer: '请补充课程名称。',
+    course_task: { revision, active: true, groups: [item] } };
+  const headers = new Headers();
+  let sends = 0;
+  class UploadRequest {
+    upload: { onprogress?: (progress: { lengthComputable: boolean; loaded: number; total: number }) => void } = {};
+    onload?: () => void;
+    onloadend?: () => void;
+    status = 200;
+    responseType = '';
+    responseText = JSON.stringify(draft);
+
+    open(method: string, url: string) {
+      assert.equal(method, 'POST');
+      assert.equal(url, addresses.agent + '/api/v1/agent/chat/image');
+    }
+    setRequestHeader(key: string, value: string) { headers.set(key, value); }
+    send(body: string) {
+      sends++;
+      assert.equal(headers.get('Accept'), 'application/json');
+      assert.equal(headers.get('Authorization'), 'Bearer synthetic-session');
+      assert.equal(this.responseType, 'text');
+      assert.deepEqual(JSON.parse(body), { question: '识别课表', session_id: 'fixture', image: 'synthetic-image' });
+      this.upload.onprogress?.({ lengthComputable: true, loaded: 5, total: 10 });
+      this.upload.onprogress?.({ lengthComputable: true, loaded: 10, total: 10 });
+      this.onload?.();
+      this.onloadend?.();
+    }
+  }
+  globalThis.XMLHttpRequest = UploadRequest as unknown as typeof XMLHttpRequest;
+  try {
+    const api = createApi(addresses);
+    api.setSession('synthetic-session');
+    const result = await api.ask('识别课表', 'fixture', undefined, 'synthetic-image', p => uploaded.push(p),
+      undefined, undefined, { receive: () => assert.fail('Image responses use JSON') });
+    assert.equal(result.outcome, 'CLARIFY');
+    assert.equal(result.course_task?.revision, revision);
+    assert.deepEqual(result.course_task?.groups, [item]);
+    assert.deepEqual(uploaded, [50, 100]);
+    assert.equal(sends, 1);
+  } finally {
+    globalThis.XMLHttpRequest = original;
+  }
+});

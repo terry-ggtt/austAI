@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw, ImageFont
 
-from app.agent.course_workflow import parse
+from app.agent.course_workflow import java_group, missing, parse
 from app.agent import conversation
 from app.agent.vision import CompatibleVision, clean_image
 from app.config import Settings
@@ -27,6 +27,17 @@ TEXT = """计算机网络：
 Python实验：4、7、9、11周周三第9-12节A410。
 编译原理实验：7-10周周四晚上18:00-21:00 A302。"""
 OTHER = "Bearer " + "G" * 43
+
+
+def test_course_preview_requires_schedule_but_not_uncertain_optional_fields():
+    group = CourseProposal(course_name="合成课程", classroom="A101", semester_id="fixture", weeks=[7],
+                           day_of_week=3, start_section=9, end_section=12, start_time="17:30", end_time="21:30",
+                           uncertain_fields=["teacher", "course_type", "period", "start_time", "parity"])
+    assert missing(group) == []
+    assert java_group(group)["course"]["startTime"] is None
+    assert java_group(group)["course"]["startUnit"] == 9
+    assert missing(group.model_copy(update={"weeks": []})) == ["weeks"]
+    assert missing(group.model_copy(update={"uncertain_fields": ["start_section", "start_time"]})) == ["time"]
 
 
 def test_weeks_are_explicit():
@@ -192,7 +203,7 @@ def test_vision_upload_uses_same_workflow():
     with TestClient(create_app(settings(), java_transport=httpx.MockTransport(java_mock),
                                vision=FixtureVision(), clock=lambda: NOW)) as client:
         assert chat(client, "识别", suffix="/image", image="not an image")["error_code"] == "IMAGE_INVALID"
-        staged = chat(client, "识别", suffix="/image", image=rendered_fixture())["course_task"]
+        staged = chat(client, "识别并加入课表", suffix="/image", image=rendered_fixture())["course_task"]
         assert len(staged["groups"]) == 4 and staged["batch"] is None
         chat(client, "第1组改成第5-8节")
         final = chat(client, "第二组改成周一第9-12节")["course_task"]
@@ -235,7 +246,9 @@ def test_image_name_follow_up_recovers_exact_rows(monkeypatch):
         scoped = chat(client, "第2组课程名叫 数据实验")["course_task"]
         assert [row["course_name"] for row in scoped["groups"]] == [None, "数据实验", None, None]
         assert "指定组号" in chat(client, "课程名叫 Python 实验")["answer"]
-        completed = chat(client, "全部课程名叫 Python 实验")["course_task"]
+        renamed = chat(client, "全部课程名叫 Python 实验")["course_task"]
+        assert renamed["batch"] is None
+        completed = chat(client, "重新预览")["course_task"]
         assert completed["batch"]
         assert all(row["course_name"] == "Python 实验" for row in completed["groups"])
         assert [row["weeks"] for row in completed["groups"]] == [[9], [11], [4], [7]]
@@ -348,7 +361,9 @@ def test_draft_follow_ups_share_field_scope_and_ambiguity_rules():
         assert chat(client, "第一组地点不变")["course_task"]["groups"][0]["classroom"] == "A101"
         separate = chat(client, "第1组周次第9周，第2组周次第11周")["course_task"]
         assert [row["weeks"] for row in separate["groups"]] == [[9], [11]]
-        done = chat(client, "全部课程名叫 合成实验")["course_task"]
+        renamed = chat(client, "全部课程名叫 合成实验")["course_task"]
+        assert renamed["batch"] is None
+        done = chat(client, "重新预览")["course_task"]
         assert done["batch"] and done["groups"][1]["weeks"] == [11]
         assert not any(path.endswith("/confirm") for path in paths)
 

@@ -3,12 +3,12 @@ import { UNIT_TIMES, WEEKDAY_LABELS } from './coursePresets';
 
 export type DraftGroup = CourseTask['groups'][number];
 export type DraftParity = DraftGroup['parity'];
-export type DraftField = 'course_name' | 'classroom' | 'teacher' | 'day_of_week' | 'time' | 'weeks' | 'date' | 'parity';
+export type DraftField = 'course_name' | 'classroom' | 'teacher' | 'day_of_week' | 'time' | 'weeks' | 'parity';
 export type DraftValues = Omit<DraftTimePatch, 'revision' | 'ids' | 'save_only' | 'only_missing_name'>;
 
 export const draftLabels: Record<DraftField, string> = {
   course_name: '课程名称', classroom: '上课地点', teacher: '授课教师', day_of_week: '星期',
-  time: '节次与时间', weeks: '周次', date: '上课日期', parity: '重复方式',
+  time: '节次与时间', weeks: '周次', parity: '重复方式',
 };
 export const parityLabels: Record<DraftParity, string> = { EVERY: '每周', ODD: '单周', EVEN: '双周' };
 
@@ -20,6 +20,12 @@ export function weeksForParity(weeks: number[], parity: DraftParity) {
   return weeks.filter(week => parity === 'EVERY' || week % 2 === (parity === 'ODD' ? 1 : 0));
 }
 
+export function requiredDraftFields(group: DraftGroup) {
+  const required = ['course_name', 'classroom', 'time', 'start_time', 'end_time', 'start_section', 'end_section',
+    ...(group.date ? ['date'] : ['weeks', 'day_of_week'])];
+  return group.missing_fields.filter(key => required.includes(key));
+}
+
 export function dateLabel(date: string) {
   const [year, month, day] = date.split('-').map(Number);
   return `${year}年${month}月${day}日`;
@@ -28,10 +34,10 @@ export function dateLabel(date: string) {
 export function draftValue(group: DraftGroup, field: DraftField): string {
   switch (field) {
     case 'day_of_week': return group.day_of_week ? WEEKDAY_LABELS[group.day_of_week - 1] : '';
-    case 'date': return group.date ? dateLabel(group.date) : '';
     case 'weeks': {
       const [first] = group.weeks;
       const last = group.weeks.at(-1);
+      if (group.date) return dateLabel(group.date);
       if (!first || !last) return '';
       if (first < last && group.week_mode !== 'LIST' && (group.week_mode === 'RANGE' || weekRange(first, last).join() === group.weeks.join())) return `第${first}–${last}周`;
       return `第${group.weeks.join('、')}周`;

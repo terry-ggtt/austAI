@@ -1,8 +1,8 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { c, Chip, InfoRow, Panel, StatusBadge } from './campusUi';
 import type { CourseTask, DraftAction } from './contracts';
 import type { ClarifyTarget } from './CourseClarifyModal';
-import { draftLabels, draftValue, type DraftField } from './courseDraftEditor';
+import { draftLabels, draftValue, requiredDraftFields, type DraftField } from './courseDraftEditor';
 import { Button, colors, Icon, styles } from './ui';
 
 const names: Record<string, string> = {
@@ -30,7 +30,17 @@ export function CourseBatchCard({ task, editable, send, openPicker, onDraftActio
 
   if (!task.active || !task.groups.length) return null;
   const allFromImage = task.groups.every(group => group.source === 'AI_IMAGE');
-  const canEdit = editable && !saved && !!revision;
+  const canEdit = editable && !saved && !!revision && !task.confirmation_blocked;
+  const missingGroups = task.groups.filter(group => requiredDraftFields(group).length).length;
+  const canConfirm = canEdit && !!batch && !previewExpired && missingGroups === 0 && !task.error;
+  const cancel = () => {
+    if (!revision) return;
+    Alert.alert('取消加课草稿？', '草稿中的课程安排将被丢弃。', [
+      { text: '继续编辑', style: 'cancel' },
+      { text: '取消草稿', style: 'destructive',
+        onPress: () => onDraftAction({ action: 'CANCEL', draft_id: batch?.id ?? null, revision }) },
+    ]);
+  };
   return <Panel>
     <View style={draftStyles.header}>
       <Text accessibilityRole="header" style={styles.sectionTitle}>{saved ? '已加入我的课表' : '加课草稿'}</Text>
@@ -43,21 +53,23 @@ export function CourseBatchCard({ task, editable, send, openPicker, onDraftActio
     </View>}
     {task.groups.map((group, index) => {
       const verified = batch?.groups[index];
-      const missing = group.missing_fields.filter(key => key !== 'semester_id');
-      const fields: DraftField[] = ['course_name', 'day_of_week', 'time', 'classroom', 'teacher', 'weeks', 'date', 'parity'];
+      const missing = requiredDraftFields(group);
+      const fields: DraftField[] = group.date ? ['course_name', 'time', 'classroom', 'teacher', 'weeks']
+        : ['course_name', 'day_of_week', 'time', 'classroom', 'teacher', 'weeks', 'parity'];
       return <View key={group.draft_item_id ?? index} style={draftStyles.group}>
         <Text style={draftStyles.groupNumber}>第 {index + 1} 组</Text>
         {fields.map(field => {
-          const label = draftLabels[field];
+          const optional = field === 'teacher' || field === 'parity';
+          const label = draftLabels[field] + (optional ? '（选填）' : '');
           const value = draftValue(group, field);
           return canEdit && group.draft_item_id ? <Pressable key={field} accessibilityRole="button"
             accessibilityLabel={`编辑第${index + 1}组${label}`} onPress={() => openPicker({ groupIndex: index, field })}
             style={draftStyles.editField}>
-            <View style={draftStyles.editValue}><InfoRow label={label} value={value || '待填写'} /></View>
+            <View style={draftStyles.editValue}><InfoRow label={label} value={value || (optional ? '未填写' : '待填写')} /></View>
             <Icon name="create-outline" size={16} color={colors.forest} />
           </Pressable> : value ? <InfoRow key={field} label={label} value={value} /> : null;
         })}
-        {!!verified && <InfoRow label="已核对上课日期" value={verified.dates.join('、')} />}
+        {!!verified && <InfoRow label="已核对课次" value={verified.dates.join('、')} />}
         {!allFromImage && group.source === 'AI_IMAGE' && <InfoRow label="来源" value="图片识别" />}
         {missing.length > 0 && <StatusBadge warning text={'待补充或核实 · ' + missing.map(key => names[key] ?? key).join('、')} />}
         {verified?.conflicts.map((conflict, i) => <Text key={i} style={[styles.subtitle, { fontWeight: '700' }]}>
@@ -69,20 +81,25 @@ export function CourseBatchCard({ task, editable, send, openPicker, onDraftActio
         </View>}
       </View>;
     })}
-    {editable && !saved && (previewExpired || !revision) && <StatusBadge text="请重新预览并核对草稿" warning />}
     {saved && <Button title="查看课表" onPress={viewSchedule} />}
-    {editable && !saved && batch && revision && !previewExpired && <Button
-      title={hasConflicts ? '确认保留冲突并添加全部' : '确认添加全部'}
-      testID="confirm-course-batch"
-      onPress={() => onDraftAction({ action: 'CONFIRM', draft_id: batch.id, revision, allow_conflict: hasConflicts })} />}
-    {editable && !saved && <View style={c.row}>
-      <Chip text={batch || task.error ? '重新预览' : '检查冲突'} onPress={() => send('重新预览')} />
-      {revision && <Chip text="取消草稿" onPress={() => onDraftAction({ action: 'CANCEL', draft_id: batch?.id ?? null, revision })} />}
+    {editable && !saved && <View style={draftStyles.footer}>
+      {missingGroups > 0 && <Text style={styles.subtitle}>还有 {missingGroups} 组需补齐必填项。选填项可留空。</Text>}
+      {previewExpired && <Text style={styles.subtitle}>预览已过期，请重新检查冲突。</Text>}
+      {task.confirmation_blocked || !revision
+        ? <Button title="恢复加课草稿" onPress={() => send('继续加课草稿')} />
+        : canConfirm && batch
+          ? <Button title={hasConflicts ? '保留冲突并确认添加' : '确认添加全部'}
+              testID="confirm-course-batch"
+              onPress={() => onDraftAction({ action: 'CONFIRM', draft_id: batch.id, revision, allow_conflict: hasConflicts })} />
+          : <Button title={batch || task.error ? '重新检查冲突' : '检查冲突并预览'}
+              disabled={missingGroups > 0} testID="preview-course-batch" onPress={() => send('重新预览')} />}
+      {canEdit && <Button title="取消草稿" quiet onPress={cancel} />}
     </View>}
   </Panel>;
 }
 
 const draftStyles = StyleSheet.create({
+  footer: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line, paddingTop: 12, gap: 8 },
   header: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between', gap: 6 },
   group: { paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line, gap: 5 },
   groupNumber: { fontSize: 12, fontWeight: '700', color: colors.forest },

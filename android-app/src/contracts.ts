@@ -135,7 +135,8 @@ const courseProposal = z.object({ draft_item_id: z.uuid().optional(),
   missing_fields: z.array(z.string()), uncertain_fields: z.array(z.string()), source: aiSource,
 });
 export const courseTask = z.object({ revision: z.uuid().optional(), draft_id: z.uuid().nullish(), active: z.boolean(), groups: z.array(courseProposal).max(20),
-  batch: batchDraft.nullish(), error: z.string().nullish(), committed: z.boolean().default(false), changed_on: date.optional() });
+  batch: batchDraft.nullish(), error: z.string().nullish(), committed: z.boolean().default(false),
+  confirmation_blocked: z.boolean().optional(), changed_on: date.optional() });
 export const assistantCourse = z.object({ id: z.uuid(), batchId: z.uuid().nullish(), semesterId: z.string(),
   name: z.string(), location: z.string(), startTime: z.string(), endTime: z.string(),
   dates: z.array(z.string()), source: aiSource, createdAt: z.string(), revokedAt: z.string().nullish() });
@@ -379,7 +380,7 @@ export const cpdailyLeaveTypes = z.array(z.object({
 export type CpdailyLeaveType = z.infer<typeof cpdailyLeaveTypes>[number];
 export const cpdailyLeaveFormRules = z.object({
   maxAttachments: z.number().int().min(0).max(4), attachmentRequired: z.boolean(),
-  chooseAttendance: z.boolean(), officialReason: z.string(),
+  chooseAttendance: z.boolean(), officialReason: z.string(), locationRequired: z.boolean().default(false),
 });
 export type CpdailyCcPerson = {
   id: string; userId: string; name: string; label: string; personType: number; source?: string;
@@ -393,8 +394,9 @@ export type CpdailyLeaveInput = {
   cc?: { id: string; userId: string; name: string; label: string; personType: number }[];
   attachments?: string[];
   attendance?: "0" | "1";
+  position?: import('./phonePosition').PhonePosition;
 };
-export type LeaveForm = Omit<CpdailyLeaveInput, 'type'> & { type: number | null };
+export type LeaveForm = Omit<CpdailyLeaveInput, 'type' | 'position'> & { type: number | null };
 export type LeaveFormSnapshot = { source: LeaveDraftAction; form: LeaveForm };
 
 export function leaveDraftIsCurrent(draft: LeaveDraftAction, now = Date.now()) {

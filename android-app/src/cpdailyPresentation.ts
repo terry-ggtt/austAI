@@ -1,4 +1,4 @@
-import type { CpdailyCcPerson, CpdailyLeaveType, LeaveDraftAction } from './contracts';
+import type { CpdailyApprover, CpdailyCcPerson, CpdailyLeaveType, LeaveDraftAction } from './contracts';
 
 export const leaveReasonShortcuts = [
   { label: '身体不适', reason: '因身体不适，需要休息调整。' },
@@ -25,6 +25,12 @@ export function selectLeaveType(types: CpdailyLeaveType[], current: number | nul
   const optional = types.filter(type => !type.mustOut);
   return optional.find(inCampus) ?? optional.find(type => !outOfCity(type) && !offCampus(type))
     ?? (intent !== 'IN_CAMPUS' ? optional[0] : undefined);
+}
+
+export function leaveApproverId(flow: { approvers: CpdailyApprover[]; defaultApproverId: string }, preferred = '') {
+  if (preferred && flow.approvers.some(person => person.id === preferred)) return preferred;
+  if (flow.approvers.some(person => person.id === flow.defaultApproverId)) return flow.defaultApproverId;
+  return flow.approvers.length === 1 ? flow.approvers[0].id : '';
 }
 
 export function ccPersonLabel(person: Pick<CpdailyCcPerson, 'name' | 'personType'>) {

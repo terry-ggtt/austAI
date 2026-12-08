@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { courseTask } from '../src/contracts';
-import { changedDraftValues, dateLabel, draftChanges, draftPatchApplied, draftValue, makeDraftPatch, weekRange, weeksForParity } from '../src/courseDraftEditor';
+import { changedDraftValues, dateLabel, draftChanges, draftPatchApplied, draftValue, makeDraftPatch, requiredDraftFields, weekRange, weeksForParity } from '../src/courseDraftEditor';
 
 const first = '65e1de85-36a3-4ce2-8733-03a634e54511';
 const second = '65e1de85-36a3-4ce2-8733-03a634e54512';
@@ -37,6 +37,14 @@ test('preserves selected weeks, uses the requested repeat mode and displays rang
   assert.deepEqual(weekRange(7, 17, 'EVEN'), [8, 10, 12, 14, 16]);
   assert.deepEqual(changedDraftValues(group, { parity: 'ODD' }), { parity: 'ODD' });
   assert.equal(draftValue({ ...group, weeks: weekRange(7, 17), week_mode: 'RANGE' }, 'weeks'), '第7–17周');
+});
+
+test('optional draft fields do not block preview and dated drafts retain their schedule', () => {
+  const [group] = task.groups;
+  assert.deepEqual(requiredDraftFields({ ...group, missing_fields: ['teacher', 'course_type', 'parity', 'semester_id', 'weeks'] }), ['weeks']);
+  const dated = { ...group, date: '2026-12-09', weeks: [], missing_fields: ['weeks', 'day_of_week', 'teacher'] };
+  assert.equal(draftValue(dated, 'weeks'), '2026年12月9日');
+  assert.deepEqual(requiredDraftFields(dated), []);
 });
 
 test('targets only selected draft IDs and verifies the new revision before displaying feedback', () => {

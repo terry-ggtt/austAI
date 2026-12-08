@@ -58,7 +58,12 @@ public class CpdailyService {
     record LeaveInput(@Min(1) int type, @NotNull LocalDateTime start, @NotNull LocalDateTime end,
                       @NotBlank @Size(max = 300) String reason, boolean out, @Size(max = 300) String destination,
                       @Size(max = 30) String phone, @Size(max = 20) List<@Valid CcPersonInput> cc,
-                      @Size(max = 4) List<@Size(max = 2048) String> attachments, @Pattern(regexp = "[01]") String attendance) {
+                      @Size(max = 4) List<@Size(max = 2048) String> attachments, @Pattern(regexp = "[01]") String attendance,
+                      @Valid LeavePosition position) {
+        LeaveInput(int type, LocalDateTime start, LocalDateTime end, String reason, boolean out, String destination,
+                   String phone, List<CcPersonInput> cc, List<String> attachments, String attendance) {
+            this(type, start, end, reason, out, destination, phone, cc, attachments, attendance, null);
+        }
         LeaveInput(int type, LocalDateTime start, LocalDateTime end, String reason, boolean out, String destination,
                    String phone, List<CcPersonInput> cc, List<String> attachments) {
             this(type, start, end, reason, out, destination, phone, cc, attachments, null);
@@ -67,6 +72,10 @@ public class CpdailyService {
             this(type, start, end, reason, out, destination, phone, List.of(), List.of(), null);
         }
     }
+    record LeavePosition(@NotBlank @Size(max = 24) String longitude, @NotBlank @Size(max = 24) String latitude,
+                         @NotBlank @Pattern(regexp = "WGS84") String coordSystem,
+                         @NotNull @DecimalMin(value = "0", inclusive = false) @DecimalMax("50") Double accuracyMeters,
+                         @NotNull Instant capturedAt) {}
     record ApproveFlowQuery(@Min(1) int type, @NotNull LocalDateTime start, @NotNull LocalDateTime end) {}
     record ApproveFlowResult(List<Approver> approvers, List<String> steps, String defaultApproverId) {}
     record Approver(String id, String name, String role, boolean counselor) {
@@ -89,7 +98,7 @@ public class CpdailyService {
     record LeaveReceipt(String id, String verification, LeaveDetail detail) {}
     private record PendingReceipt(String id, Instant expires) {}
     record ApprovalStep(String node, String approver, String opinion, String time, String status) {}
-    record LeaveFormRules(int maxAttachments, boolean attachmentRequired, boolean chooseAttendance, String officialReason) {}
+    record LeaveFormRules(int maxAttachments, boolean attachmentRequired, boolean chooseAttendance, String officialReason, boolean locationRequired) {}
     record WithdrawInput(@AssertTrue boolean confirmed) {}
     record UploadInput(@NotBlank @Size(max = 4_200_000) String base64,
                        @Pattern(regexp = "image/(png|jpeg|jpg)") String mimeType,
@@ -420,7 +429,8 @@ public class CpdailyService {
         var settings = leaveSettings(user, type);
         var questions = leave(user, "leave/stu/queryHolidayAutoDefine", Map.of("leaveTypeWid", value(settings, "wid")));
         return new LeaveFormRules(attachmentLimit(settings), flag(settings, "enableAttach") || flag(settings, "mustAttach"),
-                leaveFlag(settings, "chooseAttendance") == 1, unsupportedLeaveRule(condition, settings, questions));
+                leaveFlag(settings, "chooseAttendance") == 1, unsupportedLeaveRule(condition, settings, questions),
+                leaveFlag(condition, "uploadlocation") == 1);
     }
 
     private JsonNode leaveSettings(AuthenticatedUser user, int type) {
@@ -432,12 +442,10 @@ public class CpdailyService {
     }
 
     private static String unsupportedLeaveRule(JsonNode condition, JsonNode settings, JsonNode questions) {
-        int location = leaveFlag(condition, "uploadlocation");
         int reason = leaveFlag(settings, "isOpenReason");
         leaveFlag(settings, "chooseAttendance");
         leaveFlag(settings, "enableAttach");
         if (!questions.isArray()) throw new AuthFailure(502, "CPDAILY_UPSTREAM");
-        if (location == 1) return "CPDAILY_LEAVE_LOCATION_REQUIRED";
         if (reason == 1) return "CPDAILY_LEAVE_REASON_RULE_REQUIRED";
         if (!questions.isEmpty()) return "CPDAILY_LEAVE_QUESTIONS_REQUIRED";
         if (flag(condition, "openDisclaimers") && value(condition, "disclaimers").isBlank()) {
@@ -483,6 +491,15 @@ public class CpdailyService {
         var questions = leave(user, "leave/stu/queryHolidayAutoDefine", Map.of("leaveTypeWid", value(settings, "wid")));
         var official = unsupportedLeaveRule(condition, settings, questions);
         if (!official.isEmpty()) throw new AuthFailure(409, official);
+        boolean locationRequired = leaveFlag(condition, "uploadlocation") == 1;
+        var position = input.position();
+        double[] bd = null;
+        if (position != null) {
+            bd = validatedPhonePosition(position.longitude(), position.latitude(), position.coordSystem(),
+                    position.accuracyMeters(), position.capturedAt());
+        } else if (locationRequired) {
+            throw new AuthFailure(409, "CPDAILY_LEAVE_LOCATION_REQUIRED");
+        }
         var attachments = validateAttachments(input.attachments(), Math.min(type.maxAttachments(), attachmentLimit(settings)));
         if (((flag(settings, "enableAttach") || flag(settings, "mustAttach")) && attachments.isEmpty())
                 || !binding.leaveAttachments().containsAll(attachments)) {
@@ -529,7 +546,13 @@ public class CpdailyService {
         payload.put("detailAddress", out ? parts[3] : "");
         payload.put("urgencyMobile", out ? phone : "");
         payload.put("disclaimers", disclaimer);
-        payload.put("location", Map.of("address", "", "longitude", "", "latitude", ""));
+        if (bd == null) {
+            payload.put("location", Map.of("address", "", "longitude", "", "latitude", ""));
+        } else {
+            payload.put("location", Map.of("address", "手机实时定位",
+                    "longitude", Double.toString(bd[0]), "latitude", Double.toString(bd[1])));
+            payload.put("locationType", 0);
+        }
         payload.put("isAttendance", attendanceRequired ? input.attendance() : null);
         payload.put("applyAttach", attachments.stream().map(url -> Map.of("url", url, "type", 1)).toList());
         payload.put("holidayAutoDefineVos", List.of());
@@ -835,7 +858,7 @@ public class CpdailyService {
     private double[] validatedPhonePosition(String longitude, String latitude, String crs,
                                             Double accuracy, Instant capturedAt) {
         var now = clock.instant();
-        if (!"WGS84".equals(crs) || accuracy == null || !Double.isFinite(accuracy) || accuracy <= 0 || accuracy > 50
+        if (longitude == null || latitude == null || !"WGS84".equals(crs) || accuracy == null || !Double.isFinite(accuracy) || accuracy <= 0 || accuracy > 50
                 || capturedAt == null || capturedAt.isBefore(now.minusSeconds(60)) || capturedAt.isAfter(now.plusSeconds(10))) {
             throw new AuthFailure(400, "CPDAILY_LOCATION_INVALID");
         }

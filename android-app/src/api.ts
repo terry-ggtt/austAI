@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { PhonePosition } from './phonePosition';
 import * as wire from './contracts';
 import { AppError, externalUrl, type Endpoints } from './network';
-import { ChatEvents, isChatStream, readChatEvents, type ChatEvent } from './chatEvents';
+import { isChatStream, readChatEvents, type ChatEvent } from './chatEvents';
 
 export type Filters = { collegeId: number | null; keyword: string; sourceCode?: string; category?: string;
   startDate?: string; endDate?: string };
@@ -12,7 +12,7 @@ type ChatDelivery = { receive: (event: ChatEvent) => void; transport?: Transport
 function cpdailyFailure(status: number, code?: string) {
   const messages: Record<string, string> = {
   CPDAILY_APPLY_REJECTED: '学校拒绝了这次申请。可在今日校园核对该类型的申请要求。',
-  CPDAILY_LEAVE_LOCATION_REQUIRED: '该请假类型要求验证发起位置，请在今日校园办理。',
+  CPDAILY_LEAVE_LOCATION_REQUIRED: '学校要求提供手机实时位置。请核对定位要求后重新预览。',
   CPDAILY_LEAVE_REASON_RULE_REQUIRED: '该类型要求从学校配置的原因列表选择，请在今日校园办理。',
   CPDAILY_LEAVE_QUESTIONS_REQUIRED: '该类型有额外的学校表单问题，请在今日校园填写。',
   CPDAILY_LEAVE_ATTACHMENT_REQUIRED: '请先上传本次申请所需的附件，再核对提交。',
@@ -62,20 +62,12 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
   }
   /** Upload JSON containing one image, then wait for the server's final JSON response. */
   async function uploadImage<T>(url: string, schema: z.ZodType<T>, body: object, signal?: AbortSignal,
-    progress?: (percent: number) => void, responseTimeout = 70_000, delivery?: ChatDelivery): Promise<T> {
+    progress?: (percent: number) => void, responseTimeout = 70_000): Promise<T> {
     if (!session) throw new AppError('authentication');
     if (signal?.aborted) throw new AppError('cancelled');
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       const cancel = () => xhr.abort();
-      const events = delivery && new ChatEvents(delivery.receive);
-      let consumed = 0;
-      function receiveImageEvents() {
-        if (!events || !isChatStream(xhr.getResponseHeader('Content-Type'))) return false;
-        events.push(xhr.responseText.slice(consumed));
-        consumed = xhr.responseText.length;
-        return true;
-      }
       let uploaded = false;
       let timer: ReturnType<typeof setTimeout>;
       function expire() {
@@ -83,8 +75,9 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
         xhr.abort();
       }
       xhr.open('POST', url);
+      xhr.responseType = 'text';
       for (const [key, value] of Object.entries(headers(true, true))) {
-        xhr.setRequestHeader(key, delivery && key === 'Accept' ? 'text/event-stream, application/json' : value);
+        xhr.setRequestHeader(key, value);
       }
       function uploadComplete() {
         if (uploaded) return;
@@ -106,14 +99,10 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
       };
       xhr.onabort = () => reject(new AppError('cancelled'));
       xhr.onerror = () => reject(new AppError('network'));
-      xhr.onprogress = () => {
-        try { receiveImageEvents(); }
-        catch { reject(new AppError('chat_interrupted')); xhr.abort(); }
-      };
       xhr.onload = () => {
         try {
           if (xhr.status === 413) throw new AppError('server', '图片过大，请裁剪后重试。');
-          const raw = receiveImageEvents() && events ? events.finish().response : JSON.parse(xhr.responseText);
+          const raw = JSON.parse(xhr.responseText);
           if (xhr.status < 200 || xhr.status >= 300) {
             const data = wire.chat.safeParse(raw);
             if (data.success) throw new AppError('server', data.data.answer, data.data.error_code ?? undefined);
@@ -633,7 +622,7 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
       progress?: (percent: number) => void, draftTime?: wire.DraftTimePatch, draftAction?: wire.DraftAction,
       delivery?: ChatDelivery): Promise<wire.Chat> {
       const result = image ? await uploadImage(addresses.agent + '/api/v1/agent/chat/image', wire.chat,
-        { question, session_id: sessionId, image }, signal, progress, 70_000, delivery)
+        { question, session_id: sessionId, image }, signal, progress)
         : await request(addresses.agent + '/api/v1/agent/chat', wire.chat, delivery ? 68_000 : timeouts.agent, signal,
           { question, session_id: sessionId, draft_time: draftTime, draft_action: draftAction }, true, 'POST', delivery);
       const citations = new Map(result.citations.map(reference => [reference.notice_id, reference]));

@@ -511,16 +511,27 @@ def parse(text: str, today: date) -> list[CourseProposal]:
 
 def missing(group: CourseProposal) -> list[str]:
     """Report the exact unsupported or absent fields required by the Java preview contract."""
-    result = [key for key in ("course_name", "classroom", "semester_id") if not getattr(group, key)]
+    core = ("course_name", "classroom", "semester_id")
+    result = [key for key in core if not getattr(group, key)]
     if not group.date:
         result += [key for key in ("weeks", "day_of_week") if not getattr(group, key)]
         if group.weeks and not selected_weeks(group):
             result.append("weeks")
-    if not (group.start_section and group.end_section and group.start_section <= group.end_section
-            or group.start_time and group.end_time and group.start_time < group.end_time):
+    if not any(confirmed_time_modes(group)):
         result.append("time")
-    inactive = {"weeks", "day_of_week"} if group.date else {"date"}
-    return list(dict.fromkeys([*result, *(field for field in group.uncertain_fields if field not in inactive)]))
+    required = {*core, *({"date"} if group.date else {"weeks", "day_of_week"})}
+    return list(dict.fromkeys([*result, *(field for field in group.uncertain_fields if field in required)]))
+
+
+def confirmed_time_modes(group: CourseProposal) -> tuple[bool, bool]:
+    uncertain = set(group.uncertain_fields)
+    if "time" in uncertain:
+        return False, False
+    sections = bool(group.start_section and group.end_section and group.start_section <= group.end_section
+                    and not uncertain.intersection({"start_section", "end_section"}))
+    clock_time = bool(group.start_time and group.end_time and group.start_time < group.end_time
+                      and not uncertain.intersection({"start_time", "end_time"}))
+    return sections, clock_time
 
 
 def selected_weeks(group: CourseProposal) -> list[int]:
@@ -717,11 +728,12 @@ def known_preview(groups: list[CourseProposal], batch: CourseBatchDraft, semeste
             return False
         if proposed.date and checked.dates != [proposed.date]:
             return False
-        if not proposed.date and item.recurrence != Recurrence.model_validate(java_group(proposed)["course"]["recurrence"]):
+        expected = java_group(proposed)["course"]
+        if not proposed.date and item.recurrence != Recurrence.model_validate(expected["recurrence"]):
             return False
-        if proposed.start_section and (item.startUnit, item.endUnit) != (proposed.start_section, proposed.end_section):
+        if expected["startUnit"] and (item.startUnit, item.endUnit) != (expected["startUnit"], expected["endUnit"]):
             return False
-        if proposed.start_time and (item.startTime[:5], item.endTime[:5]) != (proposed.start_time, proposed.end_time):
+        if expected["startTime"] and (item.startTime[:5], item.endTime[:5]) != (expected["startTime"], expected["endTime"]):
             return False
     return True
 
@@ -739,10 +751,12 @@ def java_group(group: CourseProposal) -> dict:
             first, last = weeks[0], weeks[-1]
         rule = {"dayOfWeek": group.day_of_week, "firstWeek": first, "lastWeek": last,
                 "weeks": None if use_parity else weeks, "parity": group.parity if use_parity else "EVERY"}
+    sections, clock_time = confirmed_time_modes(group)
     return {"source": group.source, "course": {
         "name": group.course_name, "teacher": group.teacher, "location": group.classroom,
-        "startTime": group.start_time, "endTime": group.end_time,
-        "startUnit": group.start_section, "endUnit": group.end_section, "date": group.date.isoformat() if group.date else None,
+        "startTime": group.start_time if clock_time else None, "endTime": group.end_time if clock_time else None,
+        "startUnit": group.start_section if sections else None, "endUnit": group.end_section if sections else None,
+        "date": group.date.isoformat() if group.date else None,
         "note": group.course_type, "recurrence": rule}}
 
 

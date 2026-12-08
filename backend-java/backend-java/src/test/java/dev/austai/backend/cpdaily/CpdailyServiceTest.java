@@ -346,10 +346,44 @@ class CpdailyServiceTest {
         response("leave/stu/queryHolidayAutoDefine", "[{}]");
         assertEquals("CPDAILY_LEAVE_QUESTIONS_REQUIRED",
                 assertThrows(AuthFailure.class, () -> service.preview(user, sample())).getMessage());
+        response("leave/stu/queryHolidayAutoDefine", "[]");
         response("leave/checkApplyCondition", "{\"allowLeave\":0,\"uploadlocation\":1}");
+        assertTrue(service.formRules(user, 14).locationRequired());
         assertEquals("CPDAILY_LEAVE_LOCATION_REQUIRED",
                 assertThrows(AuthFailure.class, () -> service.preview(user, sample())).getMessage());
         verify(api, never()).apply(any(), any());
+    }
+
+    @Test
+    void usesFreshPhonePositionInAConfirmedLeave() {
+        loginAndStubRules();
+        response("leave/checkApplyCondition", "{\"allowLeave\":0,\"uploadlocation\":1}");
+        var base = sample();
+        var stale = new LeavePosition("115.4", "31.3", "WGS84", 18d, clock.instant().minusSeconds(61));
+        var staleInput = new LeaveInput(14, base.start(), base.end(), base.reason(), false, "", "",
+                List.of(), List.of(), null, stale);
+        assertEquals("CPDAILY_LOCATION_INVALID", assertThrows(AuthFailure.class,
+                () -> service.preview(user, staleInput)).getMessage());
+        var fresh = new LeavePosition("115.4", "31.3", "WGS84", 18d, clock.instant());
+        var preview = service.preview(user, new LeaveInput(14, base.start(), base.end(), base.reason(), false, "", "",
+                List.of(), List.of(), null, fresh));
+        verify(api, never()).apply(any(), any());
+
+        when(api.apply(eq(session), any())).thenReturn(json.readTree("\"leave-fixture\""));
+        response("leave/stu/detailOther", """
+                {"detail":{"id":"leave-fixture","userId":"synthetic-student","status":"1","leaveName":"校内请假"}}
+                """);
+        assertEquals("VERIFIED", service.confirm(user, new Confirm(preview.id(), preview.defaultApproverId(), true)).verification());
+        verify(api).apply(eq(session), argThat(payload -> {
+            if (!(payload instanceof Map<?, ?> fields) || !(fields.get("location") instanceof Map<?, ?> location))
+                return false;
+            return Integer.valueOf(0).equals(fields.get("locationType"))
+                    && Boolean.FALSE.equals(fields.get("uaIsCpadaily"))
+                    && "手机实时定位".equals(location.get("address"))
+                    && Math.abs(Double.parseDouble((String) location.get("longitude")) - 115.4) < 0.03
+                    && Math.abs(Double.parseDouble((String) location.get("latitude")) - 31.3) < 0.03
+                    && Double.parseDouble((String) location.get("longitude")) != 115.4;
+        }));
     }
 
     @Test

@@ -2,7 +2,17 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createApi } from '../src/api';
 import { chat, integrations, restoreLeaveForm, type LeaveDraftAction } from '../src/contracts';
-import { formatLeaveDuration, selectLeaveType } from '../src/cpdailyPresentation';
+import { formatLeaveDuration, leaveApproverId, selectLeaveType } from '../src/cpdailyPresentation';
+
+test('keeps the selected school approver only while the approval flow still includes them', () => {
+  const counselor = { id: 'counselor', name: '测试辅导员', role: '辅导员', counselor: true };
+  const other = { id: 'other', name: '测试审批人', role: '审批人', counselor: false };
+  const flow = { approvers: [counselor, other], defaultApproverId: '' };
+  assert.equal(leaveApproverId(flow), '');
+  assert.equal(leaveApproverId(flow, 'other'), 'other');
+  assert.equal(leaveApproverId({ ...flow, approvers: [counselor] }, 'other'), 'counselor');
+  assert.equal(leaveApproverId({ ...flow, approvers: [] }, 'other'), '');
+});
 
 test('reopens the same leave form with new AI fields and preserves its local attachments and CC', () => {
   const source: LeaveDraftAction = { kind: 'DRAFT', active: true, matched_courses: [],

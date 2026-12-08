@@ -2,11 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { CampusApi } from './api';
-import { campusDay, Field, Panel, useCampusRead } from './campusUi';
+import { Field, Panel, useCampusRead } from './campusUi';
 import type { CourseTask, DraftTimePatch } from './contracts';
 import { CpdailyTimePickerModal } from './CpdailyWidgets';
 import { changedDraftValues, dateLabel, draftLabels, makeDraftPatch, parityLabels, weekRange, weeksForParity, type DraftField, type DraftGroup, type DraftParity, type DraftValues } from './courseDraftEditor';
-import { isoWeekday, termMaxWeeks, UNIT_TIMES, WEEKDAY_LABELS } from './coursePresets';
+import { termMaxWeeks, UNIT_TIMES, WEEKDAY_LABELS } from './coursePresets';
 import { Button, colors, IconButton, StatusBox, styles } from './ui';
 
 export type ClarifyTarget = { groupIndex: number; field?: DraftField } | { batch: true };
@@ -70,9 +70,9 @@ function TextField({ label, value, update, maxLength, focusInput }: {
   </View>;
 }
 
-function Choice({ label, selected, onPress, grow }: { label: string; selected: boolean; onPress: () => void; grow?: boolean }) {
+function Choice({ label, selected, onPress }: { label: string; selected: boolean; onPress: () => void }) {
   return <Pressable accessibilityRole="button" accessibilityState={{ selected }} onPress={onPress}
-    style={[s.choice, selected && s.selected, grow && s.cell]}>
+    style={[s.choice, selected && s.selected]}>
     <Text style={[s.choiceText, selected && s.selectedText]}>{label}</Text>
   </Pressable>;
 }
@@ -105,15 +105,12 @@ function BatchFields({ task, setPatch, focusInput }: FieldsProps) {
 function GroupFields({ api, task, group, field, setPatch, focusInput }: FieldsProps & { api: CampusApi; group: DraftGroup; field?: DraftField }) {
   const { width } = useWindowDimensions();
   const show = (name: DraftField) => !field || field === name;
-  const schedule = show('weeks') || show('parity') || show('date');
+  const schedule = show('weeks') || show('parity');
   const loadTerm = useCallback((signal: AbortSignal) => api.syncState(signal), [api]);
   const termResource = useCampusRead(schedule, loadTerm, false);
   const term = termResource.state.type === 'ready' ? termResource.state.data.term : undefined;
   const max = term && (!group.semester_id || term.id === group.semester_id) ? termMaxWeeks(term) : undefined;
   const [values, setValues] = useState<DraftValues>({});
-  const [mode, setMode] = useState<'weeks' | 'date'>(group.date || field === 'date' ? 'date' : 'weeks');
-  const [date, setDate] = useState(group.date ?? '');
-  const [dateOpen, setDateOpen] = useState(field === 'date');
   const [timeMode, setTimeMode] = useState<'section' | 'clock'>(group.start_time ? 'clock' : 'section');
   const [clock, setClock] = useState<'start_time' | 'end_time' | null>(null);
   const [unit, setUnit] = useState<'start_section' | 'end_section' | null>(field === 'time' && !group.start_time ? 'start_section' : null);
@@ -131,18 +128,18 @@ function GroupFields({ api, task, group, field, setPatch, focusInput }: FieldsPr
   const endUnit = values.end_section ?? group.end_section;
   const startTime = values.start_time ?? group.start_time;
   const endTime = values.end_time ?? group.end_time;
-  const dateIncomplete = !field && mode === 'date' && !date;
   const timeIncomplete = timeMode === 'clock' && ('start_time' in values || 'end_time' in values) && (!startTime || !endTime || startTime >= endTime);
   const candidateWeeks = values.weeks ?? group.weeks;
-  const weekIncomplete = (mode === 'weeks' || !!field) && ('weeks' in values || 'parity' in values || mode === 'weeks' && 'date' in values)
+  const weekIncomplete = ('weeks' in values || 'parity' in values)
     && (!weeksForParity(candidateWeeks, parity).length || ('weeks' in values && (!max || candidateWeeks.some(week => week > max))));
+  const datedWeekdayChanged = !!group.date && 'day_of_week' in values && values.day_of_week !== group.day_of_week && !values.weeks?.length;
 
   useEffect(() => {
-    const current = mode === 'date' && !field ? { ...values, date: date || null } : values;
+    const current = group.date && values.weeks?.length ? { ...values, date: null } : values;
     const changes = changedDraftValues(group, current);
-    setPatch(group.draft_item_id && !dateIncomplete && !timeIncomplete && !weekIncomplete
+    setPatch(group.draft_item_id && !datedWeekdayChanged && !timeIncomplete && !weekIncomplete
       ? makeDraftPatch(task, [group.draft_item_id], changes) : null);
-  }, [group, values, task, setPatch, dateIncomplete, timeIncomplete, weekIncomplete, mode, date, field]);
+  }, [group, values, task, setPatch, datedWeekdayChanged, timeIncomplete, weekIncomplete]);
 
   function switchTimeMode(next: 'section' | 'clock') {
     if (next === timeMode) return;
@@ -174,7 +171,7 @@ function GroupFields({ api, task, group, field, setPatch, focusInput }: FieldsPr
     }
   }
 
-  const textField = (name: 'course_name' | 'teacher' | 'classroom') => <TextField label={draftLabels[name]}
+  const textField = (name: 'course_name' | 'teacher' | 'classroom') => <TextField label={draftLabels[name] + (name === 'teacher' ? '（选填）' : ' *')}
     value={name in values ? values[name] ?? '' : group[name] ?? ''} maxLength={name === 'classroom' ? 255 : 200}
     update={value => update({ [name]: value })} focusInput={focusInput} />;
 
@@ -213,16 +210,9 @@ function GroupFields({ api, task, group, field, setPatch, focusInput }: FieldsPr
     </Panel>}
     {schedule && <Panel>
       {!field && <Text style={s.label}>周次安排</Text>}
-      {!field && <View style={s.grid}>
-        <Choice label="按周上课" selected={mode === 'weeks'} onPress={() => { setMode('weeks'); update({ date: null }); }} />
-        <Choice label="指定日期" selected={mode === 'date'} onPress={() => { setMode('date'); if (date) update({ date }); else setDateOpen(true); }} />
-      </View>}
-      {show('date') && mode === 'date' && <>
-        <Button title={date ? dateLabel(date) : '选择上课日期'} quiet onPress={() => setDateOpen(open => !open)} />
-        {dateOpen && <CalendarPicker value={date} onSelect={value => { setDate(value); update({ date: value }); setDateOpen(false); }} />}
-      </>}
-      {(show('weeks') || show('parity')) && (mode === 'weeks' || field === 'weeks' || field === 'parity') && <>
-        {!max ? <StatusBox title={termResource.state.type === 'loading' ? '正在读取学期周次' : '无法读取草稿学期的周次范围'}
+      {group.date && <Text style={styles.subtitle}>当前为 {dateLabel(group.date)} 单次上课。选择周次后将按星期排课。</Text>}
+      {datedWeekdayChanged && <Text style={styles.subtitle}>调整星期时请同时选择周次。</Text>}
+      {!max ? <StatusBox title={termResource.state.type === 'loading' ? '正在读取学期周次' : '无法读取草稿学期的周次范围'}
           busy={termResource.state.type === 'loading'} action={termResource.state.type === 'loading' ? undefined : { title: '重试', run: termResource.retry }} /> : <>
           {show('weeks') && <>
             <View style={s.grid}>
@@ -242,41 +232,17 @@ function GroupFields({ api, task, group, field, setPatch, focusInput }: FieldsPr
                   update({ weeks: next, week_mode: 'LIST' });
                 }} />)}</View>}
           </>}
-          {show('parity') && <View style={s.grid}>{(Object.keys(parityLabels) as DraftParity[]).map(next => <Choice
+          {show('parity') && (!group.date || !!values.weeks?.length) && <><Text style={s.label}>重复方式（选填，默认每周）</Text><View style={s.grid}>{(Object.keys(parityLabels) as DraftParity[]).map(next => <Choice
             key={next} label={parityLabels[next]} selected={parity === next} onPress={() => {
               if (next === parity) return;
               setParity(next);
               update({ parity: next });
-            }} />)}</View>}
+            }} />)}</View></>}
           {weekIncomplete && <Text style={styles.subtitle}>请选择学期范围内符合重复方式的周次。</Text>}
         </>}
-      </>}
     </Panel>}
     {clock && <CpdailyTimePickerModal kind="clock" value={(clock === 'start_time' ? startTime : endTime) || ''}
       fallback={clock === 'start_time' ? '08:00' : '09:40'} onClose={() => setClock(null)} onApply={applyClock} />}
-  </View>;
-}
-
-function CalendarPicker({ value, onSelect }: { value: string; onSelect: (day: string) => void }) {
-  const [month, setMonth] = useState((value || campusDay()).slice(0, 7));
-  const [year, number] = month.split('-').map(Number);
-  const days = new Date(Date.UTC(year, number, 0)).getUTCDate();
-  const blanks = isoWeekday(`${month}-01`) - 1;
-  const move = (delta: number) => setMonth(new Date(Date.UTC(year, number - 1 + delta, 1)).toISOString().slice(0, 7));
-  return <View style={s.sections}>
-    <View style={s.header}>
-      <IconButton name="chevron-back" label="上个月" onPress={() => move(-1)} />
-      <Text style={s.label}>{year}年{number}月</Text>
-      <IconButton name="chevron-forward" label="下个月" onPress={() => move(1)} />
-    </View>
-    <View style={s.calendar}>
-      {WEEKDAY_LABELS.map(label => <Text key={label} style={[s.cell, s.calendarHeading]}>{label}</Text>)}
-      {Array.from({ length: blanks }, (_, index) => <View key={`blank-${index}`} style={s.cell} />)}
-      {Array.from({ length: days }, (_, index) => {
-        const day = `${month}-${String(index + 1).padStart(2, '0')}`;
-        return <Choice key={day} grow label={String(index + 1)} selected={value === day} onPress={() => onSelect(day)} />;
-      })}
-    </View>
   </View>;
 }
 
@@ -330,9 +296,6 @@ const s = StyleSheet.create({
   selected: { backgroundColor: colors.forest },
   choiceText: { fontWeight: '600', color: colors.ink },
   selectedText: { color: colors.white },
-  calendar: { flexDirection: 'row', flexWrap: 'wrap' },
-  cell: { width: '14.28%', paddingHorizontal: 0 },
-  calendarHeading: { textAlign: 'center', color: colors.muted, paddingVertical: 8 },
   slider: { marginHorizontal: 13, height: 42, justifyContent: 'center' },
   track: { position: 'absolute', left: 0, right: 0, height: 5, borderRadius: 3, backgroundColor: colors.line },
   trackSelected: { backgroundColor: colors.forest },
