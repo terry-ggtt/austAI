@@ -1,9 +1,11 @@
 """HTTP regressions for personalization, general image QA and scoped campus navigation."""
+import asyncio
 import base64
 import json
 from io import BytesIO
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -88,6 +90,41 @@ def test_general_image_qa_and_portal_do_not_submit_campus_writes():
         link = client.post(API, json={"question": "我要二课补录学时"}).json()
         assert link["second_class_portal"] == "https://win.9xueqi.com/"
         assert link["outcome"] == "ACTION"
+
+
+@pytest.mark.parametrize("kind,status,code", [
+    ("bad_format", 422, "IMAGE_INVALID"),
+    ("too_large", 413, "IMAGE_TOO_LARGE"),
+    ("upstream", 502, "IMAGE_RECOGNITION_FAILED"),
+    ("timeout", 504, "IMAGE_RECOGNITION_TIMEOUT"),
+])
+def test_image_http_failure_is_classified_without_a_write(kind, status, code):
+    from app.agent.vision import MAX_BASE64_LENGTH, VisionFailure
+
+    class Vision:
+        async def answer(self, image, question, history, preferences):
+            if kind == "timeout":
+                await asyncio.sleep(1)
+            raise VisionFailure("IMAGE_RECOGNITION_FAILED")
+
+    def java(request):
+        assert request.method == "GET"
+        return httpx.Response(200, json=[] if request.url.path.endswith("/memories") else {})
+
+    photo = BytesIO()
+    Image.new("RGB", (16, 16)).save(photo, format="WEBP")
+    encoded = base64.b64encode(photo.getvalue()).decode("ascii")
+    if kind == "bad_format":
+        encoded = base64.b64encode(b"unsupported format").decode("ascii")
+    elif kind == "too_large":
+        encoded = "A" * (MAX_BASE64_LENGTH + 4)
+    config = Settings(_env_file=None, java_base_url="http://java.test", vision_timeout=0.08)
+    with TestClient(create_app(config, java_transport=httpx.MockTransport(java), vision=Vision())) as client:
+        response = client.post(API + "/image", headers={"Authorization": BEARER}, json={
+            "question": "图片上有什么？", "image": encoded,
+        })
+        assert response.status_code == status
+        assert response.json()["error_code"] == code
 
 
 def test_department_notices_and_ordinal_follow_up_use_verified_source_and_id():

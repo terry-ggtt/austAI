@@ -19,11 +19,13 @@ def routes():
     """Return regex/method/upstream entries from the maintained Nginx API allowlist; reject missing routes."""
     source = (phone.ROOT / 'deployment/nginx.conf').read_text(encoding='utf8')
     entries = []
-    for pattern, block in re.findall(r'location ~ (\^\S+) \{(.*?)\n        \}', source, re.S):
+    for kind, pattern, block in re.findall(r'location (~|=) (\S+) \{(.*?)\n        \}', source, re.S):
+        if kind == "~" and not pattern.startswith("^"):
+            continue
         methods = re.search(r'limit_except ([A-Z ]+) \{', block)
         upstream = re.search(r'proxy_pass http://127.0.0.1:(8081|8001)', block)
         if methods and upstream:
-            entries.append((re.compile(pattern), methods[1].split(), upstream[1]))
+            entries.append((re.compile(re.escape(pattern) if kind == "=" else pattern), methods[1].split(), upstream[1]))
     if not entries:
         raise phone.LaunchError('API allowlist could not be loaded.')
     return entries

@@ -32,7 +32,7 @@ const messages: Record<ErrorKind, string> = {
 
 export class AppError extends Error {
   /** Keep client-safe status text for kind and omit raw upstream error bodies. */
-  constructor(public readonly kind: ErrorKind, message = messages[kind]) {
+  constructor(public readonly kind: ErrorKind, message = messages[kind], public readonly code?: string) {
     super(message);
     this.name = 'AppError';
   }

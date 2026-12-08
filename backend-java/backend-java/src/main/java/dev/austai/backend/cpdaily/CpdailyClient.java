@@ -211,10 +211,22 @@ class CpdailyClient {
         }
         var preview = api(session, previewPath, refererPage, Map.of("ossKey", ossKey), false);
         var url = preview.asText("");
-        if (!url.startsWith("https://") || !url.contains(".campusphere.net/")) {
+        if (!attachmentUrl(url)) {
             throw new AuthFailure(502, "CPDAILY_UPSTREAM");
         }
         return url;
+    }
+
+    static boolean attachmentUrl(String url) {
+        try {
+            var uri = URI.create(url);
+            var host = uri.getHost();
+            return "https".equals(uri.getScheme()) && host != null && host.endsWith(".campusphere.net")
+                    && uri.getUserInfo() == null && (uri.getPort() == -1 || uri.getPort() == 443)
+                    && uri.getRawFragment() == null && !uri.getPath().isBlank();
+        } catch (IllegalArgumentException failure) {
+            return false;
+        }
     }
 
     JsonNode api(Session session, String path, String page, Object body, boolean write) {
@@ -235,7 +247,8 @@ class CpdailyClient {
                     case "2210060000", "2210070006" -> new AuthFailure(404, "CPDAILY_RECORD_MISSING");
                     case "2210070011" -> new AuthFailure(409, "CPDAILY_OPEN_LEAVE");
                     case "2210070012", "430000001" -> new AuthFailure(409, "CPDAILY_LEAVE_TIME");
-                    case "2210010000" -> new AuthFailure(409, "CPDAILY_NATIVE_SIGN_REQUIRED");
+                    case "2210010000" -> new AuthFailure(409, path.equals(LEAVE + "leave/apply")
+                            ? "CPDAILY_APPLY_REJECTED" : "CPDAILY_NATIVE_SIGN_REQUIRED");
                     default -> code.matches("[0-9]+") ? new AuthFailure(409, "CPDAILY_SCHOOL_REJECTED")
                             : new AuthFailure(502, "CPDAILY_UPSTREAM");
                 };

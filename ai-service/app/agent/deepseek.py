@@ -984,19 +984,13 @@ async def _run_course_workflow(state: State, runtime: Runtime[Context], prior: d
                                image, kind: Intent) -> dict:
     """Execute the Java-checked course draft workflow and package its typed state result."""
     question = state["request"].question
-    try:
-        text, task, outcome = await course_workflow.run(
-            question, prior, runtime.context.campus, runtime.context.clock().astimezone(SHANGHAI).date(), image,
-            model=runtime.context.model, request_id=state["request_id"], cancel=kind == Intent.course_draft_cancel, draft_time=state["request"].draft_time,
-        )
-        if task is None:
-            return {"result": reply(state, text, outcome=outcome, course_action="CONFIRMATION_REQUIRED",
-                                    composition="DATA_ONLY")}
-        options = course_workflow.draft_options(task) if outcome == "CLARIFY" else []
-    except course_workflow.DraftClarification as choice:
-        if choice.task is None:
-            raise
-        text, task, outcome, options = str(choice), choice.task, "CLARIFY", choice.options or []
+    text, task, outcome = await course_workflow.run(
+        question, prior, runtime.context.campus, runtime.context.clock().astimezone(SHANGHAI).date(), image,
+        model=runtime.context.model, request_id=state["request_id"], cancel=kind == Intent.course_draft_cancel, draft_time=state["request"].draft_time,
+    )
+    if task is None:
+        return {"result": reply(state, text, outcome=outcome, course_action="CONFIRMATION_REQUIRED",
+                                composition="DATA_ONLY")}
     if kind == Intent.course_create and len(task.groups) > 1:
         kind = Intent.course_batch_add
     intent = IntentResult(
@@ -1007,7 +1001,6 @@ async def _run_course_workflow(state: State, runtime: Runtime[Context], prior: d
     )
     return {"intent_result": intent, "result": reply(
         state, text, outcome=outcome, error_code=task.error, course_task=task, composition="DATA_ONLY",
-        clarification_options=options,
         authorization_required="ACADEMIC" if task.error in {"AUTH_REQUIRED", "SESSION_EXPIRED"} else None,
     )}
 

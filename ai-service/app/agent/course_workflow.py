@@ -12,7 +12,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel, Val
 from app.agent.query import chinese_number
 from app.agent.services import Timetable, ToolError, window
 from app.clients.model import ModelError
-from app.schemas import ClarificationOption, CourseBatchDraft, CourseProposal, CourseTask, Recurrence, EditOption, ReplyOption
+from app.schemas import CourseBatchDraft, CourseProposal, CourseTask, Recurrence
 
 CN_NUM = r"[一二两三四五六七八九十]{1,3}"
 ADD = re.compile(r"加课|(?:添加|新增|加一节|加一门|帮我加|补录|补一节|补一门|录入|录一门|录一节|记到|记进|加进|排进|塞一门|塞一节).{0,40}(?:课表|课程|课|实验)")
@@ -467,63 +467,12 @@ def missing(group: CourseProposal) -> list[str]:
 class DraftClarification(ValueError):
     """A proposed draft edit needs user input before changing any group."""
 
-    def __init__(self, text: str, options: list[ClarificationOption] | None = None):
-        """Keep the user-facing text, optional choices and the pending draft for the response."""
-        super().__init__(text)
-        self.options = options
-        self.task: CourseTask | None = None
+    """A draft edit needs more precise user input."""
 
 
 def scope_text(indices: list[int]) -> str:
     """Format zero-based indices as a group selector understood by the draft parser."""
     return "第" + "、".join(str(index + 1) for index in indices) + "组"
-
-
-def clock_clarification(edit: DraftFollowUp, groups: list[CourseProposal], indices: list[int],
-                        clock: re.Match) -> DraftClarification:
-    """Offer both bounded interpretations of clock for the selected groups without modifying the draft."""
-    selector = scope_text(indices)
-    plain = fields(clock[0], date.min)
-    pm_label = "下午" if int(clock[2]) < 6 else "晚上"
-    late = fields(pm_label + clock[0], date.min)
-    readings = [("上午", plain), (pm_label, late)]
-    if (pm_label == "下午" and not any(groups[index].period == "上午" for index in indices)) or any(
-            groups[index].period in {"下午", "晚上"} or (groups[index].start_time or "00")[:2] >= "12"
-            for index in indices):
-        readings.reverse()
-    choices: list[ClarificationOption] = []
-    needle = clock[0] if clock[0] in edit.text else clock[0].removesuffix("点")
-    for period, reading in readings:
-        start, end = reading["start_time"], reading["end_time"]
-        canonical = edit.text.replace(needle, period + start + "–" + end, 1)
-        if len(selector + canonical) <= 500 and int(end[:2]) <= 23 and int(start[-2:]) <= 59 and int(end[-2:]) <= 59 and start < end:
-            choices.append(ReplyOption(label=f"{period} {start}–{end}", message=selector + canonical))
-    question = (f"{selector}的「{clock[0]}」是上午还是{pm_label}？选一个，我会补进草稿。" if len(choices) == 2 else
-                f"请确认{selector}的「{clock[0]}」对应的准确起止时间。")
-    return DraftClarification(question, [*choices, EditOption(message=selector + "时间改成 ")])
-
-
-def draft_options(task: CourseTask) -> list[ClarificationOption]:
-    """Offer useful composer prefixes for the first group in task that still needs a field."""
-    prompts = {
-        "time": [("填写起止时间", "时间改成 "), ("填写上课节次", "节次是 ")],
-        "weeks": [("填写起止周", "周次从第"), ("填写具体上课周", "周次是第")],
-        "course_name": [("填写课程名", "课程名叫 ")],
-        "day_of_week": [("填写星期", "星期改成 ")],
-        "classroom": [("填写地点", "地点是 ")],
-    }
-    if task.active and not task.committed and not task.batch:
-        for index, group in enumerate(task.groups):
-            for field in missing(group):
-                if field in prompts:
-                    prefix = scope_text([index])
-                    options: list[ClarificationOption] = [
-                        EditOption(label=label, message=prefix + text) for label, text in prompts[field]]
-                    time_groups = [position for position, row in enumerate(task.groups) if "time" in missing(row)]
-                    if field == "time" and len(time_groups) > 1:
-                        options.append(EditOption(label="给待补组填同一时间", message=scope_text(time_groups) + "时间改成 "))
-                    return [*options, EditOption()]
-    return []
 
 
 def apply_follow_up(edit: DraftFollowUp, groups: list[CourseProposal], today: date) -> list[CourseProposal]:
@@ -630,16 +579,10 @@ def apply_follow_up(edit: DraftFollowUp, groups: list[CourseProposal], today: da
     elif len(candidates) == 1 or affected == {"course_name"} and len(candidates) == len(groups):
         indices = candidates
     else:
-        choices: list[ClarificationOption] = []
-        if len(edit.text) <= 480:
-            choices.extend(ReplyOption(label=scope_text([index]), message=scope_text([index]) + edit.text)
-                           for index in (candidates or list(range(len(groups))))[:2])
-            choices.append(ReplyOption(label="全部组", message="全部" + edit.text))
-        choices.append(EditOption(message="第"))
-        raise DraftClarification("这项修改要应用到哪几组？可以指定组号。", choices)
+        raise DraftClarification("请在课程草稿中打开要修改的组，或在消息中指定组号。")
 
     if ambiguous_clock:
-        raise clock_clarification(edit, groups, indices, ambiguous_clock)
+        raise DraftClarification(f"{scope_text(indices)}需要准确的起止时分。请在课程草稿填写 24 小时制时间。")
 
     updated = list(groups)
     for index in indices:
@@ -892,9 +835,6 @@ async def run(question: str, previous: dict | None, campus, today: date, image_g
         try:
             groups = apply_follow_up(follow_up, groups, today)
         except DraftClarification as error:
-            if error.options:
-                error.task = prior
-                raise
             if model is not None and request_id is not None and "请给出要改的字段和新值" in str(error):
                 edited = await _llm_edit_groups(model, question, groups, today, request_id)
                 if edited is not None:

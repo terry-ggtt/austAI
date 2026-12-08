@@ -140,19 +140,6 @@ export const clarificationOption = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('EDIT'), label: z.string().trim().min(1).max(80), message: z.string().max(500) }),
 ]);
 
-const leaveApproverOption = z.object({
-  id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
-  name: z.string().min(1).max(80),
-  role: z.string().max(80).default(''),
-  counselor: z.boolean().default(false),
-});
-const leaveCcPerson = z.object({
-  id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
-  user_id: z.string().max(64).default(''),
-  name: z.string().min(1).max(80),
-  label: z.string().max(120).default(''),
-  person_type: z.number().int().min(0).max(1).default(0),
-});
 const leaveDraftAction = z.object({
   kind: z.literal('DRAFT'),
   leave_type: z.enum(['IN_CAMPUS', 'OUT_OF_CITY']).nullish(),
@@ -161,13 +148,8 @@ const leaveDraftAction = z.object({
   reason: z.string().max(1000).nullish(),
   out: z.boolean().nullish(),
   destination: z.string().max(300).nullish(),
-  phone: z.string().max(30).nullish(),
   active: z.boolean().default(true),
   step: z.enum(['REASON', 'TIME', 'DESTINATION', 'APPROVER', 'CONFIRM']).nullish(),
-  reason_completed: z.boolean().default(false),
-  approver_id: z.string().max(64).nullish(),
-  approvers: z.array(leaveApproverOption).max(20).default([]),
-  cc_people: z.array(leaveCcPerson).max(20).default([]),
   matched_courses: z.array(z.string()).max(12).default([]),
 });
 const leaveReportItem = z.object({
@@ -360,6 +342,7 @@ export const cpdailyQrStatus = z.object({
 const cpdailyId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 const cpdailyLeave = z.object({
   id: cpdailyId, type: z.string(), status: z.string(), start: z.string(), end: z.string(), reason: z.string(),
+  submittedAt: z.string().default(''), actualPeriod: z.string().default(''),
 });
 export type CpdailyLeaveRow = z.infer<typeof cpdailyLeave>;
 export const cpdailyLeavePage = z.object({ rows: z.array(cpdailyLeave), more: z.boolean() });
@@ -367,6 +350,11 @@ export const cpdailyLeaveDetail = z.object({
   leave: cpdailyLeave, reportStatus: z.string(), reportHint: z.string(), autoReport: z.boolean().default(false),
   reportPlaces: z.array(z.string()),
   approvalSteps: z.array(z.string()),
+  approvalTimeline: z.array(z.object({
+    node: z.string(), approver: z.string(), opinion: z.string(), time: z.string(), status: z.string(),
+  })).default([]),
+  applyLocation: z.string().default(''), disclaimer: z.string().default(''), dormitory: z.string().default(''),
+  reportRule: z.enum(['AUTO', 'SELF', 'APPROVAL', 'UNKNOWN']).default('UNKNOWN'),
   out: z.boolean().default(false),
   destination: z.string().default(''),
   phone: z.string().default(''),
@@ -378,6 +366,10 @@ export const cpdailyLeaveTypes = z.array(z.object({
   code: z.number().int(), name: z.string(), mustOut: z.boolean(), reasonMin: z.number().int(),
   maxAttachments: z.number().int().default(4),
 }));
+export const cpdailyLeaveFormRules = z.object({
+  maxAttachments: z.number().int().min(0).max(4), attachmentRequired: z.boolean(),
+  chooseAttendance: z.boolean(), officialReason: z.string(),
+});
 export type CpdailyCcPerson = {
   id: string; userId: string; name: string; label: string; personType: number; source?: string;
 };
@@ -389,6 +381,7 @@ export type CpdailyLeaveInput = {
   type: number; start: string; end: string; reason: string; out: boolean; destination: string; phone: string;
   cc?: { id: string; userId: string; name: string; label: string; personType: number }[];
   attachments?: string[];
+  attendance?: "0" | "1";
 };
 export const cpdailyApprover = z.object({
   id: cpdailyId, name: z.string(), role: z.string(), counselor: z.boolean().default(false),
@@ -402,9 +395,12 @@ export const cpdailyApproveFlow = z.object({
 export const cpdailyPreview = z.object({
   id: z.uuid(), disclaimer: z.string(),
   approvers: z.array(cpdailyApprover).min(1),
-  defaultApproverId: z.string().default(''),
+  defaultApproverId: z.string().default(''), steps: z.array(z.string()).default([]),
 });
-export const cpdailyReceipt = z.object({ id: cpdailyId });
+export const cpdailyReceipt = z.object({
+  id: cpdailyId, verification: z.enum(['VERIFIED', 'PENDING']).default('PENDING'),
+  detail: cpdailyLeaveDetail.nullish(),
+}).refine(receipt => receipt.verification !== 'VERIFIED' || receipt.detail?.leave.id === receipt.id);
 export const cpdailyActionReceipt = z.object({ id: z.string().optional(), instanceId: z.string().optional(), status: z.string() });
 export const cpdailyUploadReceipt = z.object({ url: z.string().startsWith('https://') });
 export const cpdailyCampusPlace = z.object({

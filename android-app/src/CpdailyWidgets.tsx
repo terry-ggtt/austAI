@@ -1,30 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Modal, NativeModules, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { errorMessage, type CampusApi } from './api';
 import { c, campusDay, Chip, Field, SegmentedTabs } from './campusUi';
 import type { CpdailyCcPerson } from './contracts';
 import { Button, colors, Icon, IconButton, StatusBox, styles } from './ui';
-import {
-  COMMON_REGIONS,
-  completeShortReasonClient,
-  COURSE_TIME_SLOTS,
-  formatLeaveDuration,
-  QUICK_LEAVE_REASONS,
-  splitDestination,
-} from './cpdailyPresentation';
-
-export {
-  COMMON_REGIONS,
-  completeShortReasonClient,
-  COURSE_TIME_SLOTS,
-  formatLeaveDuration,
-  QUICK_LEAVE_REASONS,
-  splitDestination,
-};
-
-const HOURS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
-const MINUTES = ['00', '05', '10', '15', '20', '25', '30', '35', '40', '45', '50', '55'] as const;
-
 export async function openCpdailyApp() {
   try {
     if (await NativeModules.AustCpdaily?.open()) return;
@@ -34,151 +14,70 @@ export async function openCpdailyApp() {
   Alert.alert('无法打开今日校园 App', '请确认手机已安装今日校园，再从系统桌面打开。');
 }
 
-function addDays(baseIso: string, offset: number): string {
-  const ms = Date.parse(`${baseIso}T00:00:00Z`) + offset * 86_400_000;
-  const d = new Date(ms);
-  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
-}
+const ROW_HEIGHT = 46;
+const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => from + index);
+const pad = (value: number) => String(value).padStart(2, '0');
 
-function dayLabel(iso: string, today: string): string {
-  const parsed = new Date(`${iso}T00:00:00Z`);
-  const wk = '日一二三四五六'[parsed.getUTCDay()] ?? '';
-  const md = `${iso.slice(5, 7)}-${iso.slice(8, 10)}`;
-  if (iso === today) return `今天 (${md})`;
-  if (iso === addDays(today, 1)) return `明天 (${md})`;
-  if (iso === addDays(today, 2)) return `后天 (${md})`;
-  return `${md} 周${wk}`;
-}
-
-function splitDateTime(val: string, fallbackDay: string, fallbackClock: string): { day: string; hour: string; minute: string } {
-  const m = /^(\d{4}-\d{2}-\d{2})\s+(\d{2}):(\d{2})$/.exec(val.trim());
-  if (m) return { day: m[1], hour: m[2], minute: m[3] };
-  const [fh, fm] = fallbackClock.split(':');
-  return { day: fallbackDay, hour: fh, minute: fm };
-}
-
-/** Official Cpdaily-style Date & Hour:Minute selector with 1-tap AUST course period presets. */
-export function CpdailyTimePickerModal({
-  visible, initialTarget = 'start', start, end, onClose, onApply,
-}: {
-  visible: boolean;
-  initialTarget?: 'start' | 'end';
-  start: string;
-  end: string;
-  onClose: () => void;
-  onApply: (nextStart: string, nextEnd: string) => void;
+function Wheel({ title, values, value, onChange }: {
+  title: string; values: number[]; value: number; onChange: (value: number) => void;
 }) {
-  const today = useMemo(() => campusDay(), []);
-  const upcomingDays = useMemo(() => Array.from({ length: 14 }, (_, idx) => addDays(today, idx)), [today]);
-  const [target, setTarget] = useState<'start' | 'end'>(initialTarget);
-  const [sVal, setSVal] = useState(() => splitDateTime(start, today, '14:00'));
-  const [eVal, setEVal] = useState(() => splitDateTime(end, start ? splitDateTime(start, today, '14:00').day : today, '17:40'));
+  const scroll = useRef<ScrollView>(null);
+  const initial = Math.max(0, values.indexOf(value));
+  return <ScrollView ref={scroll} style={{ flex: 1, height: 5 * ROW_HEIGHT }}
+    accessibilityLabel={title} onLayout={() => scroll.current?.scrollTo({ y: initial * ROW_HEIGHT, animated: false })}
+    snapToInterval={ROW_HEIGHT} decelerationRate="fast" showsVerticalScrollIndicator={false}
+    contentContainerStyle={{ paddingVertical: 2 * ROW_HEIGHT }}
+    scrollEventThrottle={32}
+    onScroll={event => {
+      const index = Math.max(0, Math.min(values.length - 1, Math.round(event.nativeEvent.contentOffset.y / ROW_HEIGHT)));
+      onChange(values[index]);
+    }}>
+    {values.map((item, index) => <Pressable key={item} accessibilityRole="button"
+      accessibilityLabel={title + pad(item)} accessibilityState={{ selected: item === value }}
+      onPress={() => { onChange(item); scroll.current?.scrollTo({ y: index * ROW_HEIGHT, animated: false }); }}
+      style={{ height: ROW_HEIGHT, alignItems: 'center', justifyContent: 'center' }}>
+      <Text style={{ color: item === value ? colors.ink : colors.muted, opacity: item === value ? 1 : 0.6, fontSize: 18 }}>
+        {pad(item)}
+      </Text>
+    </Pressable>)}
+  </ScrollView>;
+}
 
-  useEffect(() => {
-    if (!visible) return;
-    setTarget(initialTarget);
-    const nextS = splitDateTime(start, today, '14:00');
-    const nextE = splitDateTime(end, nextS.day, '17:40');
-    setSVal(nextS);
-    setEVal(nextE);
-  }, [visible, initialTarget, start, end, today]);
-
-  const sFormatted = `${sVal.day} ${sVal.hour}:${sVal.minute}`;
-  const eFormatted = `${eVal.day} ${eVal.hour}:${eVal.minute}`;
-  const duration = formatLeaveDuration(sFormatted, eFormatted);
-  const cur = target === 'start' ? sVal : eVal;
-  const setCur = (patch: Partial<typeof sVal>) => {
-    if (target === 'start') {
-      setSVal(prev => {
-        const updated = { ...prev, ...patch };
-        if (`${updated.day} ${updated.hour}:${updated.minute}` >= `${eVal.day} ${eVal.hour}:${eVal.minute}` && patch.day) {
-          setEVal(ep => ({ ...ep, day: updated.day }));
-        }
-        return updated;
-      });
-    } else {
-      setEVal(prev => ({ ...prev, ...patch }));
-    }
-  };
-
-  function applyCoursePreset(slot: { start: string; end: string }) {
-    const [sh, sm] = slot.start.split(':');
-    const [eh, em] = slot.end.split(':');
-    const activeDay = cur.day;
-    setSVal({ day: activeDay, hour: sh, minute: sm });
-    setEVal({ day: activeDay, hour: eh, minute: em });
-  }
-
-  return <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+export function CpdailyTimePickerModal({ kind, value, fallback, onClose, onApply }: {
+  kind: 'date' | 'clock'; value: string; fallback: string; onClose: () => void; onApply: (value: string) => void;
+}) {
+  const insets = useSafeAreaInsets();
+  const [initial] = useState(() => (value || fallback).split(kind === 'date' ? '-' : ':').map(Number));
+  const [year, setYear] = useState(kind === 'date' ? initial[0] : Number(campusDay().slice(0, 4)));
+  const [month, setMonth] = useState(initial[1]);
+  const [day, setDay] = useState(initial[2]);
+  const [hour, setHour] = useState(initial[0]);
+  const [minute, setMinute] = useState(initial[1]);
+  const maxDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const selectedDay = Math.min(day, maxDay);
+  const label = kind === 'date' ? '选择日期' : '选择时分';
+  return <Modal visible transparent animationType="slide" onRequestClose={onClose}>
     <View style={s.backdrop}>
-      <View style={s.sheet}>
-        <View style={s.sheetHeader}>
-          <Text style={s.sheetTitle}>选择请假时间（今日校园格式）</Text>
-          <IconButton name="close" label="关闭" tone="subtle" onPress={onClose} />
-        </View>
-
-        <SegmentedTabs
-          items={[
-            { id: 'start', label: `开始 ${sVal.day.slice(5)} ${sVal.hour}:${sVal.minute}` },
-            { id: 'end', label: `结束 ${eVal.day.slice(5)} ${eVal.hour}:${eVal.minute}` },
-          ]}
-          value={target}
-          onChange={setTarget}
-        />
-
-        <ScrollView style={{ maxHeight: 430 }} contentContainerStyle={{ gap: 12, paddingVertical: 4 }} showsVerticalScrollIndicator={false}>
-          <Text style={s.groupLabel}>1. 选择日期（北京时间）</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.horizRow}>
-            {upcomingDays.map(d => (
-              <Chip key={d} text={dayLabel(d, today)} selected={cur.day === d} onPress={() => setCur({ day: d })} />
-            ))}
-          </ScrollView>
-
-          <Text style={s.groupLabel}>2. 快捷套用课程节次（一键同时填好起止时间）</Text>
-          <View style={s.wrapRow}>
-            {COURSE_TIME_SLOTS.map(slot => {
-              const active = `${sVal.hour}:${sVal.minute}` === slot.start && `${eVal.hour}:${eVal.minute}` === slot.end && sVal.day === eVal.day;
-              return <Chip key={slot.label} text={slot.label} selected={active} onPress={() => applyCoursePreset(slot)} />;
-            })}
-          </View>
-
-          <Text style={s.groupLabel}>3. 精确时 : 分（当前正在设置：{target === 'start' ? '开始时刻' : '结束时刻'}）</Text>
-          <View style={s.wheelColumns}>
-            <View style={s.wheelCol}>
-              <Text style={s.wheelColTitle}>小时（时）</Text>
-              <View style={s.gridWrap}>
-                {HOURS.map(h => (
-                  <Pressable key={h} accessibilityRole="button" onPress={() => setCur({ hour: h })}
-                    style={[s.timeCell, cur.hour === h && s.timeCellActive]}>
-                    <Text style={[s.timeCellText, cur.hour === h && s.timeCellTextActive]}>{h}时</Text>
-                  </Pressable>
-                ))}
-              </View>
-            </View>
-            <View style={s.wheelColNarrow}>
-              <Text style={s.wheelColTitle}>分钟（分）</Text>
-              <View style={s.gridWrap}>
-                {MINUTES.map(m => (
-                  <Pressable key={m} accessibilityRole="button" onPress={() => setCur({ minute: m })}
-                    style={[s.timeCell, cur.minute === m && s.timeCellActive]}>
-                    <Text style={[s.timeCellText, cur.minute === m && s.timeCellTextActive]}>{m}分</Text>
-                  </Pressable>
-                ))}
-              </View>
-            </View>
-          </View>
-        </ScrollView>
-
-        <View style={s.summaryBar}>
-          <Icon name="time-outline" size={16} color={duration ? colors.forest : colors.warn} />
-          <Text style={[s.summaryText, !duration && { color: colors.warn }]}>
-            {duration ? `请假时长：共 ${duration}` : '结束时间须晚于开始时间'}
-          </Text>
-        </View>
-
-        <View style={c.row}>
+      <View style={{ backgroundColor: colors.white, paddingBottom: insets.bottom, paddingHorizontal: 14 }}>
+        <View style={[s.sheetHeader, { paddingVertical: 12 }]}>
           <Button title="取消" quiet onPress={onClose} />
-          <Button title="确定使用该时间" disabled={!duration} onPress={() => { onApply(sFormatted, eFormatted); onClose(); }} />
+          <Text accessibilityRole="header" style={s.sheetTitle}>{label}</Text>
+          <Button title="确认" quiet onPress={() => {
+            onApply(kind === 'date' ? year + '-' + pad(month) + '-' + pad(selectedDay) : pad(hour) + ':' + pad(minute));
+            onClose();
+          }} />
+        </View>
+        <View style={{ flexDirection: 'row' }}>
+          <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0,
+            top: 2 * ROW_HEIGHT, height: ROW_HEIGHT, borderColor: colors.line, borderTopWidth: 1, borderBottomWidth: 1 }} />
+          {kind === 'date' ? <>
+            <Wheel title="年" values={range(initial[0] - 5, initial[0] + 5)} value={year} onChange={setYear} />
+            <Wheel title="月" values={range(1, 12)} value={month} onChange={setMonth} />
+            <Wheel key={year + '-' + month} title="日" values={range(1, maxDay)} value={selectedDay} onChange={setDay} />
+          </> : <>
+            <Wheel title="小时" values={range(0, 23)} value={hour} onChange={setHour} />
+            <Wheel title="分钟" values={range(0, 59)} value={minute} onChange={setMinute} />
+          </>}
         </View>
       </View>
     </View>
@@ -307,28 +206,7 @@ const s = StyleSheet.create({
   },
   sheetHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   sheetTitle: { fontSize: 16.5, fontWeight: '800', color: colors.ink },
-  groupLabel: { fontSize: 12.5, fontWeight: '700', color: colors.inkSoft },
-  horizRow: { flexDirection: 'row', gap: 8, paddingVertical: 2 },
   wrapRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
-  wheelColumns: { flexDirection: 'row', gap: 10 },
-  wheelCol: { flex: 1.5, gap: 6 },
-  wheelColNarrow: { flex: 1, gap: 6 },
-  wheelColTitle: { fontSize: 11.5, fontWeight: '700', color: colors.muted },
-  gridWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  timeCell: {
-    paddingHorizontal: 9, paddingVertical: 7, borderRadius: 10,
-    borderWidth: 1, borderColor: colors.line, backgroundColor: colors.paper,
-  },
-  timeCellActive: {
-    backgroundColor: colors.forest, borderColor: colors.forest,
-  },
-  timeCellText: { fontSize: 12.5, fontWeight: '600', color: colors.ink },
-  timeCellTextActive: { color: colors.white, fontWeight: '700' },
-  summaryBar: {
-    flexDirection: 'row', alignItems: 'center', gap: 8,
-    backgroundColor: colors.soft, paddingHorizontal: 12, paddingVertical: 9, borderRadius: 12,
-  },
-  summaryText: { fontSize: 13, fontWeight: '700', color: colors.forest },
   personRow: {
     flexDirection: 'row', alignItems: 'center', gap: 10,
     paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12,

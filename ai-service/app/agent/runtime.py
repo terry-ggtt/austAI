@@ -231,27 +231,14 @@ class AgentRuntime:
         leave_key = self.conversations.key(private_for_leave.bearer, body.session_id)
         leave_refs = await self.load_references(leave_key) if (not body.draft_time and image_proposals is None and body.session_id) else {}
         prior_leave = leave_refs.get("LEAVE_DRAFT") if private_for_leave.bearer else None
-        raw_pending_leave = leave_refs.get(PENDING_CHOICE)
-        resolved_question = body.question
-        if not body.draft_time and image_proposals is None and prior_leave and prior_leave.get("active") and raw_pending_leave:
-            try:
-                pending_obj = PendingClarification.model_validate(raw_pending_leave)
-                if selection_candidate(body.question) or explicit_choice(selection_text(body.question), pending_obj.options) is not None:
-                    picked = await resolve_choice(body.question, pending_obj.options, self.composer if config.llm_provider != "disabled" else None, request_id)
-                    if picked is not None and 1 <= picked <= len(pending_obj.options):
-                        opt = pending_obj.options[picked - 1]
-                        if isinstance(opt, ReplyOption):
-                            resolved_question = opt.message
-            except ValidationError:
-                pass
-        if not body.draft_time and image_proposals is None and (leave_kind := leave.route(resolved_question, prior_leave)):
+        if not body.draft_time and image_proposals is None and (leave_kind := leave.route(body.question, prior_leave)):
             turn.route = "campus_leave"
             turn.no_store = True
             turn.task_revision = leave_refs.get("TASK_REVISION")
             with_model = self.composer if config.llm_provider != "disabled" else None
             action, answer, options, auth_req, outcome = await leave.action(
                 leave_kind,
-                resolved_question,
+                body.question,
                 clock(),
                 with_model,
                 request_id,
@@ -268,7 +255,7 @@ class AgentRuntime:
                 clarification_options=options,
                 authorization_required=auth_req,
             )
-            turn.remember = (leave_key, result, not private_for_leave.bearer, resolved_question)
+            turn.remember = (leave_key, result, not private_for_leave.bearer, body.question)
             return result
         ctx = Context(CampusTools(self.java), self.composer, clock, config.timezone,
                       production=config.environment == "production")
@@ -678,11 +665,14 @@ class AgentRuntime:
             "VISION_DISABLED": (503, "图片识别暂不可用，可以先把要问的内容发成文字。"),
             "IMAGE_TOO_LARGE": (413, "图片过大，请压缩或裁剪后重试。"),
             "IMAGE_INVALID": (422, "请上传可打开的 JPEG、PNG 或 WebP 图片。"),
+            "IMAGE_UPLOAD_TIMEOUT": (408, "图片上传超时，请检查网络后重试。"),
+            "IMAGE_RECOGNITION_TIMEOUT": (504, "图片识别超时，请重试或裁剪到关键信息。"),
             "IMAGE_RECOGNITION_FAILED": (502, "暂时没能读出图片内容。可以重试或发送文字。"),
             "IMAGE_NO_COURSES": (422, "图片里未识别到课程安排，请裁剪到课程区域后重试。"),
             "SENSITIVE_INPUT": (422, "请勿在对话中发送密码或密钥。"),
             "MODEL_BUDGET_EXHAUSTED": (503, "本次对话已达到模型调用上限。"),
         }
+        timeout_code = "IMAGE_RECOGNITION_FAILED"
         try:
             if not private.bearer:
                 raise VisionFailure("AUTH_REQUIRED")
@@ -692,16 +682,19 @@ class AgentRuntime:
             if auth.status_code != 200:
                 raise VisionFailure("SESSION_EXPIRED" if auth.status_code == 401 else "IMAGE_RECOGNITION_FAILED")
             body = bytearray()
-            async with asyncio.timeout(config.vision_timeout):
+            timeout_code = "IMAGE_UPLOAD_TIMEOUT"
+            async with asyncio.timeout(45):
                 async for chunk in stream:
                     if len(body) + len(chunk) > MAX_BODY_BYTES:
                         raise VisionFailure("IMAGE_TOO_LARGE")
                     body.extend(chunk)
-                image_request = ImageRequest.model_validate_json(body)
-                session_id = image_request.session_id
-                if SECRET_TEXT.search(image_request.question):
-                    raise VisionFailure("SENSITIVE_INPUT")
-                image = await asyncio.to_thread(clean_image, image_request.image)
+            image_request = ImageRequest.model_validate_json(body)
+            session_id = image_request.session_id
+            if SECRET_TEXT.search(image_request.question):
+                raise VisionFailure("SENSITIVE_INPUT")
+            image = await asyncio.to_thread(clean_image, image_request.image)
+            timeout_code = "IMAGE_RECOGNITION_TIMEOUT"
+            async with asyncio.timeout(config.vision_timeout):
                 try:
                     if self.model_budget is not None:
                         await self.model_budget.reserve()
@@ -735,7 +728,9 @@ class AgentRuntime:
                                        turn, authorization, disconnected, groups)
         except (VisionFailure, ValidationError, ClientDisconnected, TimeoutError, httpx.HTTPError) as failure:
             code = (str(failure) if isinstance(failure, VisionFailure) else "IMAGE_INVALID" if isinstance(failure, ValidationError)
-                    else "CANCELLED" if isinstance(failure, ClientDisconnected) else "IMAGE_RECOGNITION_FAILED")
+                    else "CANCELLED" if isinstance(failure, ClientDisconnected)
+                    else timeout_code if isinstance(failure, (TimeoutError, httpx.TimeoutException))
+                    else "IMAGE_RECOGNITION_FAILED")
             if "started" in locals():
                 event("agent.model", stage="vision", result=code, started=started)
             status, message = problems.get(code, (499, "图片识别已取消。"))

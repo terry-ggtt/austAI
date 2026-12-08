@@ -99,7 +99,8 @@ class CpdailyServiceTest {
                 ),
                 List.of());
         var preview = service.preview(user, input);
-        assertEquals("counselor-1", preview.defaultApproverId());
+        assertEquals("", preview.defaultApproverId());
+        assertEquals(List.of("院级管理员", "辅导员"), preview.steps());
         assertTrue(preview.approvers().stream().anyMatch(a -> a.id().equals("counselor-1") && a.counselor()));
 
         assertThrows(AuthFailure.class, () -> service.confirm(user, new Confirm(preview.id(), "counselor-1", false)));
@@ -107,7 +108,15 @@ class CpdailyServiceTest {
         assertEquals("CPDAILY_LEAVE_FIELDS", assertThrows(AuthFailure.class, () ->
                 service.confirm(user, new Confirm(preview.id(), "foreign", true))).getMessage());
         when(api.apply(eq(session), any())).thenReturn(json.readTree("\"leave-fixture\""));
-        assertEquals(Map.of("id", "leave-fixture"), service.confirm(user, new Confirm(preview.id(), "counselor-1", true)));
+        response("leave/stu/detailOther", """
+                {"detail":{"id":"leave-fixture","userId":"synthetic-student","status":"1",
+                           "leaveName":"校内请假","leaveCreateTime":"2030-03-03 10:30","leaveReason":"合成事由"}}
+                """);
+        var receipt = service.confirm(user, new Confirm(preview.id(), "counselor-1", true));
+        assertEquals("VERIFIED", receipt.verification());
+        assertEquals("leave-fixture", receipt.id());
+        assertEquals("1", receipt.detail().leave().status());
+        assertEquals("2030-03-03 10:30", receipt.detail().leave().submittedAt());
         assertEquals("CPDAILY_PREVIEW_EXPIRED", assertThrows(AuthFailure.class, () ->
                 service.confirm(user, new Confirm(preview.id(), "counselor-1", true))).getMessage());
         verify(api).apply(eq(session), argThat(payload -> {
@@ -270,6 +279,154 @@ class CpdailyServiceTest {
         assertTrue(detail.autoReport());
         assertEquals(List.of("测试围栏"), detail.reportPlaces());
         assertEquals(List.of("刘老师（老师）"), detail.ccNames());
+    }
+
+    @Test
+    void approvesOnlyAfterTheReturnedDisclaimerIsExplicitlyAccepted() {
+        loginAndStubRules();
+        response("leave/checkApplyCondition", """
+                {"allowLeave":0,"uploadlocation":0,"openDisclaimers":1,"disclaimers":"合成免责声明"}
+                """);
+        var preview = service.preview(user, sample());
+        assertEquals("合成免责声明", preview.disclaimer());
+        assertEquals("approver", preview.defaultApproverId());
+        assertEquals("CPDAILY_DISCLAIMER_REQUIRED", assertThrows(AuthFailure.class,
+                () -> service.confirm(user, new Confirm(preview.id(), "approver", true))).getMessage());
+        verify(api, never()).apply(any(), any());
+        when(api.apply(eq(session), any())).thenReturn(json.readTree("\"pending-fixture\""));
+        response("leave/stu/detailOther", "null");
+        var receipt = service.confirm(user, new Confirm(preview.id(), "approver", true, true));
+        assertEquals("PENDING", receipt.verification());
+        assertNull(receipt.detail());
+        assertEquals("CPDAILY_WRITE_UNKNOWN", assertThrows(AuthFailure.class, () -> service.preview(user, sample())).getMessage());
+        response("leave/stu/detailOther", """
+                {"detail":{"id":"pending-fixture","userId":"another-student","status":"1"}}
+                """);
+        assertThrows(AuthFailure.class, () -> service.detail(user, "pending-fixture"));
+        assertEquals("CPDAILY_WRITE_UNKNOWN", assertThrows(AuthFailure.class, () -> service.preview(user, sample())).getMessage());
+        response("leave/stu/detailOther", """
+                {"detail":{"id":"pending-fixture","userId":"synthetic-student","status":"1",
+                 "approvers":[{"status":"1","approver":{"userName":"合成学生"},"createTime":"2030-03-03 10:30"}],
+                 "applyLocation":{"address":"合成地点"},"dormitoryInfo":"合成宿舍"}}
+                """);
+        var detail = service.detail(user, "pending-fixture");
+        assertEquals("合成地点", detail.applyLocation());
+        assertEquals("合成宿舍", detail.dormitory());
+        assertEquals("2030-03-03 10:30", detail.approvalTimeline().getFirst().time());
+        assertNotNull(service.preview(user, sample()));
+        verify(api, times(1)).apply(any(), any());
+    }
+
+    @Test
+    void schoolAttendanceIsRequiredOnlyForOffCampusLeave() {
+        loginAndStubRules();
+        response("leave/stu/queryLeaveTypeCfg", """
+                {"code":"14","wid":"fixture","enableAttach":0,"isOpenReason":0,"chooseAttendance":1}
+                """);
+        var basic = sample();
+        assertNotNull(service.preview(user, basic));
+        assertTrue(service.formRules(user, 14).chooseAttendance());
+        var where = "合成省/合成市/合成区/合成地址";
+        var missing = new LeaveInput(14, basic.start(), basic.end(), basic.reason(), true, where, "");
+        assertEquals("CPDAILY_LEAVE_FIELDS", assertThrows(AuthFailure.class, () -> service.preview(user, missing)).getMessage());
+        var input = new LeaveInput(14, basic.start(), basic.end(), basic.reason(), true, where, "", List.of(), List.of(), "0");
+        var preview = service.preview(user, input);
+        when(api.apply(eq(session), any())).thenReturn(json.readTree("\"attendance-fixture\""));
+        response("leave/stu/detailOther", """
+                {"detail":{"id":"attendance-fixture","userId":"synthetic-student","status":"1"}}
+                """);
+        assertEquals("VERIFIED", service.confirm(user, new Confirm(preview.id(), "approver", true)).verification());
+        verify(api).apply(eq(session), argThat(payload -> payload instanceof Map<?, ?> fields
+                && "0".equals(fields.get("isAttendance")) && where.equals(fields.get("destination"))));
+    }
+
+    @Test
+    void leavesUnsupportedSchoolRulesBlockedBeforeWriting() {
+        loginAndStubRules();
+        response("leave/stu/queryHolidayAutoDefine", "[{}]");
+        assertEquals("CPDAILY_LEAVE_QUESTIONS_REQUIRED",
+                assertThrows(AuthFailure.class, () -> service.preview(user, sample())).getMessage());
+        response("leave/checkApplyCondition", "{\"allowLeave\":0,\"uploadlocation\":1}");
+        assertEquals("CPDAILY_LEAVE_LOCATION_REQUIRED",
+                assertThrows(AuthFailure.class, () -> service.preview(user, sample())).getMessage());
+        verify(api, never()).apply(any(), any());
+    }
+
+    @Test
+    void acceptsOptionalAttachmentsAndRejectsForgedOrMislabeledImages() throws Exception {
+        loginAndStubRules();
+        var url = "https://wecres.campusphere.net/synthetic.jpg";
+        var original = sample();
+        var input = new LeaveInput(14, original.start(), original.end(), original.reason(), false, "", "",
+                List.of(), List.of(url));
+        assertEquals("CPDAILY_LEAVE_ATTACHMENT_REQUIRED",
+                assertThrows(AuthFailure.class, () -> service.preview(user, input)).getMessage());
+        var image = new java.awt.image.BufferedImage(2, 2, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var output = new java.io.ByteArrayOutputStream();
+        assertTrue(javax.imageio.ImageIO.write(image, "jpeg", output));
+        var encoded = java.util.Base64.getEncoder().encodeToString(output.toByteArray());
+        assertEquals("CPDAILY_ATTACHMENT_FORMAT", assertThrows(AuthFailure.class,
+                () -> service.uploadAttachment(user, new UploadInput(encoded, "image/png", "leave"))).getMessage());
+        when(api.uploadObs(eq(session), anyString(), anyString(), anyString(), any(byte[].class), eq("jpg"))).thenReturn(url);
+        assertEquals(url, service.uploadAttachment(user, new UploadInput(encoded, "image/jpeg", "leave")).get("url"));
+        assertNotNull(service.preview(user, input));
+        response("leave/stu/queryLeaveTypeCfg", """
+                {"code":"14","wid":"fixture","enableAttach":1,"isOpenReason":0,"chooseAttendance":0,"attachmentNumberLimit":2}
+                """);
+        assertTrue(service.formRules(user, 14).attachmentRequired());
+        assertEquals(2, service.formRules(user, 14).maxAttachments());
+        assertEquals("CPDAILY_LEAVE_ATTACHMENT_REQUIRED",
+                assertThrows(AuthFailure.class, () -> service.preview(user, original)).getMessage());
+        assertNotNull(service.preview(user, input));
+        assertFalse(CpdailyClient.attachmentUrl("https://elsewhere.test/?url=https://wecres.campusphere.net/img"));
+    }
+
+    @Test
+    void anotherAccountCannotConsumeThePreview() {
+        loginAndStubRules();
+        var preview = service.preview(user, sample());
+        var other = user("separate-user", "separate-student");
+        var otherSession = mock(CpdailyClient.Session.class);
+        when(api.login(eq("separate-student"), anyString(), any())).thenReturn(otherSession);
+        service.login(other, new Login("synthetic-password"));
+        assertEquals("CPDAILY_PREVIEW_EXPIRED", assertThrows(AuthFailure.class,
+                () -> service.confirm(other, new Confirm(preview.id(), "approver", true))).getMessage());
+        verify(api, never()).apply(any(), any());
+    }
+
+    @Test
+    void previewExpiresBeforeAnyUpstreamWrite() {
+        loginAndStubRules();
+        var instant = new java.util.concurrent.atomic.AtomicReference<>(clock.instant());
+        var movable = new Clock() {
+            @Override public ZoneOffset getZone() { return ZoneOffset.UTC; }
+            @Override public Clock withZone(java.time.ZoneId zone) { return Clock.fixed(instant(), zone); }
+            @Override public Instant instant() { return instant.get(); }
+        };
+        var local = new CpdailyService(api, movable);
+        local.login(user, new Login("synthetic-password"));
+        var preview = local.preview(user, sample());
+        instant.set(clock.instant().plusSeconds(301));
+        assertEquals("CPDAILY_PREVIEW_EXPIRED", assertThrows(AuthFailure.class,
+                () -> local.confirm(user, new Confirm(preview.id(), "approver", true))).getMessage());
+        verify(api, never()).apply(any(), any());
+    }
+
+    @Test
+    void genericSchoolRejectionDoesNotProveNativeSignatureForLeaveApply() throws Exception {
+        var http = mock(java.net.http.HttpClient.class);
+        @SuppressWarnings("unchecked")
+        var response = (java.net.http.HttpResponse<String>) mock(java.net.http.HttpResponse.class);
+        when(http.send(any(java.net.http.HttpRequest.class),
+                any(java.net.http.HttpResponse.BodyHandler.class))).thenReturn(response);
+        when(response.statusCode()).thenReturn(200);
+        when(response.body()).thenReturn("{\"code\":\"2210010000\",\"message\":\"synthetic rejection\"}");
+        var client = new CpdailyClient(json);
+        var upstream = new CpdailyClient.Session(http, new java.net.CookieManager());
+        assertEquals("CPDAILY_APPLY_REJECTED", assertThrows(AuthFailure.class,
+                () -> client.apply(upstream, Map.of())).getMessage());
+        assertEquals("CPDAILY_NATIVE_SIGN_REQUIRED", assertThrows(AuthFailure.class,
+                () -> client.report(upstream, Map.of())).getMessage());
     }
 
     private void loginAndStubRules() {

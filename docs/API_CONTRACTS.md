@@ -96,7 +96,7 @@
 - POST /api/v1/agent/chat 保留 question、session_id。课程任务包含 revision、groups、active、Java batch 和可选错误码。Android 草稿卡通过 `draft_action` 发送 `action`（CONFIRM 或 CANCEL）、`draft_id`、`revision` 和确认时的 `allow_conflict`。尚未生成 Java 预览的草稿可使用空 draft_id 取消。Agent 按登录会话和修订号核验后调用 Java，确认只在回读课程记录匹配后返回 committed 和 changed_on。过期卡返回 STALE_COURSE_CARD，未核实回执返回 DRAFT_STATUS_UNCONFIRMED。现有 Java 路径保留供旧客户端使用。
 - ChatResponse 的 `clarification_options` 默认空数组，最多 4 项。每项有 `kind`、`label`、`message`。REPLY 由用户点击后在同一会话发送完整消息，EDIT 仅打开输入框，可预填字段前缀，最后一项通常为「自己补充」。旧响应可省略该字段。
 - 「课程名叫 …」「第 N 组课程名叫 …」「继续加课草稿」通过同一应用会话与 session_id 寻址。任务默认保留 24 小时，Java 预检有效期单独计算。存储退化通过已有 warnings 或 error_code 返回 CONVERSATION_STORAGE_DEGRADED。
-- POST /api/v1/agent/chat/image 使用同一应用身份。JSON 为 question、session_id、image，image 是单张 JPEG、PNG 或 WebP 的 Base64。最大 3 MiB 原图、1200 万像素和单边 6500 像素。服务返回同一 ChatResponse。已认证图片上传无配置时返回 VISION_DISABLED。
+- POST /api/v1/agent/chat/image 使用同一应用身份。JSON 为 question、session_id、image，image 是单张 JPEG、PNG 或 WebP 的 Base64。最大 3 MiB 原图（Base64 4 MiB）、1200 万像素、单边 6500 像素，请求体上限 4120 KiB。服务有界读取请求流并返回单个 JSON ChatResponse。上传超时、识别超时、格式错误和大小超限各有独立错误码。视觉服务未配置时返回 VISION_DISABLED。
 - Java 学期课表的 source 包含 ACADEMIC、MANUAL、AI_TEXT、AI_IMAGE；AI/手动课都有 manualCourseId。
 
 ### V1.3 课程生命周期、二课浏览与授权恢复
@@ -138,24 +138,25 @@ Java 路由前缀 `/api/v1/cpdaily`，全部使用本人青途应用会话。今
 |POST|`/session/qrcode`、`/session/qrcode/{qrId}`|发起今日校园官方二维码会话并轮询扫码确认，核验本人学号后绑定会话|
 |GET|`/leaves?page=1`|每页 20 条假条，继续分页以学校总数为准|
 |GET|`/leaves/unreported`|本人审批已通过待销假的假条列表和校方围栏名称|
-|GET|`/leaves/{id}`|假条状态、是否离校、目的地、抄录人、审批记录、是否可撤回、销假提示和校方围栏|
+|GET|`/leaves/{id}`|假条状态、是否离校、目的地、抄送人、是否可撤回、销假提示和校方围栏。扩展 `reportRule`、`submittedAt`、`actualPeriod`、`approvalTimeline`、`applyLocation`、`disclaimer`、`dormitory`|
 |POST|`/leaves/{id}/withdraw`|撤回并删除本人尚在审批中的假条（需显式 `confirmed: true`）|
 |POST|`/leaves/{id}/report`|用户确认后采集手机 WGS84 坐标，核验假条归属及校方 BD-09 围栏后提交销假|
 |GET|`/leave-types`|学校开启的假种、是否必离校、事由最少字数和附件上限|
-|POST|`/approve-flow`|按假种与北京时间动态读取可选审批人（标记直属辅导员及默认审批人）与审批节点|
+|GET|`/leave-form-rules?type=14`|所选假种的 `maxAttachments`、`attachmentRequired`、`chooseAttendance`、`officialReason`。学校 H5 将 `enableAttach=1` 用作附件必填标记|
+|POST|`/approve-flow`|按假种与北京时间动态读取可选审批人（标记辅导员角色，唯一候选可自动填入）与审批节点|
 |GET|`/cc-candidates?role=teacher\|student&keyword=`|读取上次抄送与历史记录，或按姓名/学工号搜索师生抄录人|
-|POST|`/attachments`|校验 ≤3MB 图片并直传今日校园华为云 OBS，返回供请假或查寝使用的附件预览 URL|
-|POST|`/leave-preview`|按北京时间校验假种、事由、离校目的地、抄录人及附件，返回五分钟有效的预览和候选审批人|
-|POST|`/leave-confirm`|提交已确认预览及所选导员/审批人，一次性消费预览并更新抄送历史。回执是学校假条 ID|
+|POST|`/attachments`|校验 ≤3 MiB JPEG/PNG 实际编码及尺寸，传至今日校园 OBS 后通过校方预览接口取得 HTTPS URL。请假仅接收当前绑定上传的附件|
+|POST|`/leave-preview`|按北京时间校验假种、事由、离校目的地、抄录人及附件，返回五分钟有效的一次性预览 ID、学校免责声明、候选审批人、默认项与审批节点。离校且校方要求时需传 `attendance`（学校枚举 `"1"` / `"0"`）|
+|POST|`/leave-confirm`|提交明确确认的预览与审批人，学校有声明时同时传 `disclaimerAccepted: true`。回执含假条 `id` 和 `verification`（`VERIFIED` 带已核验的 `detail`，`PENDING` 需重新读取详情）|
 |GET|`/checkins`|辅导员签到、专用查寝、宿管查寝的今日任务，各通道单独标明是否成功读取|
 |GET|`/checkins/{source}/history?month=YYYY-MM`|指定通道月度历史明细|
 |GET|`/checkins/{source}/summary?month=YYYY-MM`|指定通道可查月份列表、月度出勤汇总统计（应签/已签/未签/请假）与任务列表|
 |GET|`/checkins/{source}/{id}/{instance}`|任务详情、发布人、校方围栏名称、拍照要求和附加题提示|
 |POST|`/checkins/{source}/{id}/{instance}/submit`|用户确认后采集手机 WGS84 坐标，校验精度和照片，按校方围栏标注是否在范围外|
 
-请假申请、撤回、审批流、抄录人检索及 OBS 附件使用原有业务 Cookie JSON 流程。定位写入必须携带当前手机坐标、`coordSystem: "WGS84"`、`accuracyMeters` 和 ISO 8601 `capturedAt`。Android 只在用户确认办理时请求前台精确 GPS，拒绝系统标记的模拟位置。Java 拒绝精度超过 50 米、过期或格式无效的坐标，并将样本转换为 BD-09 后与校方围栏比较。校园接口拒绝定位时，青途提示用户在今日校园 App 核对办理。
+请假申请、撤回、审批流、抄录人检索及 OBS 附件使用原有业务 Cookie JSON 流程。销假和查寝定位写入必须携带当前手机坐标、`coordSystem: "WGS84"`、`accuracyMeters` 和 ISO 8601 `capturedAt`。Android 只在用户确认办理时请求前台精确 GPS，拒绝系统标记的模拟位置。Java 拒绝精度超过 50 米、过期或格式无效的坐标，并将样本转换为 BD-09 后与校方围栏比较。校园接口拒绝定位时，青途提示用户在今日校园 App 核对办理。
 
-Agent 的 `POST /api/v1/agent/chat` 支持多轮与单轮 `leave_action` 编排（响应采用 `no-store`，未授权今日校园时返回 `authorization_required: "CPDAILY"`）：
-- `DRAFT`：支持快捷原因选项与自定义输入、事由不足 10 字自动规范补全、按本人课表自动提取课程请假时段（如「明天下午的课」）、动态读取可选导员选项及会话内草稿续写。用户在对话内的 `LeaveAssistantCard` 可使用今日校园格式时间选择器、选择导员和抄录人，点击确认后经 `leave-preview` → `leave-confirm` 自动提交。
+Agent 的 `POST /api/v1/agent/chat` 支持多轮与单轮 `leave_action` 编排（响应采用 `no-store`，查询需本人授权时返回 `authorization_required: "CPDAILY"`）：
+- `DRAFT`：抽取假种、起止时间、原因、离校与目的地，按明确课表指代预填，支持会话内续写和取消草稿。请假在 `CpdailyScreen` 填写并经 Java 核对与明确确认。草稿响应不生成快捷选项，也不查询审批人。旧草稿字段 `reason_completed`、`phone`、`approver_id`、`approvers` 和 `cc_people` 已移除。
 - `REPORT`：读取本人待销假假条和校方围栏名称。用户在对话卡片确认后，由 Android 读取手机实时位置并提交。Agent 不生成定位值。
 - `RECORDS` / `CHECKIN`：查询本人最近假条审批进度或今日查寝待签任务汇总，并提供页面直达入口。

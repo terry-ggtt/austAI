@@ -8,7 +8,10 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import javax.imageio.ImageIO;
 import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
@@ -31,10 +34,11 @@ public class CpdailyService {
     private final Map<UUID, PendingQr> pendingQrs = new ConcurrentHashMap<>();
     private final Map<String, Instant> nextLogin = new ConcurrentHashMap<>();
     private final Map<String, Instant> uncertainWrites = new ConcurrentHashMap<>();
+    private final Map<String, PendingReceipt> pendingReceipts = new ConcurrentHashMap<>();
 
     public record IntegrationState(String status, Instant verifiedAt) {}
     record SessionStatus(boolean connected, Instant verifiedAt, Instant expiresAt) {}
-    record Binding(CpdailyClient.Session session, Instant verifiedAt, Instant expires, Map<UUID, Draft> drafts) {}
+    record Binding(CpdailyClient.Session session, Instant verifiedAt, Instant expires, Map<UUID, Draft> drafts, Set<String> leaveAttachments) {}
     record PendingQr(CpdailyClient.QrChallenge challenge, Instant expires) {}
     record Draft(Instant expires, Map<String, Object> payload, Map<String, Candidate> candidates, List<Map<String, Object>> ccHistory) {}
     record Login(@NotBlank @Size(max = 117) String password) {
@@ -52,11 +56,15 @@ public class CpdailyService {
                          @Min(0) @Max(1) int personType) {}
     record CcPerson(String id, String userId, String name, String label, int personType, String source) {}
     record LeaveInput(@Min(1) int type, @NotNull LocalDateTime start, @NotNull LocalDateTime end,
-                      @NotBlank @Size(max = 1000) String reason, boolean out, @Size(max = 300) String destination,
+                      @NotBlank @Size(max = 300) String reason, boolean out, @Size(max = 300) String destination,
                       @Size(max = 30) String phone, @Size(max = 20) List<@Valid CcPersonInput> cc,
-                      @Size(max = 4) List<@Size(max = 600) String> attachments) {
+                      @Size(max = 4) List<@Size(max = 2048) String> attachments, @Pattern(regexp = "[01]") String attendance) {
+        LeaveInput(int type, LocalDateTime start, LocalDateTime end, String reason, boolean out, String destination,
+                   String phone, List<CcPersonInput> cc, List<String> attachments) {
+            this(type, start, end, reason, out, destination, phone, cc, attachments, null);
+        }
         LeaveInput(int type, LocalDateTime start, LocalDateTime end, String reason, boolean out, String destination, String phone) {
-            this(type, start, end, reason, out, destination, phone, List.of(), List.of());
+            this(type, start, end, reason, out, destination, phone, List.of(), List.of(), null);
         }
     }
     record ApproveFlowQuery(@Min(1) int type, @NotNull LocalDateTime start, @NotNull LocalDateTime end) {}
@@ -67,12 +75,21 @@ public class CpdailyService {
         }
     }
     record Candidate(String userId, Approver approver) {}
-    record Preview(UUID id, String disclaimer, List<Approver> approvers, String defaultApproverId) {
+    record Preview(UUID id, String disclaimer, List<Approver> approvers, String defaultApproverId, List<String> steps) {
         Preview(UUID id, String disclaimer, List<Approver> approvers) {
-            this(id, disclaimer, approvers, defaultApprover(approvers));
+            this(id, disclaimer, approvers, defaultApprover(approvers), List.of());
         }
     }
-    record Confirm(@NotNull UUID id, @NotBlank @Size(max = 64) String approverId, @AssertTrue boolean confirmed) {}
+    record Confirm(@NotNull UUID id, @NotBlank @Size(max = 64) String approverId, @AssertTrue boolean confirmed,
+                   boolean disclaimerAccepted) {
+        Confirm(UUID id, String approverId, boolean confirmed) {
+            this(id, approverId, confirmed, false);
+        }
+    }
+    record LeaveReceipt(String id, String verification, LeaveDetail detail) {}
+    private record PendingReceipt(String id, Instant expires) {}
+    record ApprovalStep(String node, String approver, String opinion, String time, String status) {}
+    record LeaveFormRules(int maxAttachments, boolean attachmentRequired, boolean chooseAttendance, String officialReason) {}
     record WithdrawInput(@AssertTrue boolean confirmed) {}
     record UploadInput(@NotBlank @Size(max = 4_200_000) String base64,
                        @Pattern(regexp = "image/(png|jpeg|jpg)") String mimeType,
@@ -94,15 +111,20 @@ public class CpdailyService {
             this(code, name, mustOut, reasonMin, 4);
         }
     }
-    record LeaveRow(String id, String type, String status, String start, String end, String reason) {}
+    record LeaveRow(String id, String type, String status, String start, String end, String reason, String submittedAt, String actualPeriod) {
+        LeaveRow(String id, String type, String status, String start, String end, String reason) {
+            this(id, type, status, start, end, reason, "", "");
+        }
+    }
     record LeavePage(List<LeaveRow> rows, boolean more) {}
     record LeaveDetail(LeaveRow leave, String reportStatus, String reportHint, boolean autoReport, List<String> reportPlaces,
                        List<String> approvalSteps, boolean out, String destination, String phone,
-                       List<String> ccNames, boolean canWithdraw, String duration) {
+                       List<String> ccNames, boolean canWithdraw, String duration,
+                       List<ApprovalStep> approvalTimeline, String applyLocation, String disclaimer, String dormitory, String reportRule) {
         LeaveDetail(LeaveRow leave, String reportStatus, String reportHint, boolean autoReport, List<String> reportPlaces,
                     List<String> approvalSteps) {
             this(leave, reportStatus, reportHint, autoReport, reportPlaces, approvalSteps,
-                    false, "", "", List.of(), "1".equals(leave.status()), "");
+                    false, "", "", List.of(), "1".equals(leave.status()), "", List.of(), "", "", "", "UNKNOWN");
         }
     }
     record Task(String group, String id, String instanceId, String name, String start, String end, String status) {}
@@ -166,7 +188,7 @@ public class CpdailyService {
             var device = UUID.nameUUIDFromBytes(("qingtu-cpdaily:" + user.id()).getBytes(StandardCharsets.UTF_8));
             var session = upstream.login(student, input.password(), device);
             var verified = clock.instant();
-            bindings.put(user.sessionId(), new Binding(session, verified, verified.plus(SESSION_TTL), new HashMap<>()));
+            bindings.put(user.sessionId(), new Binding(session, verified, verified.plus(SESSION_TTL), new HashMap<>(), ConcurrentHashMap.newKeySet()));
             pendingQrs.remove(user.sessionId());
             return Map.of("connected", true);
         } catch (AuthFailure failure) {
@@ -204,7 +226,7 @@ public class CpdailyService {
                 if (result.redirectUrl().isBlank()) throw new AuthFailure(502, "CPDAILY_LOGIN_UNAVAILABLE");
                 var session = upstream.completeQrLogin(pending.challenge(), result.redirectUrl(), user.user().studentId());
                 var verified = clock.instant();
-                bindings.put(user.sessionId(), new Binding(session, verified, verified.plus(SESSION_TTL), new HashMap<>()));
+                bindings.put(user.sessionId(), new Binding(session, verified, verified.plus(SESSION_TTL), new HashMap<>(), ConcurrentHashMap.newKeySet()));
                 yield new QrStatus("CONNECTED", true);
             }
             default -> {
@@ -226,6 +248,7 @@ public class CpdailyService {
         pendingQrs.values().removeIf(qr -> !qr.expires().isAfter(now));
         nextLogin.values().removeIf(expiry -> !expiry.isAfter(now));
         uncertainWrites.values().removeIf(expiry -> !expiry.isAfter(now));
+        pendingReceipts.values().removeIf(receipt -> !receipt.expires().isAfter(now));
     }
 
     LeavePage leaves(AuthenticatedUser user, int page) {
@@ -238,13 +261,21 @@ public class CpdailyService {
 
     LeaveDetail detail(AuthenticatedUser user, String id) {
         var data = leave(user, "leave/stu/detailOther", Map.of("id", id));
+        if (data == null || !data.isObject()) throw new AuthFailure(502, "CPDAILY_UPSTREAM");
         var detail = data.path("detail");
         if (!id.equals(detail.path("id").asText())) throw new AuthFailure(502, "CPDAILY_UPSTREAM");
         if (!user.user().studentId().equals(value(detail, "userId"))) throw new AuthFailure(404, "CPDAILY_RECORD_MISSING");
         var reportPlaces = stream(data.path("reportPlaces")).map(place -> value(place, "address")).filter(s -> !s.isBlank()).toList();
-        var steps = stream(detail.path("approvers")).map(step ->
-                String.join(" · ", value(step, "approveNode"), value(step, "approver"), value(step, "approveOption"))
-                        .replaceAll("^( · )+|( · )+$", "")).filter(s -> !s.isBlank()).toList();
+        var timeline = stream(detail.path("approvers")).map(step -> {
+            var node = stream(step.path("approveNode"))
+                    .filter(item -> value(step, "status").equals(value(item, "status"))).findFirst().orElse(step);
+            return new ApprovalStep(first(node, "nodeName", "approveNode"),
+                    step.path("approver").isObject() ? value(step.path("approver"), "userName") : value(step, "approver"),
+                    first(step, "approveOption", "approverOpinion"), value(step, "createTime"), value(step, "status"));
+        }).filter(step -> !step.node().isBlank() || !step.approver().isBlank() || !step.opinion().isBlank()
+                || !step.status().isBlank()).toList();
+        var steps = timeline.stream().map(step -> String.join(" · ",
+                List.of(step.node(), step.approver(), step.opinion()).stream().filter(value -> !value.isBlank()).toList())).toList();
         var outStatus = value(detail, "outStatus");
         boolean out = "true".equalsIgnoreCase(outStatus) || "1".equals(outStatus) || detail.path("outStatus").asBoolean(false);
         boolean autoReport = !out
@@ -259,16 +290,29 @@ public class CpdailyService {
         var status = value(detail, "status");
         boolean canWithdraw = "1".equals(status) && (!data.path("condition").isObject()
                 || data.path("condition").path("allowWithdraw").asInt(1) == 1);
-        return new LeaveDetail(leaveRow(detail), value(detail, "reportStatus"), value(detail, "actEndTimeDesc"),
+        var reportRule = autoReport ? "AUTO" : switch (value(data.path("leaveType"), "reportApply")) {
+            case "0" -> "SELF";
+            case "1" -> "APPROVAL";
+            default -> "UNKNOWN";
+        };
+        var result = new LeaveDetail(leaveRow(detail), value(detail, "reportStatus"), value(detail, "actEndTimeDesc"),
                 autoReport, reportPlaces, steps, out, value(detail, "destination"), value(detail, "urgencyMobile"),
-                List.copyOf(ccNames), canWithdraw, first(detail, "leaveTime", "totalDay"));
+                List.copyOf(ccNames), canWithdraw, first(detail, "leaveTime", "totalDay"), timeline,
+                detail.path("applyLocation").isObject() ? value(detail.path("applyLocation"), "address")
+                        : value(detail, "applyLocation"), value(detail, "disclaimers"), value(detail, "dormitoryInfo"), reportRule);
+        var student = user.user().studentId();
+        var pending = pendingReceipts.get(student);
+        if (pending != null && id.equals(pending.id()) && pendingReceipts.remove(student, pending)) {
+            uncertainWrites.remove(student, pending.expires());
+        }
+        return result;
     }
 
     List<LeaveType> types(AuthenticatedUser user) {
         return stream(requiredArray(leave(user, "leave/queryLeaveTypes", Map.of()), "leaveType"))
                 .filter(row -> row.path("code").asInt(0) > 0 && !value(row, "name").isBlank())
                 .map(row -> new LeaveType(row.path("code").asInt(), value(row, "name"), flag(row, "mustOut"),
-                        row.path("reasonWordLimit").asInt(10), row.path("attachmentNumberLimit").asInt(4))).toList();
+                        row.path("reasonWordLimit").asInt(10), Math.clamp(row.path("attachmentNumberLimit").asInt(4), 0, 4))).toList();
     }
 
     ApproveFlowResult approveFlow(AuthenticatedUser user, ApproveFlowQuery input) {
@@ -277,10 +321,8 @@ public class CpdailyService {
         var end = SCHOOL_TIME.format(input.end());
         var flow = leave(user, "leave/stu/obtainApproveFlow", Map.of("leaveType", input.type(), "startTime", start, "endTime", end));
         var candidates = extractCandidates(flow);
-        var steps = stream(flow.path("approveNodes")).flatMap(level -> stream(level.path("approveNode")))
-                .map(node -> value(node, "nodeName")).filter(s -> !s.isBlank()).distinct().toList();
         var approvers = candidates.values().stream().map(Candidate::approver).toList();
-        return new ApproveFlowResult(approvers, steps, defaultApprover(approvers));
+        return new ApproveFlowResult(approvers, flowSteps(flow), defaultApprover(approvers));
     }
 
     List<CcPerson> ccCandidates(AuthenticatedUser user, String role, String keyword) {
@@ -321,7 +363,7 @@ public class CpdailyService {
         if (bytes.length == 0 || bytes.length > 3 * 1024 * 1024) {
             throw new AuthFailure(400, "CPDAILY_ATTACHMENT_LIMIT");
         }
-        var ext = input.mimeType() != null && input.mimeType().contains("png") ? "png" : "jpg";
+        var ext = checkedImageExtension(bytes, input.mimeType());
         var target = input.target() == null ? "leave" : input.target();
         try {
             String url;
@@ -333,10 +375,88 @@ public class CpdailyService {
                 url = upstream.uploadObs(binding.session(), ch.uploadPolicy(),
                         ch.app() + ch.api() + "/previewAttachment", ch.app() + ch.page(), bytes, ext);
             }
+            if ("leave".equals(target)) {
+                synchronized (binding) {
+                    if (binding.leaveAttachments().size() >= 64) throw new AuthFailure(429, "CPDAILY_ATTACHMENT_LIMIT");
+                    binding.leaveAttachments().add(url);
+                }
+            }
             return Map.of("url", url);
         } catch (AuthFailure failure) {
             throw invalidateIfExpired(user, binding, failure);
         }
+    }
+
+    static String checkedImageExtension(byte[] bytes, String declaredMime) {
+        try (var source = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
+            if (source == null) throw new AuthFailure(400, "CPDAILY_ATTACHMENT_FORMAT");
+            var readers = ImageIO.getImageReaders(source);
+            if (!readers.hasNext()) throw new AuthFailure(400, "CPDAILY_ATTACHMENT_FORMAT");
+            var reader = readers.next();
+            try {
+                var ext = switch (reader.getFormatName().toLowerCase(Locale.ROOT)) {
+                    case "jpeg" -> "jpg";
+                    case "png" -> "png";
+                    default -> throw new AuthFailure(400, "CPDAILY_ATTACHMENT_FORMAT");
+                };
+                boolean matches = declaredMime == null || ("png".equals(ext) ? "image/png".equals(declaredMime)
+                        : Set.of("image/jpeg", "image/jpg").contains(declaredMime));
+                reader.setInput(source, true, true);
+                long width = reader.getWidth(0);
+                long height = reader.getHeight(0);
+                if (!matches || width * height > 12_000_000 || Math.max(width, height) > 6500
+                        || reader.read(0) == null) throw new AuthFailure(400, "CPDAILY_ATTACHMENT_FORMAT");
+                return ext;
+            } finally {
+                reader.dispose();
+            }
+        } catch (IOException | IllegalArgumentException failure) {
+            throw new AuthFailure(400, "CPDAILY_ATTACHMENT_FORMAT");
+        }
+    }
+
+    LeaveFormRules formRules(AuthenticatedUser user, int type) {
+        var condition = leave(user, "leave/checkApplyCondition", Map.of("type", 1));
+        var settings = leaveSettings(user, type);
+        var questions = leave(user, "leave/stu/queryHolidayAutoDefine", Map.of("leaveTypeWid", value(settings, "wid")));
+        return new LeaveFormRules(attachmentLimit(settings), flag(settings, "enableAttach") || flag(settings, "mustAttach"),
+                leaveFlag(settings, "chooseAttendance") == 1, unsupportedLeaveRule(condition, settings, questions));
+    }
+
+    private JsonNode leaveSettings(AuthenticatedUser user, int type) {
+        var settings = leave(user, "leave/stu/queryLeaveTypeCfg", Map.of("code", type));
+        if (settings.path("code").asInt(-1) != type || value(settings, "wid").isBlank()) {
+            throw new AuthFailure(502, "CPDAILY_UPSTREAM");
+        }
+        return settings;
+    }
+
+    private static String unsupportedLeaveRule(JsonNode condition, JsonNode settings, JsonNode questions) {
+        int location = leaveFlag(condition, "uploadlocation");
+        int reason = leaveFlag(settings, "isOpenReason");
+        leaveFlag(settings, "chooseAttendance");
+        leaveFlag(settings, "enableAttach");
+        if (!questions.isArray()) throw new AuthFailure(502, "CPDAILY_UPSTREAM");
+        if (location == 1) return "CPDAILY_LEAVE_LOCATION_REQUIRED";
+        if (reason == 1) return "CPDAILY_LEAVE_REASON_RULE_REQUIRED";
+        if (!questions.isEmpty()) return "CPDAILY_LEAVE_QUESTIONS_REQUIRED";
+        if (flag(condition, "openDisclaimers") && value(condition, "disclaimers").isBlank()) {
+            return "CPDAILY_USE_OFFICIAL";
+        }
+        return "";
+    }
+
+    private static int attachmentLimit(JsonNode settings) {
+        return Math.clamp(settings.path("attachmentNumberLimit").asInt(4), 0, 4);
+    }
+
+    private static int leaveFlag(JsonNode node, String name) {
+        var wire = value(node, name);
+        return switch (wire) {
+            case "0", "false" -> 0;
+            case "1", "true" -> 1;
+            default -> throw new AuthFailure(502, "CPDAILY_UPSTREAM");
+        };
     }
 
     Preview preview(AuthenticatedUser user, LeaveInput input) {
@@ -350,7 +470,6 @@ public class CpdailyService {
         var out = input.out() || type.mustOut();
         boolean validTravel = !out || (destination.matches("[^/]+/[^/]+/[^/]+/.+")
                 && (phone.isEmpty() || phone.matches("[+0-9 -]{6,30}")));
-        var attachments = validateAttachments(input.attachments(), type.maxAttachments());
         if (!input.start().isBefore(input.end()) || reason.codePointCount(0, reason.length()) < type.reasonMin()
                 || !validTravel) {
             throw new AuthFailure(400, "CPDAILY_LEAVE_FIELDS");
@@ -360,25 +479,19 @@ public class CpdailyService {
         int allow = condition.path("allowLeave").asInt(-1);
         if (allow < 0) throw new AuthFailure(502, "CPDAILY_UPSTREAM");
         if (allow != 0) throw new AuthFailure(409, "CPDAILY_OPEN_LEAVE");
-        if (condition.path("uploadlocation").asInt(-1) != 0) throw new AuthFailure(409, "CPDAILY_USE_OFFICIAL");
-        var settings = leave(user, "leave/stu/queryLeaveTypeCfg", Map.of("code", type.code()));
-        var typeId = value(settings, "wid");
-        if (settings.path("code").asInt(-1) != type.code() || typeId.isBlank()) {
-            throw new AuthFailure(502, "CPDAILY_UPSTREAM");
+        var settings = leaveSettings(user, type.code());
+        var questions = leave(user, "leave/stu/queryHolidayAutoDefine", Map.of("leaveTypeWid", value(settings, "wid")));
+        var official = unsupportedLeaveRule(condition, settings, questions);
+        if (!official.isEmpty()) throw new AuthFailure(409, official);
+        var attachments = validateAttachments(input.attachments(), Math.min(type.maxAttachments(), attachmentLimit(settings)));
+        if (((flag(settings, "enableAttach") || flag(settings, "mustAttach")) && attachments.isEmpty())
+                || !binding.leaveAttachments().containsAll(attachments)) {
+            throw new AuthFailure(400, "CPDAILY_LEAVE_ATTACHMENT_REQUIRED");
         }
-        if (settings.path("mustAttach").asInt(0) == 1 && attachments.isEmpty()) {
+        boolean attendanceRequired = out && leaveFlag(settings, "chooseAttendance") == 1;
+        if (attendanceRequired && !Set.of("0", "1").contains(strip(input.attendance()))) {
             throw new AuthFailure(400, "CPDAILY_LEAVE_FIELDS");
         }
-        if ((settings.path("enableAttach").asInt(-1) != 0 && !attachments.isEmpty() && settings.path("enableAttach").asInt(0) != 1)
-                || settings.path("isOpenReason").asInt(-1) != 0
-                || settings.path("chooseAttendance").asInt(-1) != 0) {
-            throw new AuthFailure(409, "CPDAILY_USE_OFFICIAL");
-        }
-        if (settings.path("enableAttach").asInt(-1) < 0) {
-            throw new AuthFailure(502, "CPDAILY_UPSTREAM");
-        }
-        var questions = leave(user, "leave/stu/queryHolidayAutoDefine", Map.of("leaveTypeWid", typeId));
-        if (!questions.isArray() || !questions.isEmpty()) throw new AuthFailure(409, "CPDAILY_USE_OFFICIAL");
         leave(user, "leave/stu/checkOnceLeave", Map.of());
         var start = SCHOOL_TIME.format(input.start());
         var end = SCHOOL_TIME.format(input.end());
@@ -386,7 +499,6 @@ public class CpdailyService {
         var candidates = extractCandidates(flow);
         if (candidates.isEmpty()) throw new AuthFailure(409, "CPDAILY_USE_OFFICIAL");
         var disclaimer = flag(condition, "openDisclaimers") ? value(condition, "disclaimers") : "";
-        if (flag(condition, "openDisclaimers") && disclaimer.isBlank()) throw new AuthFailure(409, "CPDAILY_USE_OFFICIAL");
 
         var ccTeachers = new ArrayList<Map<String, Object>>();
         var ccStudents = new ArrayList<Map<String, Object>>();
@@ -418,8 +530,7 @@ public class CpdailyService {
         payload.put("urgencyMobile", out ? phone : "");
         payload.put("disclaimers", disclaimer);
         payload.put("location", Map.of("address", "", "longitude", "", "latitude", ""));
-        payload.put("locationType", 0);
-        payload.put("isAttendance", null);
+        payload.put("isAttendance", attendanceRequired ? input.attendance() : null);
         payload.put("applyAttach", attachments.stream().map(url -> Map.of("url", url, "type", 1)).toList());
         payload.put("holidayAutoDefineVos", List.of());
         payload.put("ccInfo", Map.of("teachers", List.copyOf(ccTeachers), "students", List.copyOf(ccStudents)));
@@ -437,10 +548,10 @@ public class CpdailyService {
                     payload, candidates, List.copyOf(ccHistory)));
         }
         var approvers = candidates.values().stream().map(Candidate::approver).toList();
-        return new Preview(id, disclaimer, approvers, defaultApprover(approvers));
+        return new Preview(id, disclaimer, approvers, defaultApprover(approvers), flowSteps(flow));
     }
 
-    Map<String, String> confirm(AuthenticatedUser user, Confirm input) {
+    LeaveReceipt confirm(AuthenticatedUser user, Confirm input) {
         if (!input.confirmed()) throw new AuthFailure(400, "CPDAILY_LEAVE_FIELDS");
         var binding = binding(user);
         synchronized (binding) {
@@ -451,22 +562,32 @@ public class CpdailyService {
             var candidate = candidates.get(input.approverId());
             if (candidate == null) throw new AuthFailure(400, "CPDAILY_LEAVE_FIELDS");
             var payload = draft.payload();
+            if (!"".equals(payload.get("disclaimers")) && !input.disclaimerAccepted()) {
+                throw new AuthFailure(400, "CPDAILY_DISCLAIMER_REQUIRED");
+            }
             binding.drafts().remove(input.id());
             payload.put("approverWid", candidate.approver().id());
             payload.put("approverName", candidate.approver().name());
             payload.put("approverId", candidate.userId());
-            return writeOnce(user, binding, () -> {
+            return writeOnce(user, binding, reservation -> {
                 var result = upstream.apply(binding.session(), payload);
-                var id = result.isString() ? result.asText() : value(result, "id");
+                var id = result == null ? "" : result.isString() ? result.asText() : value(result, "id");
                 if (!id.matches("[A-Za-z0-9_-]{1,64}")) throw new AuthFailure(502, "CPDAILY_WRITE_UNKNOWN");
+                LeaveDetail verified;
+                try {
+                    verified = detail(user, id);
+                } catch (AuthFailure failure) {
+                    pendingReceipts.put(user.user().studentId(), new PendingReceipt(id, reservation));
+                    return new LeaveReceipt(id, "PENDING", null);
+                }
                 if (!draft.ccHistory().isEmpty()) {
                     try {
                         upstream.leave(binding.session(), "leave/stu/addSearchHistory4cc", Map.of("personInfos", draft.ccHistory()));
                     } catch (AuthFailure ignored) {
-                        // Search history update is non-critical after the leave ID receipt is confirmed.
+                        // A history update cannot change a verified leave receipt.
                     }
                 }
-                return Map.of("id", id);
+                return new LeaveReceipt(id, "VERIFIED", verified);
             });
         }
     }
@@ -679,19 +800,22 @@ public class CpdailyService {
         return candidates;
     }
 
+    private static List<String> flowSteps(JsonNode flow) {
+        return stream(flow.path("approveNodes")).flatMap(level -> stream(level.path("approveNode")))
+                .map(node -> value(node, "nodeName")).filter(name -> !name.isBlank()).distinct().toList();
+    }
+
     private static String defaultApprover(List<Approver> approvers) {
-        if (approvers == null || approvers.isEmpty()) return "";
-        return approvers.stream().filter(Approver::counselor).map(Approver::id).findFirst()
-                .orElseGet(() -> approvers.size() == 1 ? approvers.getFirst().id() : approvers.getLast().id());
+        return approvers.size() == 1 ? approvers.getFirst().id() : "";
     }
 
     private static List<String> validateAttachments(List<String> attachments, int maxAttachments) {
         if (attachments == null || attachments.isEmpty()) return List.of();
-        if (attachments.size() > Math.max(1, maxAttachments)) throw new AuthFailure(400, "CPDAILY_ATTACHMENT_LIMIT");
+        if (attachments.size() > maxAttachments) throw new AuthFailure(400, "CPDAILY_ATTACHMENT_LIMIT");
         var clean = new ArrayList<String>(attachments.size());
         for (var item : attachments) {
             var u = strip(item);
-            if (!u.startsWith("https://") || !u.contains(".campusphere.net/")) {
+            if (!CpdailyClient.attachmentUrl(u)) {
                 throw new AuthFailure(400, "CPDAILY_LEAVE_FIELDS");
             }
             clean.add(u);
@@ -811,17 +935,24 @@ public class CpdailyService {
 
     /** Reserve the student's one write until its outcome is known, including across app sessions. */
     private <T> T writeOnce(AuthenticatedUser user, Binding binding, Supplier<T> request) {
+        return writeOnce(user, binding, reservation -> request.get());
+    }
+
+    private <T> T writeOnce(AuthenticatedUser user, Binding binding, java.util.function.Function<Instant, T> request) {
         var key = user.user().studentId();
         var reservation = clock.instant().plus(SESSION_TTL);
         if (uncertainWrites.putIfAbsent(key, reservation) != null) throw new AuthFailure(409, "CPDAILY_WRITE_UNKNOWN");
         boolean unknown = false;
         try {
-            return schoolRequest(user, binding, request);
+            return schoolRequest(user, binding, () -> request.apply(reservation));
         } catch (AuthFailure failure) {
             unknown = "CPDAILY_WRITE_UNKNOWN".equals(failure.getMessage());
             throw failure;
         } finally {
-            if (!unknown) uncertainWrites.remove(key, reservation);
+            var pending = pendingReceipts.get(key);
+            if (!unknown && (pending == null || !reservation.equals(pending.expires()))) {
+                uncertainWrites.remove(key, reservation);
+            }
         }
     }
 
@@ -853,8 +984,12 @@ public class CpdailyService {
     private static LeaveRow leaveRow(JsonNode row) {
         var id = value(row, "id");
         if (!id.matches("[A-Za-z0-9_-]{1,64}")) throw new AuthFailure(502, "CPDAILY_UPSTREAM");
+        var start = first(row, "startDate", "startTime");
+        var actualEnd = value(row, "actEndTime");
+        var actualPeriod = start.isBlank() || actualEnd.isBlank() ? "" : start + " 至 " + actualEnd;
         return new LeaveRow(id, first(row, "leaveName", "leaveType"), value(row, "status"),
-                first(row, "startDate", "startTime"), first(row, "endDate", "endTime"), value(row, "leaveReason"));
+                start, first(row, "endDate", "endTime"), value(row, "leaveReason"),
+                first(row, "applyTime", "leaveCreateTime"), actualPeriod);
     }
 
     private static List<Task> tasks(JsonNode day) {

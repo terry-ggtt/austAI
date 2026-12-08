@@ -14,16 +14,12 @@ from app.agent.services import PrivateCampus, ToolError
 from app.clients.model import ModelError
 from app.schemas import (
     ClarificationOption,
-    EditOption,
     LeaveAction,
-    LeaveApproverOption,
-    LeaveCcPerson,
     LeaveDraftAction,
     LeaveDraftFields,
     LeaveRecordsAction,
     LeaveReportAction,
     LeaveReportItem,
-    ReplyOption,
 )
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -40,7 +36,6 @@ APPLY_CUE = re.compile(
 
 REASON_EXPLICIT = re.compile(r"(?:因为|由于|(?:请假)?(?:事由|原因)(?:是|为|[:：]))\s*([^。\n；;！!？?]+)")
 DESTINATION_EXPLICIT = re.compile(r"(?:目的地|去往|前往地址)(?:是|为|[:：])\s*([^\s，,。；;！!？?]+/[^\s，,。；;！!？?]+)")
-APPROVER_EXPLICIT = re.compile(r"(?:审批人|导员|辅导员)(?:选|选择|是|为|[:：])\s*([^\s，,。；;！!？?]{2,20})")
 TIME_EXPLICIT_PREFIX = re.compile(r"^(?:请假时间|时间)(?:是|为|选|[:：])\s*")
 TIME_RANGE = re.compile(
     r"(?<!\d)(\d{1,2})(?:[:：点时](\d{1,2})分?)?\s*(?:到|至|[-—~～])\s*(?:(上午|中午|下午|晚上|晚间)\s*)?(\d{1,2})(?:[:：点时](\d{1,2})分?)?(?!\d)"
@@ -55,7 +50,7 @@ SECTION_RANGE = re.compile(r"第?\s*([一二三四五六七八九十\d]{1,2})\s*
 COLLOQUIAL_ILLNESS = re.compile(
     r"(?:我|今天|昨晚|突然|有点|身体)?(生病了?|发烧了?|感冒了?|头疼|头痛|肚子疼|胃疼|胃痛|牙疼|牙痛|身体不适|不舒服|去(?:校)?医院[^\s，,。；;]{0,10})"
 )
-OTHER_TOPIC = re.compile(r"天气|带伞|下雨|气温|空教室|自习室|成绩|绩点|GPA|培养方案|公告|通知|二课|第二课堂|学时|比赛|竞赛官网")
+OTHER_TOPIC = re.compile(r"加课|添加课程|课程草稿|天气|带伞|下雨|气温|空教室|自习室|成绩|绩点|GPA|培养方案|公告|通知|二课|第二课堂|学时|比赛|竞赛官网")
 
 UNIT_TIMES: dict[int, tuple[str, str]] = {
     1: ("08:00", "08:45"),
@@ -82,26 +77,6 @@ PERIOD_WINDOWS: dict[str, tuple[str, str]] = {
 }
 
 CN_NUMBERS = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10, "十一": 11, "十二": 12}
-
-QUICK_REASON_PRESETS: tuple[tuple[str, str], ...] = (
-    ("身体不适前往医院就诊", "因身体不适需要前往医院就诊检查，特此向导员申请请假"),
-    ("感冒发烧需在宿舍休息", "因突发感冒发烧身体不适，需在宿舍休息调养，特此请假"),
-    ("有紧急个人事务或活动", "因有紧急个人事务需要本人前往现场处理，特此申请请假"),
-)
-
-
-class _JavaApprover(BaseModel):
-    id: str
-    name: str
-    role: str = ""
-    counselor: bool = False
-
-
-class _JavaApproveFlow(BaseModel):
-    approvers: list[_JavaApprover] = Field(default_factory=list)
-    steps: list[str] = Field(default_factory=list)
-    defaultApproverId: str = ""
-
 
 class _JavaLeaveRow(BaseModel):
     id: str
@@ -167,7 +142,7 @@ def route(question: str, prior_leave: dict | None = None) -> str | None:
 
 
 def _is_leave_follow_up(text: str, prior_leave: dict) -> bool:
-    if REASON_EXPLICIT.search(text) or DESTINATION_EXPLICIT.search(text) or APPROVER_EXPLICIT.search(text):
+    if REASON_EXPLICIT.search(text) or DESTINATION_EXPLICIT.search(text):
         return True
     if TIME_EXPLICIT_PREFIX.search(text) or FULL_RANGE.search(text) or TIME_RANGE.search(text):
         return True
@@ -175,9 +150,6 @@ def _is_leave_follow_up(text: str, prior_leave: dict) -> bool:
         return True
     if any(w in text for w in ("今天", "明天", "后天", "上午", "下午", "晚上", "全天")) and len(text) <= 40:
         return True
-    for ap in prior_leave.get("approvers") or []:
-        if ap.get("name") and ap["name"] in text:
-            return True
     step = prior_leave.get("step")
     if step == "REASON" and 1 <= len(text) <= 200 and not text.endswith(("?", "？")):
         return True
@@ -230,66 +202,6 @@ def _extract_target_date(question: str, now: datetime) -> date | None:
             days_ahead = 7
         return now.date() + timedelta(days=days_ahead)
     return None
-
-
-def complete_short_reason(reason: str) -> tuple[str, bool]:
-    """Ensure reason meets AUST's >= 10 character requirement without fabricating medical diagnoses."""
-    clean = reason.strip().strip("。；;，,！! ")
-    clean = re.sub(r"^(?:请假原因|请假事由|原因|事由)(?:是|为|[:：])?\s*", "", clean).strip()
-    if not clean:
-        return "", False
-    if len(clean) >= 10:
-        return clean[:1000], False
-    if re.search(r"病|发烧|感冒|疼|痛|不舒服|不适|医院|就医|复诊|看牙|挂水|输液", clean):
-        if clean.startswith("我"):
-            clean_body = clean[1:].lstrip()
-        else:
-            clean_body = clean
-        expanded = f"因身体不适（{clean_body}），需前往就诊并休息调养，特此请假"
-    elif re.search(r"家|父母|亲属|老家|回乡", clean):
-        expanded = f"因家中事务（{clean}）需本人及时处理，特此向导员申请请假"
-    elif re.search(r"比赛|竞赛|活动|志愿|训练|面试|考试|考证", clean):
-        expanded = f"因需参加{clean}相关安排，特此向导员申请请假"
-    else:
-        expanded = f"因个人事务（{clean}）需本人及时前往处理，特此申请请假"
-    return expanded[:1000], True
-
-
-async def _polish_reason_with_model(raw_reason: str, model, request_id) -> tuple[str, bool]:
-    clean = raw_reason.strip().strip("。；;，,！! ")
-    clean = re.sub(r"^(?:请假原因|请假事由|原因|事由)(?:是|为|[:：])?\s*", "", clean).strip()
-    if not clean:
-        return "", False
-    if len(clean) >= 10:
-        return clean[:1000], False
-    fallback_text, _ = complete_short_reason(clean)
-    if not callable(getattr(model, "complete", None)):
-        return fallback_text, True
-    payload = {
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "你是高校请假事由规范化助手。用户输入的请假原因不足10个字，请在不编造具体医院名称、疾病诊断或地点的前提下，"
-                    "将其自然扩写为12到32个汉字的规范请假事由。只输出 JSON：{\"reason\": \"...\"}。"
-                ),
-            },
-            {"role": "user", "content": json.dumps({"raw_reason": clean}, ensure_ascii=False)},
-        ],
-    }
-    try:
-        async with asyncio.timeout(4):
-            res = await model.complete(payload, request_id, retry=False)
-            content = res.get("content") if isinstance(res, dict) else None
-            if isinstance(content, str):
-                parsed = json.loads(content)
-                candidate = str(parsed.get("reason") or "").strip()
-                if 10 <= len(candidate) <= 80:
-                    return candidate, True
-    except (ModelError, TimeoutError, ValueError, KeyError):
-        pass
-    return fallback_text, True
 
 
 def fallback(question: str, now: datetime, prior_step: str | None = None) -> LeaveDraftFields:
@@ -402,34 +314,6 @@ async def _resolve_course_window(
 
     slot = PERIOD_WINDOWS.get(period or "全天", ("08:00", "21:55"))
     return f"{day.isoformat()} {slot[0]}", f"{day.isoformat()} {slot[1]}", []
-
-
-def reason_options() -> list[ClarificationOption]:
-    options: list[ClarificationOption] = [
-        ReplyOption(label=label, message=f"请假原因：{text}")
-        for label, text in QUICK_REASON_PRESETS
-    ]
-    options.append(EditOption(label="自己写请假原因…", message="请假原因："))
-    return options
-
-
-def time_options(now: datetime) -> list[ClarificationOption]:
-    today = now.date().isoformat()
-    tomorrow = (now.date() + timedelta(days=1)).isoformat()
-    return [
-        ReplyOption(label="今天下午课 (14:00–17:40)", message=f"请假时间：{today} 14:00 至 {today} 17:40"),
-        ReplyOption(label="明天上午课 (08:00–11:40)", message=f"请假时间：{tomorrow} 08:00 至 {tomorrow} 11:40"),
-        ReplyOption(label="明天下午课 (14:00–17:40)", message=f"请假时间：{tomorrow} 14:00 至 {tomorrow} 17:40"),
-        EditOption(label="自定义时间（或在上方卡片滚轮选择）…", message=f"请假时间：{tomorrow} "),
-    ]
-
-
-def approver_options(approvers: list[LeaveApproverOption]) -> list[ClarificationOption]:
-    opts: list[ClarificationOption] = []
-    for person in approvers[:4]:
-        tag = f"（{person.role}）" if person.role else ("（辅导员）" if person.counselor else "")
-        opts.append(ReplyOption(label=f"审批人：{person.name}{tag}", message=f"审批人选 {person.name}"))
-    return opts
 
 
 async def action(
@@ -588,9 +472,10 @@ async def action(
             "ACTION",
         )
 
-    # DRAFT workflow (supports single-shot extraction AND multi-turn wizard)
+    # Draft extraction, including explicit corrections across turns
     now = clock.astimezone(SHANGHAI)
-    prior = LeaveDraftAction.model_validate(prior_leave) if prior_leave and prior_leave.get("active") else None
+    new_request = re.search(r"(?:重新|再|另|新).{0,4}(?:请假|假条)|(?:新建|新开).{0,6}(?:请假|假条)", question)
+    prior = LeaveDraftAction.model_validate(prior_leave) if prior_leave and prior_leave.get("active") and not new_request else None
     defaults = fallback(question, now, prior.step if prior else None)
     extracted = LeaveDraftFields()
 
@@ -645,117 +530,37 @@ async def action(
     if start and end and start >= end:
         end = None
 
-    # Reason resolution + >= 10 chars completion
-    candidate_reason = (
-        extracted.reason if extracted.reason and extracted.reason in question else defaults.reason
-    )
-    reason_completed = prior.reason_completed if prior else False
-    final_reason = prior.reason if prior else None
-    if candidate_reason:
-        final_reason, reason_completed = await _polish_reason_with_model(candidate_reason, model, request_id)
-
+    candidate_reason = extracted.reason if extracted.reason and extracted.reason in question else defaults.reason
+    final_reason = candidate_reason or (prior.reason if prior else None)
     leave_type = defaults.leave_type or extracted.leave_type or (prior.leave_type if prior else None)
-    out = defaults.out if defaults.out is not None else (extracted.out if extracted.out is not None else (prior.out if prior else None))
+    out = defaults.out if defaults.out is not None else extracted.out
+    if out is None and prior:
+        out = prior.out
     if leave_type == "OUT_OF_CITY":
         out = True
     destination = (
         extracted.destination if extracted.destination and extracted.destination in question
         else defaults.destination or (prior.destination if prior else None)
     )
-    phone = prior.phone if prior else None
 
-    # Approvers & Counselor lookup when time is ready and Cpdaily is connected
-    approvers: list[LeaveApproverOption] = list(prior.approvers) if prior else []
-    approver_id: str | None = prior.approver_id if prior else None
-    auth_required: Literal["ACADEMIC", "SECOND_CLASSROOM", "CPDAILY"] | None = None
-
-    effective_type_code = 13 if (leave_type == "OUT_OF_CITY") else 14
-    if start and end and private and private.bearer:
-        try:
-            flow = await private.read(
-                "cpdaily/approve-flow",
-                _JavaApproveFlow,
-                payload={"type": effective_type_code, "start": start.replace(" ", "T"), "end": end.replace(" ", "T")},
-            )
-            approvers = [
-                LeaveApproverOption(id=a.id, name=a.name, role=a.role, counselor=a.counselor)
-                for a in flow.approvers
-            ]
-            if not approver_id and len(approvers) == 1:
-                approver_id = approvers[0].id
-        except ToolError as err:
-            if err.authorization == "CPDAILY":
-                auth_required = "CPDAILY"
-
-    # Match user-selected approver by name in follow-up
-    if approvers:
-        explicit_ap = APPROVER_EXPLICIT.search(question)
-        target_name = explicit_ap[1].strip() if explicit_ap else question.strip()
-        for ap in approvers:
-            if ap.name in target_name:
-                approver_id = ap.id
-                break
-
-    # Determine current interactive wizard step & options
-    options: list[ClarificationOption] = []
-    outcome = "ACTION"
-    notes: list[str] = []
-    if matched_courses:
-        notes.append(f"已结合你的课表匹配课程时段：{'、'.join(matched_courses)}")
-    if reason_completed and candidate_reason:
-        notes.append(f"已按今日校园不少于 10 字要求补全事由为「{final_reason}」（可随时修改）")
-
+    missing: list[str] = []
+    if not leave_type:
+        missing.append("请假类型")
+    if not start or not end:
+        missing.append("起止时间")
     if not final_reason:
-        step: Literal["REASON", "TIME", "DESTINATION", "APPROVER", "CONFIRM"] = "REASON"
-        options = reason_options()
-        outcome = "CLARIFY"
-        lead = "请选择你的请假原因（也可点击最后一项自己输入，若不足 10 字我会自动帮你规范补全）："
+        missing.append("请假原因")
+    if out and (not destination or len([part for part in destination.split("/") if part.strip()]) < 4):
+        missing.append("离校目的地")
+    if not final_reason:
+        step = "REASON"
     elif not start or not end:
         step = "TIME"
-        options = time_options(now)
-        outcome = "CLARIFY"
-        lead = "请选择请假起止时间，你可以在上方请假卡片中使用「今日校园滚轮选择器」，或直接点选下方常用时段："
-    elif out and (not destination or len([p for p in destination.split("/") if p.strip()]) < 4):
+    elif "离校目的地" in missing:
         step = "DESTINATION"
-        options = [
-            ReplyOption(label="淮南市田家庵区（市内）", message="目的地：安徽省/淮南市/田家庵区/市中心"),
-            ReplyOption(label="合肥市蜀山区", message="目的地：安徽省/合肥市/蜀山区/政务文化新区"),
-            ReplyOption(label="改为校内不离校", message="校内请假，不离校"),
-            EditOption(label="手动填写目的地（省/市/区/详细地址）…", message="目的地：安徽省/"),
-        ]
-        outcome = "CLARIFY"
-        lead = "离校请假需要填写目的地（省/市/区/详细地址），请选择或补充："
-    elif auth_required == "CPDAILY":
-        step = "APPROVER"
-        lead = "请假时间和事由已为你填好！请先点击下方「前往今日校园授权」，授权后即可选择导员并一键确认提交。"
-    elif approvers and not approver_id:
-        step = "APPROVER"
-        options = approver_options(approvers)
-        outcome = "CLARIFY"
-        lead = "请选择本次请假的审批导员（也可直接在卡片中点选并点击确认提交）："
     else:
         step = "CONFIRM"
-        if not leave_type:
-            leave_type = "OUT_OF_CITY" if out else "IN_CAMPUS"
-        if out is None:
-            out = leave_type == "OUT_OF_CITY"
-        lead = "请核对下方请假表单信息（时间、事由、审批导员及可选抄录人），点击「确认提交请假」即可自动提交至今日校园。"
-
-    answer = "；".join([*notes, lead]) if notes else lead
-    draft = LeaveDraftAction(
-        leave_type=leave_type,
-        start=start,
-        end=end,
-        reason=final_reason,
-        out=out,
-        destination=destination,
-        phone=phone,
-        active=True,
-        step=step,
-        reason_completed=reason_completed,
-        approver_id=approver_id,
-        approvers=approvers,
-        cc_people=list(prior.cc_people) if prior else [],
-        matched_courses=matched_courses,
-    )
-    return draft, answer, options, auth_required, outcome
+    answer = ("还需补充" + "、".join(missing) + "。") if missing else "请在正式请假表单核对已识别的信息。"
+    draft = LeaveDraftAction(leave_type=leave_type, start=start, end=end, reason=final_reason, out=out,
+                             destination=destination, active=True, step=step, matched_courses=matched_courses)
+    return draft, answer, [], None, "CLARIFY" if missing else "ACTION"

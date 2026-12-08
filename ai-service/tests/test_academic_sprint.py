@@ -335,7 +335,7 @@ def test_draft_follow_ups_share_field_scope_and_ambiguity_rules():
         assert refused["outcome"] == "CLARIFY" and "第1组缺少已核实的周次" in refused["answer"]
         assert [row["weeks"] for row in refused["course_task"]["groups"]] == [[], [2, 5, 8]]
         assert "没有符合的周" in chat(client, "第2组周次是第3周的双周")["answer"]
-        assert "指定组号" in chat(client, "地点改成实验楼")["answer"]
+        assert "组号" in chat(client, "地点改成实验楼")["answer"]
         filled = chat(client, "第1组周次从第1周到第7周的单周")["course_task"]
         assert [row["weeks"] for row in filled["groups"]] == [[1, 3, 5, 7], [2, 5, 8]]
         assert "weeks" not in filled["groups"][0]["uncertain_fields"]
@@ -353,8 +353,8 @@ def test_draft_follow_ups_share_field_scope_and_ambiguity_rules():
         assert not any(path.endswith("/confirm") for path in paths)
 
 
-def test_ambiguous_time_options_resume_the_selected_groups():
-    """Use the actual HTTP messages behind choices and preserve unrelated groups until explicit selection."""
+def test_ambiguous_times_preserve_the_draft_until_exact_input():
+    """Preserve unrelated groups until the user provides an exact clock value."""
     paths = []
 
     def java(request):
@@ -365,97 +365,53 @@ def test_ambiguous_time_options_resume_the_selected_groups():
     config = Settings(_env_file=None, java_base_url="http://java.test", llm_provider="disabled")
     with TestClient(create_app(config, java_transport=httpx.MockTransport(java), clock=lambda: NOW)) as client:
         original = chat(client, TEXT)
-        assert [choice["kind"] for choice in original["clarification_options"]] == ["EDIT"] * 4
-        assert original["clarification_options"][2]["message"] == "第1、2组时间改成 "
+        assert original["clarification_options"] == []
         initial = original["course_task"]["groups"]
         clarification = chat(client, "前两组时间都是 6-9 点")
         assert clarification["outcome"] == "CLARIFY"
         assert clarification["course_task"]["groups"] == initial
         assert not any(path.endswith("/batch-drafts") for path in paths)
-        choices = clarification["clarification_options"]
-        assert [choice["label"] for choice in choices] == ["晚上 18:00–21:00", "上午 06:00–09:00", "自己补充"]
-        assert choices[-1]["kind"] == "EDIT" and choices[-1]["message"] == "第1、2组时间改成 "
-        applied = chat(client, choices[0]["message"])["course_task"]
+        assert clarification["clarification_options"] == []
+        applied = chat(client, "第1、2组时间改成 18:00–21:00")["course_task"]
         assert applied["batch"]
         assert [(row["start_time"], row["end_time"]) for row in applied["groups"][:2]] == [("18:00", "21:00")] * 2
         assert applied["groups"][2]["start_section"] == 9 and applied["groups"][3]["start_time"] == "18:00"
         later = chat(client, "第1组和第3组时间改成 06:30–09:30")["course_task"]
         assert [row["start_time"] for row in later["groups"]] == ["06:30", "18:00", "06:30", "18:00"]
         extra = chat(client, "后两组都 6-9 点")
-        assert extra["clarification_options"][-1]["message"] == "第3、4组时间改成 "
+        assert extra["clarification_options"] == [] and "第3、4组" in extra["answer"]
         afternoon = chat(client, "第1组改成 2-5 点")
-        assert [choice["label"] for choice in afternoon["clarification_options"]] == ["下午 14:00–17:00", "上午 02:00–05:00", "自己补充"]
-        resolved_pm = chat(client, "就下午")["course_task"]
+        assert afternoon["clarification_options"] == [] and "第1组" in afternoon["answer"]
+        resolved_pm = chat(client, "第1组时间改成 14:00–17:00")["course_task"]
         assert (resolved_pm["groups"][0]["start_time"], resolved_pm["groups"][0]["end_time"]) == ("14:00", "17:00")
         shorthand = chat(client, "第2组节次是一晚上")["course_task"]
         assert (shorthand["groups"][1]["start_section"], shorthand["groups"][1]["end_section"]) == (9, 11)
         assert not any(path.endswith("/confirm") for path in paths)
 
 
-def test_context_keeps_choices_until_resolved_or_the_topic_changes():
-    """Accept ordinal, colloquial and custom replies, while leaving new questions on their own route."""
-    model_payloads = []
-    paths = []
-
+def test_course_ambiguity_does_not_create_a_stale_recommendation():
     def model(request):
-        """Classify synthetic requests or select one visible label, capturing only fixture inputs."""
         messages = json.loads(request.content)["messages"]
-        model_payloads.append(messages)
         system = messages[0]["content"]
-        if "AUST_CHOICE_V1" in system:
-            assert json.loads(messages[1]["content"]) == {
-                "reply": "我选下班之后那档", "options": ["晚上 18:00–21:00", "上午 06:00–09:00", "自己补充"],
-            }
-            content = '{"option":1}'
-        elif "AUST_INTENT_V1" in system:
-            content = '{"intent":"general_chat","confidence":1}'
-        else:
-            content = "这是一个新话题的回答。"
+        assert "AUST_CHOICE_V1" not in system
+        content = '{"intent":"general_chat","confidence":1}' if "AUST_INTENT_V1" in system else "这是一个新话题的回答。"
         return httpx.Response(200, json={"choices": [{"message": {"content": content}}],
                                         "usage": {"prompt_tokens": 20, "completion_tokens": 10}})
 
     def java(request):
-        """Provide fixed owned schedule routes for request and record preview/confirm behavior."""
-        paths.append(request.url.path)
         if request.url.path.endswith("/memories"):
             return httpx.Response(200, json=[])
         return java_mock(request)
 
     with TestClient(create_app(settings(), java_transport=httpx.MockTransport(java),
                                model_transport=httpx.MockTransport(model), clock=lambda: NOW)) as client:
-        for index, response in enumerate(("第一个", "就晚上的", "我选下班之后那档", "改成18:30–21:30")):
-            session = f"choice-{index}"
-            chat(client, TEXT, session=session)
-            asked = chat(client, "前两组时间都是6-9点", session=session)
-            assert asked["outcome"] == "CLARIFY"
-            if response == "第一个":
-                invalid = chat(client, "选第九个", session=session)
-                assert invalid["clarification_options"] == asked["clarification_options"]
-                own = chat(client, "自己填", session=session)
-                assert "第1、2组时间改成" in own["answer"]
-                last = chat(client, "那最后一个吧", session=session)
-                assert last["clarification_options"] == asked["clarification_options"]
-            result = chat(client, response, session=session)
-            expected = "18:30" if index == 3 else "18:00"
-            assert result["course_task"]["batch"]
-            assert [row["start_time"] for row in result["course_task"]["groups"][:2]] == [expected, expected]
-            assert result["course_task"]["groups"][2]["start_section"] == 9
-
         chat(client, TEXT, session="topic")
-        chat(client, "前两组时间都是6-9点", session="topic")
-        before = paths.count("/api/v1/academic/schedule/manual-courses/batch-drafts")
-        fresh = chat(client, "用Python解释堆", session="topic")
-        assert fresh["outcome"] == "CHAT" and fresh["course_task"] is None
-        chat(client, "前两组时间都是6-9点", session="topic")
-        shifted = chat(client, "选择一个 Python Web 框架", session="topic")
-        assert shifted["outcome"] == "CHAT" and shifted["course_task"] is None
-        other = chat(client, "第一个", auth=OTHER, session="topic")
-        assert other["course_task"] is None
-        stale = chat(client, "第一个", session="topic")
-        assert stale["course_task"] is None
-        assert paths.count("/api/v1/academic/schedule/manual-courses/batch-drafts") == before
-        assert not any(path.endswith("/confirm") for path in paths)
-        assert sum("AUST_CHOICE_V1" in messages[0]["content"] for messages in model_payloads) == 1
+        ambiguous = chat(client, "前两组时间都是6-9点", session="topic")
+        assert ambiguous["outcome"] == "CLARIFY" and ambiguous["clarification_options"] == []
+        other = chat(client, "用Python解释堆", session="topic")
+        assert other["outcome"] == "CHAT" and other["course_task"] is None
+        assert chat(client, "第一个", auth=OTHER, session="topic")["course_task"] is None
+        assert chat(client, "第一个", session="topic")["course_task"] is None
 
 
 @pytest.mark.live_llm

@@ -29,8 +29,8 @@ flowchart LR
 - `intent.py:recognize`生成 IntentResult。问候寒暄、情绪闲聊、通用学习编程与无需查本人后台的校园经验咨询直接归入 `general_chat`，仅对无指代的具体校园查询请求澄清；课程安排、官方成绩（排除「绩点怎么算」等概念问答）、明确二课请求、部门公告、同步进度和平台连接状态可走固定路由。对于「第一条的正文」「第二个在哪」等追问，`deepseek.py:direct_read` 先从本会话可见结果取编号。模型处理其余结构化分类，真实工具 schema 及回传调用都受 `intent.py:ALLOWED` 约束；非 `general_chat` 意图下模型未发起工具调用但给出安全建议或追问时保留模型自然回答，同时继续拦截未核实的私有事实和写成功宣称。
 - `course_workflow.py` 负责文本和图片的课次提取、补全、恢复、Java 批量预检及已添加 AI 课程撤销。支持中文数字周次/节次/钟点（如「第一到十二周」「五六节」「晚六点到九点」）、自由语序课名、自然实验室/老师表述、按课程名称定位修改活跃草稿，并在规则未能覆盖自由句式时提供有界模型结构化兜底提取（未给具体钟点/节次时强制剥离模型猜测时间）。撤销流程对「撤销所有 AI 加课」及同名多门课程（如两门「计算机网络」）返回带具体日期/地点区分的弹出式澄清选项，支持单门 `#id` 精确撤销、同名整批撤销与全量确认撤销，并在写入后回读课表/助手记录核验。确认仍经 Java 本人校验和课表回读。
 - `activity_results.py` 与 `deepseek.py` 对二课活动自动识别「淮南校区 / 合肥校区 / 线上 / 校区未注明」，支持对话内按校区筛选，并在存在合肥校区或异地线下活动时主动追加跨校区提醒与 `CROSS_CAMPUS_HEFEI` 警告。
-- 澄清响应可带具体选项。加课支持「前两组」「后两组」、组号列表及「一上午」「一下午」「一中午」「一晚上」「一整天」等节次简称。口语钟点「1–5 点」区分下午与上午（默认下午优先），「6–11 点」区分晚间与上午，以草稿时段提示调整顺序。点选发送包含组号和明确时间的完整编辑请求。缺字段时预填对应组和字段。低置信度校园查询使用与当前主题相关的只读候选，并提供自行补充。
-- `clarification.py` 支持用自然回复接续最近展示的一组选项。选项存入同一认证会话的短期窗口，加课选项绑定草稿版本。「第一个」「就下午」「是下午」「就晚上的」先走规则，比较口语的明确选择可由模型返回已有选项编号；用户转向独立新句子时自动跳出选项回退至正常对话路由。用户只补充钟点（含中文数字钟点）时可复用歧义提示中的组号。切换话题后的新响应覆盖旧选项，草稿改版或会话过期后旧选项失效。
+- 加课缺项由草稿字段体现，歧义时间提示填写明确的 24 小时时分或节次。文字仍支持组号、范围和原有节次简称。请假草稿只抽取用户已给的信息，并保留明确指向的本人课表时段。请假和加课草稿均省略快捷推荐。
+- 查询类澄清仍由 `clarification.py` 处理。可选项随当前认证会话保存，话题切换或会话过期时失效。
 - `grades.py`只把 Java 的官方汇总变成回复和导航卡片。成绩数值不进入模型润色或短期聊天历史。
 - `tool_registry.py:REGISTRY` 注册工具名、Pydantic 参数、描述和读写属性。意图许可决定模型能看到的工具。规划结果归一化别名、合并等价调用，校验整批后再执行，至多四项且写工具独立执行。Java 对写操作给出业务回执，课表同步回执丢失时返回 `WRITE_UNCONFIRMED`。
 - `services.py:PrivateCampus.read`携当前应用会话调用固定Java路径；公共公告经 `tools/campus.py:CampusTools` 与 `clients/java.py:JavaClient`。前者仅允许限定POST草稿/同步；记忆写另走memory.mutate，不因此开放报名。
@@ -60,7 +60,7 @@ flowchart LR
 配置源为 [config.py](../../ai-service/app/config.py)，主要键：AUST_AGENT_JAVA_BASE_URL、AUST_AGENT_LLM_PROVIDER、AUST_AGENT_CHAT_TIMEOUT、AUST_AGENT_LLM_TIMEOUT、AUST_AGENT_LLM_CONCURRENCY、AUST_AGENT_LLM_DAILY_CALLS、AUST_AGENT_REDIS_URL、AUST_AGENT_CONVERSATION_TTL。不读取实际密钥；健康接口不证明模型或学校可用。
 
 
-图片入口由 AgentRuntime 校验应用身份和限制请求体，vision.py 验证文件内容、重新编码并去除元数据。普通看图支持描述、转写、翻译和围绕图像提问。加课时视觉模型先逐行记录周次证据，服务器再根据明确周次列表或完整起止周计算课次。仅出现结束周、仅出现开始周或证据缺失时，草稿标记周次待补，等待用户给出完整范围。CompatibleVision 使用独立限流客户端与标准 image_url 内容块。AUST_AGENT_VISION_PROVIDER 默认 auto，可按机器配置复用支持视觉的 DeepSeek 模型。compatible 可独立设置 AUST_AGENT_VISION_BASE_URL、AUST_AGENT_VISION_MODEL、AUST_AGENT_VISION_API_KEY。图片阶段时限由 AUST_AGENT_VISION_TIMEOUT 控制。原始图片仅在该次请求处理，后续聊天可参考有限的图片问答文本。
+图片入口由 AgentRuntime 校验应用身份和限制请求体，vision.py 验证文件内容、重新编码并去除元数据。普通看图支持描述、转写、翻译和围绕图像提问。加课时视觉模型先逐行记录周次证据，服务器再根据明确周次列表或完整起止周计算课次。仅出现结束周、仅出现开始周或证据缺失时，草稿标记周次待补，等待用户给出完整范围。CompatibleVision 使用独立限流客户端与标准 image_url 内容块。AUST_AGENT_VISION_PROVIDER 默认 auto，官方 DeepSeek 地址使用同一密钥调用支持视觉的 deepseek-flash。compatible 可独立设置 AUST_AGENT_VISION_BASE_URL、AUST_AGENT_VISION_MODEL、AUST_AGENT_VISION_API_KEY。请求体读取有独立时限，模型识别由 AUST_AGENT_VISION_TIMEOUT 控制。原始图片仅在该次请求处理，后续聊天可参考有限的图片问答文本。
 
 专项测试见 tests/test_academic_sprint.py，跨服务隔离验证由 Java AcademicLoginIT.assistantCrossServiceBridge 启动。测试只用合成样本配合显式选择的在线模型。
 

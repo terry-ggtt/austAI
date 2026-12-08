@@ -490,23 +490,6 @@ class EditOption(BaseModel):
 ClarificationOption = Annotated[ReplyOption | EditOption, Field(discriminator="kind")]
 
 
-class LeaveApproverOption(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
-    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
-    role: str = Field(default="", max_length=80)
-    counselor: bool = False
-
-
-class LeaveCcPerson(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
-    user_id: str = Field(default="", max_length=64)
-    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
-    label: str = Field(default="", max_length=120)
-    person_type: Annotated[int, Field(ge=0, le=1)] = 0
-
-
 class LeaveDraftFields(BaseModel):
     model_config = ConfigDict(extra="forbid")
     leave_type: Literal["IN_CAMPUS", "OUT_OF_CITY"] | None = None
@@ -515,17 +498,14 @@ class LeaveDraftFields(BaseModel):
     reason: str | None = Field(default=None, max_length=1000)
     out: bool | None = None
     destination: str | None = Field(default=None, max_length=300)
-    phone: str | None = Field(default=None, max_length=30)
 
 
 class LeaveDraftAction(LeaveDraftFields):
+    # Older persisted drafts may include fields from the retired chat form.
+    model_config = ConfigDict(extra="ignore")
     kind: Literal["DRAFT"] = "DRAFT"
     active: bool = True
     step: Literal["REASON", "TIME", "DESTINATION", "APPROVER", "CONFIRM"] | None = None
-    reason_completed: bool = False
-    approver_id: str | None = Field(default=None, max_length=64)
-    approvers: list[LeaveApproverOption] = Field(default_factory=list, max_length=20)
-    cc_people: list[LeaveCcPerson] = Field(default_factory=list, max_length=20)
     matched_courses: list[str] = Field(default_factory=list, max_length=12)
 
 

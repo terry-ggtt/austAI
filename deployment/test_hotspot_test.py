@@ -47,7 +47,9 @@ class HotspotTests(unittest.TestCase):
         self.assertEqual(app.target('/api/v1/second-classroom/auth/web-session', 'POST', state, allowed), 1234)
         self.assertIsNone(app.target('/api/v1/second-classroom/auth/web-session', 'GET', state, allowed))
         for path, method in [('session', 'POST'), ('session', 'DELETE'), ('leaves', 'GET'), ('leaves/example', 'GET'),
-                             ('leave-types', 'GET'), ('leave-preview', 'POST'), ('leave-confirm', 'POST'),
+                             ('leave-types', 'GET'), ('leave-form-rules', 'GET'), ('cc-candidates', 'GET'),
+                             ('approve-flow', 'POST'), ('attachments', 'POST'),
+                             ('leave-preview', 'POST'), ('leave-confirm', 'POST'),
                              ('checkins', 'GET'), ('checkins/sign/history', 'GET'), ('checkins/dorm/task/instance', 'GET')]:
             self.assertEqual(app.target('/api/v1/cpdaily/' + path, method, state, allowed), 1234)
         for path, method in [('checkins', 'POST'), ('checkins/unknown/history', 'GET'), ('leave-confirm', 'GET')]:

@@ -77,10 +77,9 @@ def create_app(settings=None, *, java_transport=None, composer=None, model_trans
             vision_key = config.vision_api_key
             text_url = str(config.llm_base_url or "https://api.deepseek.com").rstrip("/")
             if (config.vision_provider == "auto" and not vision_url and config.llm_provider == "deepseek"
-                    and text_url == "https://api.deepseek.com"
-                    and config.llm_model in {"deepseek-flash", "deepseek-v4-flash-vision-exp"}):
+                    and text_url == "https://api.deepseek.com"):
                 from pydantic import SecretStr
-                vision_url, vision_model, vision_key = text_url, config.llm_model, SecretStr(config.model_key())
+                vision_url, vision_model, vision_key = text_url, "deepseek-flash", SecretStr(config.model_key())
             if vision is None and config.vision_provider != "disabled" and vision_url:
                 vision_http = await resources.enter_async_context(httpx.AsyncClient(
                     base_url=str(vision_url).rstrip("/") + "/", timeout=config.vision_timeout,

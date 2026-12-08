@@ -2,8 +2,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { c, Chip, InfoRow, Panel, StatusBadge } from './campusUi';
 import type { CourseTask, DraftAction } from './contracts';
 import type { ClarifyTab, ClarifyTarget } from './CourseClarifyModal';
-import { MotionPressable } from './motion';
-import { Button, colors, Icon, styles } from './ui';
+import { Button, colors, styles } from './ui';
 
 const names: Record<string, string> = {
   time: '上课时间（起止钟点或节次）', course_name: '课程名称', course_type: '课程类型', classroom: '地点',
@@ -16,9 +15,9 @@ const names: Record<string, string> = {
  * @param props Current task, edit permission, draft actions and timetable navigation.
  * @returns A draft or receipt panel, or null when no course groups are visible.
  */
-export function CourseBatchCard({ task, editable, send, prepare, openPicker, onDraftAction, viewSchedule }: {
-  task: CourseTask; editable: boolean; send: (text: string) => void; prepare: (text: string) => void;
-  openPicker?: (target: ClarifyTarget) => void;
+export function CourseBatchCard({ task, editable, send, openPicker, onDraftAction, viewSchedule }: {
+  task: CourseTask; editable: boolean; send: (text: string) => void;
+  openPicker: (target: ClarifyTarget) => void;
   onDraftAction: (action: DraftAction) => void; viewSchedule: () => void;
 }) {
   const batch = task.batch;
@@ -55,40 +54,17 @@ export function CourseBatchCard({ task, editable, send, prepare, openPicker, onD
         {group.teacher && <InfoRow label="教师" value={group.teacher} />}
         {date && <InfoRow label={verified ? '实际上课日期' : '上课日期'} value={date} />}
         {!allFromImage && group.source === 'AI_IMAGE' && <InfoRow label="来源" value="图片识别" />}
-        {missing.length > 0 && (editable && !saved && openPicker ? (
-          <MotionPressable accessibilityRole="button" testID={`group-missing-${index + 1}`}
-            onPress={() => {
-              const firstMissing = missing[0];
-              const tab: ClarifyTab = firstMissing === 'time' ? 'time'
-                : (firstMissing === 'weeks' || firstMissing === 'day_of_week') ? 'schedule' : 'info';
-              openPicker({ groupIndex: index, tab });
-            }}
-            style={draftStyles.missingBanner} scaleTo={0.985}>
-            <StatusBadge warning text={'待补充或核实 · ' + missing.map(key => names[key] ?? key).join('、')} />
-            <View style={draftStyles.missingAction}>
-              <Text style={draftStyles.missingActionText}>弹出选择</Text>
-              <Icon name="chevron-up" size={14} color={colors.warn} />
-            </View>
-          </MotionPressable>
-        ) : <StatusBadge warning text={'待补充或核实 · ' + missing.map(key => names[key] ?? key).join('、')} />)}
+        {missing.length > 0 && <StatusBadge warning text={'待补充或核实 · ' + missing.map(key => names[key] ?? key).join('、')} />}
         {verified?.conflicts.map((conflict, i) => <Text key={i} style={[styles.subtitle, { fontWeight: '700' }]}>
           冲突 · {conflict.title}{'\n'}{conflict.date} {conflict.startTime.slice(0, 5)}–{conflict.endTime.slice(0, 5)}
         </Text>)}
-        {editable && !saved && <View style={c.row}>
-          {openPicker ? (
-            <Chip text={missing.includes('time') ? '选择节次/时间' : missing.includes('course_name') ? '填写课程信息' : '弹出修改'}
-              selected={missing.length > 0}
-              onPress={() => {
-                const firstMissing = missing[0];
-                const tab: ClarifyTab = firstMissing === 'time' ? 'time'
-                  : (firstMissing === 'weeks' || firstMissing === 'day_of_week') ? 'schedule'
-                  : (firstMissing === 'course_name' || firstMissing === 'classroom') ? 'info' : 'time';
-                openPicker({ groupIndex: index, tab });
-              }} />
-          ) : (
-            <Chip text={missing.includes('course_name') ? '填写课程名' : '修改'}
-              onPress={() => prepare('第' + (index + 1) + (missing.includes('course_name') ? '组课程名叫 ' : '组改成 '))} />
-          )}
+        {editable && !saved  && <View style={c.row}>
+          <Chip text="编辑课程" onPress={() => {
+            const first = missing[0];
+            const tab: ClarifyTab = ['date', 'weeks', 'day_of_week'].includes(first) ? 'schedule'
+              : ['course_name', 'classroom', 'teacher'].includes(first) ? 'info' : 'time';
+            openPicker({ groupIndex: index, tab });
+          }} />
           <Chip text="删除" onPress={() => send('删除第' + (index + 1) + '组')} />
         </View>}
       </View>;
@@ -110,11 +86,4 @@ const draftStyles = StyleSheet.create({
   header: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between', gap: 6 },
   group: { paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line, gap: 5 },
   groupNumber: { fontSize: 12, fontWeight: '700', color: colors.forest },
-  missingBanner: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8,
-    backgroundColor: colors.warm, borderRadius: 12, paddingRight: 10, paddingVertical: 2,
-    borderWidth: 1, borderColor: colors.warmLine,
-  },
-  missingAction: { flexDirection: 'row', alignItems: 'center', gap: 3 },
-  missingActionText: { fontSize: 12, fontWeight: '700', color: colors.warn },
 });

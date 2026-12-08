@@ -171,7 +171,7 @@ def test_llm_course_create_fallback_strips_unquoted_times_and_previews_when_comp
         assert not any(path.endswith("batch-drafts") for path in seen_paths)
 
 
-def test_pending_choice_accepts_is_prefix_and_escapes_cleanly_on_unrelated_sentences():
+def test_ambiguous_course_time_takes_exact_input_and_escapes_cleanly_on_unrelated_sentences():
     """Resolve '是下午' directly and let unrelated '我要...' sentences escape instead of trapping the user."""
     def java(request):
         if request.url.path.endswith("/auth/me"):
@@ -194,9 +194,8 @@ def test_pending_choice_accepts_is_prefix_and_escapes_cleanly_on_unrelated_sente
 
     def model(request):
         system = json.loads(request.content)["messages"][0]["content"]
-        if "AUST_CHOICE_V1" in system:
-            content = '{"option":null}'
-        elif "AUST_INTENT_V1" in system:
+        assert "AUST_CHOICE_V1" not in system
+        if "AUST_INTENT_V1" in system:
             content = '{"intent":"general_chat","confidence":1}'
         else:
             content = "好的，先聊期末复习计划！"
@@ -208,8 +207,8 @@ def test_pending_choice_accepts_is_prefix_and_escapes_cleanly_on_unrelated_sente
                     headers={"Authorization": BEARER})
         asked = client.post(API, json={"question": "时间改成 2-5 点", "session_id": "s1"},
                             headers={"Authorization": BEARER}).json()
-        assert asked["outcome"] == "CLARIFY"
-        resolved = client.post(API, json={"question": "是下午", "session_id": "s1"},
+        assert asked["outcome"] == "CLARIFY" and asked["clarification_options"] == []
+        resolved = client.post(API, json={"question": "第1组时间改成 14:00–17:00", "session_id": "s1"},
                                headers={"Authorization": BEARER}).json()
         assert resolved["course_task"]["groups"][0]["start_time"] == "14:00"
 

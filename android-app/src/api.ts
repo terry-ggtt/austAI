@@ -9,6 +9,43 @@ export type Filters = { collegeId: number | null; keyword: string; sourceCode?: 
 type Transport = typeof fetch;
 type ChatDelivery = { receive: (event: ChatEvent) => void; transport?: Transport };
 
+function cpdailyFailure(status: number, code?: string) {
+  const messages: Record<string, string> = {
+  CPDAILY_APPLY_REJECTED: '学校拒绝了这次申请。可在今日校园核对该类型的申请要求。',
+  CPDAILY_LEAVE_LOCATION_REQUIRED: '该请假类型要求验证发起位置，请在今日校园办理。',
+  CPDAILY_LEAVE_REASON_RULE_REQUIRED: '该类型要求从学校配置的原因列表选择，请在今日校园办理。',
+  CPDAILY_LEAVE_QUESTIONS_REQUIRED: '该类型有额外的学校表单问题，请在今日校园填写。',
+  CPDAILY_LEAVE_ATTACHMENT_REQUIRED: '请先上传本次申请所需的附件，再核对提交。',
+  CPDAILY_ATTACHMENT_FORMAT: '请上传可打开、编码与格式一致的 JPEG 或 PNG 图片。',
+  CPDAILY_DISCLAIMER_REQUIRED: '请阅读并同意学校的免责声明。',
+  CPDAILY_CAPTCHA: '学校要求验证码，请先在今日校园完成验证。青途已暂停为该账号发起登录。',
+  CPDAILY_LOGIN_RATE: '登录请求过于频繁，请稍后重试。',
+  CPDAILY_LOGIN_REJECTED: '今日校园拒绝登录，请核对校园统一身份认证密码。',
+  CPDAILY_LOGIN_UNAVAILABLE: '今日校园登录入口暂不可用，请稍后再试。',
+  CPDAILY_ACCOUNT_MISMATCH: '今日校园账号与当前青途身份不一致。',
+  CPDAILY_OPEN_LEAVE: '当前有审批中或未结束的假条，请先查看请假记录。',
+  CPDAILY_LEAVE_TIME: '所选时间不符合学校请假时间规则。',
+  CPDAILY_LEAVE_FIELDS: '请核对请假类型、时间、事由及离校信息。',
+  CPDAILY_SCHOOL_REJECTED: '学校平台拒绝本次操作，请到今日校园查看规则。',
+  CPDAILY_USE_OFFICIAL: '该申请需要学校的额外流程，请在今日校园操作。',
+  CPDAILY_PREVIEW_EXPIRED: '申请预览已失效，请重新预览。',
+  CPDAILY_WRITE_UNKNOWN: '暂时无法确认提交结果，请先查看请假记录，避免重复提交。',
+  CPDAILY_RECORD_MISSING: '学校平台未找到这条记录。',
+  CPDAILY_NATIVE_SIGN_REQUIRED: '学校平台暂未接受青途提交，可打开今日校园 App 核对后办理。',
+  CPDAILY_OUT_OF_RANGE: '手机实时位置不在学校规定的电子围栏范围内，请到校方指定地点后重新定位。',
+  CPDAILY_LOCATION_INVALID: '本次手机定位已过期或精度不足，请重新定位。',
+  CPDAILY_NOT_REPORTABLE: '该假条当前不在「审批通过待销假」状态，请刷新查看最新状态。',
+  CPDAILY_NOT_WITHDRAWABLE: '仅「审批中」且学校允许撤回的假条支持撤回。',
+  CPDAILY_ATTACHMENT_LIMIT: '图片数量或大小超出学校限制（单张不超过 3MB，最多 4 张）。',
+  CPDAILY_PHOTO_REQUIRED: '该查寝任务要求先上传现场照片后再提交签到。',
+  };
+  if (code === 'CPDAILY_SESSION_REQUIRED') return new AppError('binding', '请授权今日校园后查看本人数据。', code);
+  if (code && Object.hasOwn(messages, code)) return new AppError(code === 'CPDAILY_NATIVE_SIGN_REQUIRED' ? 'selection' : 'server', messages[code], code);
+  if (status === 400) return new AppError('server', '请核对输入格式。');
+  if (status === 401) return new AppError('authentication');
+  if (status === 429) return new AppError('rate_limited');
+}
+
 /** Create an HTTP client whose methods only address the documented Java and Agent routes. */
 export function createApi(addresses: Endpoints, transport: Transport = fetch,
   timeouts = { java: 8_000, agent: 25_000 }, authorization?: string) {
@@ -23,9 +60,9 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
       ...(authorization ? { Authorization: authorization } : {}),
       ...(personal && session ? authorization ? { 'X-Aust-Session': session } : { Authorization: 'Bearer ' + session } : {}) };
   }
-  /** Upload one bounded image and report actual bytes sent using the native Android transport. */
-  async function sendImage(body: object, signal?: AbortSignal, progress?: (percent: number) => void,
-    delivery?: ChatDelivery): Promise<wire.Chat> {
+  /** Upload JSON containing one image, then wait for the server's final JSON response. */
+  async function uploadImage<T>(url: string, schema: z.ZodType<T>, body: object, signal?: AbortSignal,
+    progress?: (percent: number) => void, responseTimeout = 70_000, delivery?: ChatDelivery): Promise<T> {
     if (!session) throw new AppError('authentication');
     if (signal?.aborted) throw new AppError('cancelled');
     return new Promise((resolve, reject) => {
@@ -39,38 +76,64 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
         consumed = xhr.responseText.length;
         return true;
       }
-      xhr.open('POST', addresses.agent + '/api/v1/agent/chat/image');
-      xhr.timeout = 70_000;
+      let uploaded = false;
+      let timer: ReturnType<typeof setTimeout>;
+      function expire() {
+        reject(new AppError('timeout', uploaded ? '服务处理图片超时，可以重试。' : '上传图片超时，请检查网络后重试。'));
+        xhr.abort();
+      }
+      xhr.open('POST', url);
       for (const [key, value] of Object.entries(headers(true, true))) {
         xhr.setRequestHeader(key, delivery && key === 'Accept' ? 'text/event-stream, application/json' : value);
       }
+      function uploadComplete() {
+        if (uploaded) return;
+        uploaded = true;
+        clearTimeout(timer);
+        timer = setTimeout(expire, responseTimeout);
+        progress?.(100);
+      }
       xhr.upload.onprogress = event => {
-        if (event.lengthComputable) progress?.(Math.round(event.loaded / event.total * 100));
+        if (event.lengthComputable && event.total > 0) {
+          if (event.loaded >= event.total) uploadComplete();
+          else progress?.(Math.min(99, Math.floor(event.loaded / event.total * 100)));
+        }
       };
-      xhr.onloadend = () => signal?.removeEventListener('abort', cancel);
+      xhr.upload.onload = uploadComplete;
+      xhr.onloadend = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
+      };
       xhr.onabort = () => reject(new AppError('cancelled'));
-      xhr.onerror = () => reject(new AppError(delivery ? 'chat_interrupted' : 'network'));
-      xhr.ontimeout = () => reject(new AppError(delivery ? 'chat_interrupted' : 'timeout'));
+      xhr.onerror = () => reject(new AppError('network'));
       xhr.onprogress = () => {
         try { receiveImageEvents(); }
         catch { reject(new AppError('chat_interrupted')); xhr.abort(); }
       };
       xhr.onload = () => {
         try {
-          const streamed = receiveImageEvents();
-          const data = wire.chat.parse(streamed && events ? events.finish().response : JSON.parse(xhr.responseText));
-          if (xhr.status < 200 || xhr.status >= 300) throw new AppError('server', data.answer);
-          resolve(data);
+          if (xhr.status === 413) throw new AppError('server', '图片过大，请裁剪后重试。');
+          const raw = receiveImageEvents() && events ? events.finish().response : JSON.parse(xhr.responseText);
+          if (xhr.status < 200 || xhr.status >= 300) {
+            const data = wire.chat.safeParse(raw);
+            if (data.success) throw new AppError('server', data.data.answer, data.data.error_code ?? undefined);
+            throw cpdailyFailure(xhr.status, raw?.code) ?? new AppError('server', '图片服务暂时不可用。');
+          }
+          resolve(schema.parse(raw));
         } catch (error) {
-          reject(error instanceof AppError ? error : new AppError(xhr.status === 413 ? 'server' :
-            isChatStream(xhr.getResponseHeader('Content-Type')) ? 'chat_interrupted' : 'response',
-            xhr.status === 413 ? '图片过大，请裁剪后重试。' : undefined));
+          if (error instanceof AppError) reject(error);
+          else if (xhr.status === 401) reject(new AppError('authentication'));
+          else if (xhr.status === 408) reject(new AppError('timeout', '上传图片超时，请检查网络后重试。'));
+          else if (xhr.status === 504) reject(new AppError('timeout', '服务处理图片超时，可以重试。'));
+          else reject(new AppError('response'));
         }
       };
       signal?.addEventListener('abort', cancel, { once: true });
+      timer = setTimeout(expire, 45_000);
       xhr.send(JSON.stringify(body));
     });
   }
+
   async function request<T>(
     url: string, schema: z.ZodType<T>, timeout: number, signal?: AbortSignal, body?: object,
     personal = false, method = body ? 'POST' : 'GET', delivery?: ChatDelivery,
@@ -98,35 +161,7 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
       }
       if (!response.ok && url.startsWith(addresses.java + '/api/v1/cpdaily/')) {
         const payload = await response.json().catch(() => null);
-        const messages: Record<string, string> = {
-          CPDAILY_CAPTCHA: '学校要求验证码，请先在今日校园完成验证。青途已暂停为该账号发起登录。',
-          CPDAILY_LOGIN_RATE: '登录请求过于频繁，请稍后重试。',
-          CPDAILY_LOGIN_REJECTED: '今日校园拒绝登录，请核对校园统一身份认证密码。',
-          CPDAILY_LOGIN_UNAVAILABLE: '今日校园登录入口暂不可用，请稍后再试。',
-          CPDAILY_ACCOUNT_MISMATCH: '今日校园账号与当前青途身份不一致。',
-          CPDAILY_OPEN_LEAVE: '当前有审批中或未结束的假条，请先查看请假记录。',
-          CPDAILY_LEAVE_TIME: '所选时间不符合学校请假时间规则。',
-          CPDAILY_LEAVE_FIELDS: '请核对请假类型、时间、事由及离校信息。',
-          CPDAILY_SCHOOL_REJECTED: '学校平台拒绝本次操作，请到今日校园查看规则。',
-          CPDAILY_USE_OFFICIAL: '该申请需要学校的额外流程，请在今日校园操作。',
-          CPDAILY_PREVIEW_EXPIRED: '申请预览已失效，请重新预览。',
-          CPDAILY_WRITE_UNKNOWN: '暂时无法确认提交结果，请先查看请假记录，避免重复提交。',
-          CPDAILY_RECORD_MISSING: '学校平台未找到这条记录。',
-          CPDAILY_NATIVE_SIGN_REQUIRED: '学校平台暂未接受青途提交，可打开今日校园 App 核对后办理。',
-          CPDAILY_OUT_OF_RANGE: '手机实时位置不在学校规定的电子围栏范围内，请到校方指定地点后重新定位。',
-          CPDAILY_LOCATION_INVALID: '本次手机定位已过期或精度不足，请重新定位。',
-          CPDAILY_NOT_REPORTABLE: '该假条当前不在「审批通过待销假」状态，请刷新查看最新状态。',
-          CPDAILY_NOT_WITHDRAWABLE: '仅「审批中」且学校允许撤回的假条支持撤回。',
-          CPDAILY_ATTACHMENT_LIMIT: '图片数量或大小超出学校限制（单张不超过 3MB，最多 4 张）。',
-          CPDAILY_PHOTO_REQUIRED: '该查寝任务要求先上传现场照片后再提交签到。',
-        };
-        if (payload?.code === 'CPDAILY_SESSION_REQUIRED') throw new AppError('binding', '请授权今日校园后查看本人数据。');
-        if (payload?.code === 'CPDAILY_NATIVE_SIGN_REQUIRED') throw new AppError('selection', messages.CPDAILY_NATIVE_SIGN_REQUIRED);
-        if (messages[payload?.code]) throw new AppError('server', messages[payload.code]);
-        if (response.status === 400) throw new AppError('server', '请核对输入格式。');
-        if (response.status === 401) throw new AppError('authentication');
-        if (response.status === 429) throw new AppError('rate_limited');
-        throw new AppError('server', '今日校园服务暂不可用。');
+        throw cpdailyFailure(response.status, payload?.code) ?? new AppError('server', '今日校园服务暂不可用。');
       }
       if (!response.ok && !(body && (response.status === 404 || response.status === 422))) {
         if (url.endsWith('/second-classroom/auth/login')) {
@@ -255,6 +290,9 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
     cpdailyLeaveTypes(signal?: AbortSignal) {
       return cpdaily('leave-types', wire.cpdailyLeaveTypes, signal);
     },
+    cpdailyLeaveFormRules(type: number, signal?: AbortSignal) {
+      return cpdaily('leave-form-rules?type=' + type, wire.cpdailyLeaveFormRules, signal);
+    },
     cpdailyApproveFlow(input: { type: number; start: string; end: string }, signal?: AbortSignal) {
       return cpdaily('approve-flow', wire.cpdailyApproveFlow, signal, input, 20_000);
     },
@@ -262,14 +300,17 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
       const q = new URLSearchParams({ role, keyword });
       return cpdaily('cc-candidates?' + q, wire.cpdailyCcList, signal);
     },
-    cpdailyUploadAttachment(base64: string, mimeType: 'image/jpeg' | 'image/png', target: 'leave' | wire.CpdailyChannel = 'leave', signal?: AbortSignal) {
-      return cpdaily('attachments', wire.cpdailyUploadReceipt, signal, { base64, mimeType, target }, 42_000);
+    cpdailyUploadAttachment(base64: string, mimeType: 'image/jpeg' | 'image/png', target: 'leave' | wire.CpdailyChannel = 'leave',
+      signal?: AbortSignal, progress?: (percent: number) => void) {
+      if (progress) return uploadImage(addresses.java + '/api/v1/cpdaily/attachments', wire.cpdailyUploadReceipt,
+        { base64, mimeType, target }, signal, progress, 45_000);
+      return cpdaily('attachments', wire.cpdailyUploadReceipt, signal, { base64, mimeType, target }, 40_000);
     },
     cpdailyLeavePreview(input: wire.CpdailyLeaveInput, signal?: AbortSignal) {
       return cpdaily('leave-preview', wire.cpdailyPreview, signal, input, 38_000);
     },
-    cpdailyLeaveConfirm(id: string, approverId: string, signal?: AbortSignal) {
-      return cpdaily('leave-confirm', wire.cpdailyReceipt, signal, { id, approverId, confirmed: true });
+    cpdailyLeaveConfirm(id: string, approverId: string, signal?: AbortSignal, disclaimerAccepted = false) {
+      return cpdaily('leave-confirm', wire.cpdailyReceipt, signal, { id, approverId, confirmed: true, disclaimerAccepted }, 38_000);
     },
     cpdailyToday(signal?: AbortSignal) {
       return cpdaily('checkins', wire.cpdailyToday, signal);
@@ -591,7 +632,8 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
     async ask(question: string, sessionId: string, signal?: AbortSignal, image?: string,
       progress?: (percent: number) => void, draftTime?: wire.DraftTimePatch, draftAction?: wire.DraftAction,
       delivery?: ChatDelivery): Promise<wire.Chat> {
-      const result = image ? await sendImage({ question, session_id: sessionId, image }, signal, progress, delivery)
+      const result = image ? await uploadImage(addresses.agent + '/api/v1/agent/chat/image', wire.chat,
+        { question, session_id: sessionId, image }, signal, progress, 70_000, delivery)
         : await request(addresses.agent + '/api/v1/agent/chat', wire.chat, delivery ? 68_000 : timeouts.agent, signal,
           { question, session_id: sessionId, draft_time: draftTime, draft_action: draftAction }, true, 'POST', delivery);
       const citations = new Map(result.citations.map(reference => [reference.notice_id, reference]));

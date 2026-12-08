@@ -1,4 +1,4 @@
-"""Leave assistant tests: quick options, <10-char completion, timetable course window, counselor choice, and report-back."""
+"""Leave drafts, timetable prefill and report-back through the Agent HTTP contract."""
 import json
 from datetime import datetime, timezone
 
@@ -15,7 +15,7 @@ def no_java(request):
     raise AssertionError(f"Unexpected campus call: {request.method} {request.url.path}")
 
 
-def test_leave_draft_resolves_beijing_time_completes_short_reason_and_ignores_invented_reason():
+def test_leave_draft_resolves_beijing_time_and_ignores_invented_reason():
     def model(request):
         messages = json.loads(request.content)["messages"]
         if "AUST_LEAVE_DRAFT_V1" in messages[0]["content"]:
@@ -29,18 +29,9 @@ def test_leave_draft_resolves_beijing_time_completes_short_reason_and_ignores_in
             "usage": USAGE,
         })
 
-    def java(request):
-        if request.url.path == "/api/v1/cpdaily/approve-flow":
-            return httpx.Response(200, json={
-                "approvers": [{"id": "c1", "name": "张导员", "role": "辅导员", "counselor": True}],
-                "steps": ["辅导员"],
-                "defaultApproverId": "c1",
-            })
-        raise AssertionError(f"Unexpected campus call: {request.method} {request.url.path}")
-
     settings = Settings(_env_file=None, java_base_url="http://java.test", environment="production",
                         llm_provider="deepseek", llm_api_key="synthetic-key")
-    with TestClient(create_app(settings, java_transport=httpx.MockTransport(java),
+    with TestClient(create_app(settings, java_transport=httpx.MockTransport(no_java),
                                model_transport=httpx.MockTransport(model),
                                clock=lambda: datetime(2026, 12, 7, 16, 20, tzinfo=timezone.utc))) as client:
         reply = client.post(API, headers={"Authorization": BEARER}, json={
@@ -53,39 +44,40 @@ def test_leave_draft_resolves_beijing_time_completes_short_reason_and_ignores_in
         assert action["start"] == "2026-12-09 14:00"
         assert action["end"] == "2026-12-09 16:00"
         assert "编造的诊断" not in action["reason"]
-        assert len(action["reason"]) >= 10
-        assert action["reason_completed"] is True
+        assert "校医院复诊" in action["reason"]
+        assert "reason_completed" not in action
         assert action["out"] is False
-        assert action["approver_id"] == "c1"
+        assert "approver_id" not in action
+        assert reply.json()["clarification_options"] == []
         assert action["step"] == "CONFIRM"
 
 
-def test_step_by_step_leave_wizard_options_and_custom_short_reason():
+def test_leave_draft_accepts_multi_turn_fields_and_starts_fresh_on_an_explicit_new_request():
     settings = Settings(_env_file=None, java_base_url="http://java.test", llm_provider="disabled")
     with TestClient(create_app(settings, java_transport=httpx.MockTransport(no_java),
                                clock=lambda: datetime(2026, 12, 7, 6, 0, tzinfo=timezone.utc))) as client:
-        # 1. "我要请假" -> pops up quick reasons + last option EDIT for custom reason
-        r1 = client.post(API, headers={"Authorization": BEARER}, json={
-            "session_id": "wiz-1", "question": "我要请假",
-        }).json()
-        assert r1["outcome"] == "CLARIFY"
-        assert r1["leave_action"]["step"] == "REASON"
-        opts = r1["clarification_options"]
-        assert len(opts) == 4
-        assert opts[0]["kind"] == "REPLY"
-        assert opts[-1]["kind"] == "EDIT"
+        def ask(text):
+            return client.post(API, headers={"Authorization": BEARER}, json={
+                "session_id": "leave-follow-up", "question": text,
+            }).json()
 
-        # 2. User types short custom reason (< 10 chars) -> auto-completed to >= 10 chars, moves to TIME step
-        r2 = client.post(API, headers={"Authorization": BEARER}, json={
-            "session_id": "wiz-1", "question": "牙疼",
-        }).json()
-        assert r2["leave_action"]["step"] == "TIME"
-        assert len(r2["leave_action"]["reason"]) >= 10
-        assert r2["leave_action"]["reason_completed"] is True
-        assert any(o["kind"] == "REPLY" for o in r2["clarification_options"])
+        first = ask("我要申请校内请假")
+        assert first["leave_action"]["step"] == "REASON"
+        second = ask("牙疼")
+        assert second["leave_action"]["reason"] == "牙疼"
+        assert second["leave_action"]["step"] == "TIME"
+        third = ask("明天14:35至16:21")
+        assert third["leave_action"]["start"] == "2026-12-08 14:35"
+        assert third["leave_action"]["end"] == "2026-12-08 16:21"
+        assert third["leave_action"]["reason"] == "牙疼"
+        fresh = ask("重新申请校内请假")
+        assert fresh["leave_action"]["reason"] is None and fresh["leave_action"]["start"] is None
+        cancelled = ask("取消请假草稿")
+        assert cancelled["leave_action"]["active"] is False
+        assert all(r["clarification_options"] == [] for r in (first, second, third, fresh, cancelled))
 
 
-def test_sick_tomorrow_afternoon_classes_extracts_timetable_and_counselor_options():
+def test_sick_tomorrow_afternoon_classes_prefills_timetable_without_approval_choices():
     def java(request):
         if request.url.path == "/api/v1/academic/timetable":
             return httpx.Response(200, json={
@@ -94,15 +86,6 @@ def test_sick_tomorrow_afternoon_classes_extracts_timetable_and_counselor_option
                     {"id": 1, "course": {"courseName": "计算机网络", "date": "2026-12-08", "startTime": "14:00:00", "endTime": "15:40:00"}},
                     {"id": 2, "course": {"courseName": "操作系统", "date": "2026-12-08", "startTime": "16:00:00", "endTime": "17:40:00"}},
                 ],
-            })
-        if request.url.path == "/api/v1/cpdaily/approve-flow":
-            return httpx.Response(200, json={
-                "approvers": [
-                    {"id": "adm-1", "name": "院级管理员", "role": "院级管理员", "counselor": False},
-                    {"id": "coun-1", "name": "王导员", "role": "辅导员", "counselor": True},
-                ],
-                "steps": ["辅导员"],
-                "defaultApproverId": "coun-1",
             })
         raise AssertionError(f"Unexpected path: {request.url.path}")
 
@@ -116,17 +99,9 @@ def test_sick_tomorrow_afternoon_classes_extracts_timetable_and_counselor_option
         assert act["start"] == "2026-12-08 14:00"
         assert act["end"] == "2026-12-08 17:40"
         assert len(act["matched_courses"]) == 2
-        assert len(act["reason"]) >= 10
-        assert act["step"] == "APPROVER"
-        assert any("王导员" in o["label"] for o in r1["clarification_options"])
-
-        # Selecting counselor advances to CONFIRM ready for 1-click submission
-        r2 = client.post(API, headers={"Authorization": BEARER}, json={
-            "session_id": "class-leave", "question": "审批人选 王导员",
-        }).json()
-        assert r2["leave_action"]["approver_id"] == "coun-1"
-        assert r2["leave_action"]["step"] == "CONFIRM"
-        assert r2["outcome"] == "ACTION"
+        assert act["reason"] == "生病了"
+        assert "approvers" not in act
+        assert r1["clarification_options"] == []
 
 
 def test_report_fetches_owned_leaves_and_does_not_prefill_a_position():

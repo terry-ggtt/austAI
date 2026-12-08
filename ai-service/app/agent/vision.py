@@ -12,13 +12,14 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.schemas import ChatRequest, CourseProposal
 
 MAX_IMAGE_BYTES = 3 * 1024 * 1024
-MAX_BODY_BYTES = 4 * 1024 * 1024 + 8192
+MAX_BASE64_LENGTH = 4 * MAX_IMAGE_BYTES // 3
+MAX_BODY_BYTES = 4120 * 1024
 MAX_PIXELS = 12_000_000
 FORMATS = {"JPEG", "PNG", "WEBP"}
 
 
 class ImageRequest(ChatRequest):
-    image: str = Field(min_length=1, max_length=4 * MAX_IMAGE_BYTES // 3)
+    image: str = Field(min_length=1)
 
 
 Week = Annotated[int, Field(ge=1, le=33, strict=True)]
@@ -75,6 +76,8 @@ class VisionProvider(Protocol):
 def clean_image(encoded: str) -> bytes:
     """Decode, verify, bound and re-encode a still image with no attached metadata."""
     try:
+        if len(encoded) > MAX_BASE64_LENGTH:
+            raise VisionFailure("IMAGE_TOO_LARGE")
         content = base64.b64decode(encoded, validate=True)
         if not content or len(content) > MAX_IMAGE_BYTES:
             raise VisionFailure("IMAGE_TOO_LARGE")
@@ -86,9 +89,9 @@ def clean_image(encoded: str) -> bytes:
             source.verify()
         with Image.open(BytesIO(content), formats=tuple(FORMATS)) as source:
             image = ImageOps.exif_transpose(source).convert("RGB")
-            image.thumbnail((2500, 2500))
+            image.thumbnail((3200, 3200))
             output = BytesIO()
-            image.save(output, format="JPEG", quality=92)
+            image.save(output, format="JPEG", quality=93, subsampling=0)
             return output.getvalue()
     except (binascii.Error, OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         raise VisionFailure("IMAGE_INVALID") from None
@@ -149,6 +152,8 @@ class CompatibleVision:
                     "weeks": weeks, "missing_fields": [], "uncertain_fields": sorted(uncertain),
                 }))
             return output
+        except httpx.TimeoutException:
+            raise VisionFailure("IMAGE_RECOGNITION_TIMEOUT") from None
         except (httpx.HTTPError, ValidationError, IndexError, KeyError, TypeError, ValueError):
             raise VisionFailure("IMAGE_RECOGNITION_FAILED") from None
 
@@ -178,5 +183,7 @@ class CompatibleVision:
             if not isinstance(answer, str) or not answer.strip() or len(answer) > 4096:
                 raise ValueError("invalid image answer")
             return answer.strip()
+        except httpx.TimeoutException:
+            raise VisionFailure("IMAGE_RECOGNITION_TIMEOUT") from None
         except (httpx.HTTPError, IndexError, KeyError, TypeError, ValueError):
             raise VisionFailure("IMAGE_RECOGNITION_FAILED") from None

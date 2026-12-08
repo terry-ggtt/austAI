@@ -87,6 +87,11 @@ class CpdailyController {
         return campus.types(user);
     }
 
+    @GetMapping("/leave-form-rules")
+    LeaveFormRules formRules(@AuthenticationPrincipal AuthenticatedUser user, @RequestParam int type) {
+        return campus.formRules(user, type);
+    }
+
     @PostMapping("/approve-flow")
     ApproveFlowResult approveFlow(@AuthenticationPrincipal AuthenticatedUser user, @Valid @RequestBody ApproveFlowQuery input) {
         return campus.approveFlow(user, input);
@@ -110,7 +115,7 @@ class CpdailyController {
     }
 
     @PostMapping("/leave-confirm")
-    Map<String, String> confirm(@AuthenticationPrincipal AuthenticatedUser user, @Valid @RequestBody Confirm input) {
+    LeaveReceipt confirm(@AuthenticationPrincipal AuthenticatedUser user, @Valid @RequestBody Confirm input) {
         return campus.confirm(user, input);
     }
 
