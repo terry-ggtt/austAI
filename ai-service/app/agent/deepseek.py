@@ -97,23 +97,43 @@ def direct_read(question: str, references: dict, today: date) -> tuple[Intent, s
                               r"(?:的|[：:「“])?\s*(?P<name>[^」”。！!？?]{2,80})[」”。！! ]*", question)
     if enrollment and not re.search(r"第.{1,3}[个项]|状态|资格|记录|截止|流程|时间|入口|活动$", enrollment["name"]):
         return Intent.second_class_enroll, "find_second_class_activity_detail", NamedActivity(keyword=enrollment["name"])
-    match = re.search(r"第\s*([1-9]\d?|[一二三四五六七八九十两])\s*(节|条|个|项)", question)
-    if not match or not re.search(r"详情|哪里|哪儿|在哪|几点|什么时候|讲了什么|内容|正文|附件|报名|参加|看看", question):
+    match = re.search(r"第\s*([1-9]\d?|[一二三四五六七八九十两])\s*(节|门|条|个|项)", question)
+    pointed = re.search(r"(?:这|那|该)(?:[个项]活动|[门节](?:课程|课)|条(?:公告|通知)|门培养方案课程)", question)
+    if not (match or pointed) or not re.search(r"详情|哪里|哪儿|在哪|几点|什么时候|讲了什么|内容|正文|附件|报名|参加|看看|地点", question):
         return None
-    kinds = ("COURSE",) if match[2] == "节" else ("NOTICE",) if match[2] == "条" else ("ACTIVITY",)
-    if match[2] in {"个", "项"} and references.get("NOTICE") and not re.search(r"活动|报名|参加|二课", question):
-        kinds += ("NOTICE",)
-    valid = [kind for kind in kinds if references.get(kind)]
-    index = chinese_number(match[1]) - 1
-    if len(valid) != 1 or not 0 <= index < len(references[valid[0]]):
-        return None
-    kind = valid[0]
-    identifier = str(references[kind][index][0])
+    if re.search(r"培养方案", question):
+        kind = "PLAN"
+    elif match and match[2] in {"节", "门"} or pointed and re.search(r"[门节](?:课程|课)", pointed[0]):
+        kind = "COURSE"
+    elif match and match[2] == "条" or re.search(r"公告|通知|正文|附件", question):
+        kind = "NOTICE"
+    elif re.search(r"活动|报名|参加|二课", question):
+        kind = "ACTIVITY"
+    elif references.get("REFERENCE_KIND") in {"ACTIVITY", "NOTICE"}:
+        kind = references["REFERENCE_KIND"]
+    else:
+        kinds = [candidate for candidate in ("ACTIVITY", "NOTICE") if references.get(candidate)]
+        if len(kinds) != 1:
+            return None
+        kind = kinds[0]
+    rows = references.get(kind, [])
+    if match:
+        index = chinese_number(match[1]) - 1
+        if not 0 <= index < len(rows):
+            return None
+        identifier = str(rows[index][0])
+    else:
+        focused = references.get("REFERENCE_OBJECTS", {}).get(kind)
+        if not focused and len(rows) != 1:
+            return None
+        identifier = str((focused or rows[0])[0])
     if kind == "COURSE":
         return Intent.schedule_query, "get_course_detail", domains.CourseRef(course_id=identifier)
     if kind == "NOTICE":
         kind = Intent.notice_attachment if "附件" in question else Intent.notice_detail
         return kind, "get_notice_detail", domains.NoticeRef(notice_id=int(identifier))
+    if kind == "PLAN":
+        return Intent.training_plan_query, "get_plan_course_detail", domains.PlanRef(plan_course_id=identifier)
     return Intent.activity_detail, "get_second_class_activity_detail", Detail(activity_id=identifier)
 
 
@@ -432,7 +452,7 @@ async def execute_domain(name: str, args: domains.Arguments, state: State, conte
         if str(occurrence.id) != args.course_id:
             raise ToolError("UNVERIFIED_TOOL_RESPONSE")
         cards = [course_card(occurrence)]
-        text = "这节课程的详情如下。"
+        text = f"「{cards[0].title}」在{cards[0].location}上课。" if cards[0].location else "学校课表暂未提供这节课的地点。"
     elif name == "list_classroom_buildings":
         entries = await domains.matching_buildings(campus, args.campus, None)
         cards = [CampusCard(kind="BUILDING", id=building.id, title=building.name, location=site)
@@ -818,6 +838,9 @@ async def execute(name: str, args: Empty, state: State, context: Context) -> Cha
             text = f"找到了「{cards[0].title}」。打开活动卡片就能检查报名条件并确认。" + (f"\n\n{campus_note}" if campus_note else "")
         elif campus_note:
             text = f"已读取「{cards[0].title}」的活动详情。{campus_note}"
+        if re.search(r"哪里|哪儿|在哪|地点|场地", state["request"].question):
+            text = (f"「{cards[0].title}」的活动地点是{cards[0].location}。" if cards[0].location
+                    else f"二课平台暂未提供「{cards[0].title}」的活动地点。")
     if member_total is not None:
         if re.search(r"(?:取消|退掉|退出).{0,12}(?:二课|第二课堂|报名|活动)|(?:二课|第二课堂).{0,12}(?:取消|退掉|退出)", state["request"].question):
             text = (f"共查到 {member_total} 条你的二课记录（当前第 {args.page} 页）。"
@@ -870,6 +893,21 @@ async def tools(state: State, runtime: Runtime[Context]) -> dict:
         try:
             async with asyncio.timeout(spec.timeout_seconds):
                 result = spec.result_schema.model_validate(await execute(name, argument, state, runtime.context))
+                if result.outcome in {"MATCHES", "NO_MATCH", "LIMITED_NO_MATCH"}:
+                    domains_by_tool = {
+                        "get_course_detail": ("COURSE", "DETAIL"), "get_today_courses": ("COURSE", "LIST"),
+                        "get_courses_by_date": ("COURSE", "LIST"), "get_current_semester_schedule": ("COURSE", "LIST"),
+                        "get_next_course": ("COURSE", "LIST"), "get_notice_detail": ("NOTICE", "DETAIL"),
+                        "search_notices": ("NOTICE", "LIST"), "search_competitions": ("NOTICE", "LIST"),
+                        "search_second_class_activities": ("ACTIVITY", "LIST"), "recommend_activities": ("ACTIVITY", "LIST"),
+                        "suggest_activities_in_free_time": ("ACTIVITY", "LIST"), "get_my_second_class_enrollments": ("ACTIVITY", "LIST"),
+                        "get_my_second_class_records": ("ACTIVITY", "LIST"), "get_second_class_activity_detail": ("ACTIVITY", "DETAIL"),
+                        "find_second_class_activity_detail": ("ACTIVITY", "DETAIL"), "get_plan_course_detail": ("PLAN", "DETAIL"),
+                        "find_plan_course_requirements": ("PLAN", "LIST"),
+                    }
+                    if name in domains_by_tool and result.tool_status != "SYNC_STALE":
+                        kind, view = domains_by_tool[name]
+                        result.reference_updates[kind] = view
                 event("agent.tool", stage=name, result=result.error_code or result.outcome, started=started, effect=effect, parameter_fields=",".join(sorted(argument.model_fields_set)))
                 return result
         except asyncio.CancelledError:
@@ -906,6 +944,7 @@ async def tools(state: State, runtime: Runtime[Context]) -> dict:
     return {"evidence": results, "result": reply(state, "\n\n".join(item.answer for item in results),
             coverage=notice.coverage if notice else Coverage(status="NOT_CHECKED"),
             notices=notices, citations=citations, campus_cards=cards, composition="DATA_ONLY", public_sources=sources,
+            reference_updates={kind: view for item in results for kind, view in item.reference_updates.items()},
             activity_queries=[query for item in results for query in item.activity_queries],
             authorization_required=next((item.authorization_required for item in results if item.authorization_required), None),
             classroom_query=next((item.classroom_query for item in results if item.classroom_query), None),
@@ -1014,7 +1053,7 @@ async def recognize_intent(state: State, runtime: Runtime[Context]) -> dict:
         prior = state.get("references", {}).get("COURSE_TASK")
         patch = state["request"].draft_time
         if not prior or str(patch.revision) != str(prior.get("revision")):
-            return {"result": reply(state, "这张时间选择卡已失效，请打开最新草稿。", outcome="CLARIFY", tool_status="STALE_COURSE_CARD")}
+            return {"result": reply(state, "这张编辑卡已失效，请打开最新草稿。", outcome="CLARIFY", tool_status="STALE_COURSE_CARD")}
         return {"intent_result": IntentResult(intent=Intent.course_draft_update, confidence=1),
                 "course_workflow_kind": Intent.course_draft_update}
     if slots := explicit_note(question) or reply_preference(question):
@@ -1030,6 +1069,10 @@ async def recognize_intent(state: State, runtime: Runtime[Context]) -> dict:
     prior = state.get("references", {}).get("COURSE_TASK")
     prior_groups = prior.get("groups") if isinstance(prior, dict) else None
     image = state.get("image_proposals")
+    draft_edit = course_workflow.draft_follow_up(question, prior_groups) if image is None and prior and prior.get("active") else None
+    if draft_edit and draft_edit.course_name is not None:
+        return {"intent_result": IntentResult(intent=Intent.course_draft_update, confidence=1),
+                "course_workflow_kind": Intent.course_draft_update}
     pending = state.get("references", {}).get("PENDING_COURSE") if image is None else None
     if question.startswith("取消课程操作 #") and (not pending or question.removeprefix("取消课程操作 #").strip() != pending.get("id")):
         return {"result": reply(state, "这张清单已不是当前操作。", tool_status="STALE_COURSE_CARD", outcome="CLARIFY")}
@@ -1082,7 +1125,6 @@ async def recognize_intent(state: State, runtime: Runtime[Context]) -> dict:
     if image is None and (direct_room_query(question) or continued_room(question, state.get("references", {}))):
         return {"intent_result": IntentResult(intent=Intent.classroom_query, confidence=1)}
     name_edit = course_workflow.COURSE_NAME.fullmatch(question)
-    draft_edit = bool(prior and prior.get("active") and course_workflow.draft_follow_up(question, prior_groups))
     if image is None and not name_edit and not course_workflow.RESUME.fullmatch(question):
         today = runtime.context.clock().astimezone(SHANGHAI).date()
         if direct := direct_read(question, state.get("references", {}), today):

@@ -1,13 +1,19 @@
 """Regressions for flexible out-of-preset conversation, colloquial course parsing, and natural draft edits."""
 from datetime import date
+from base64 import b64encode
+from io import BytesIO
 import json
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from app.agent import course_workflow, grades
+from app.agent.vision import ImageAnswer, VisionCourse, WeekEvidence
 from app.config import Settings
 from app.main import create_app
+from app.schemas import CourseProposal
 from conftest import API, NOW, CampusFixture
 from test_deepseek import BEARER, DRAFT_ID, USAGE
 
@@ -21,6 +27,132 @@ def _settings():
         llm_provider="deepseek",
         llm_api_key="synthetic-key",
     )
+
+
+@pytest.mark.parametrize(("question", "selected"), [
+    ("全部都叫 Python 实验。", {1, 2, 3, 4}), ("全都叫 Python 实验。", {1, 2, 3, 4}),
+    ("所有组都叫 Python 实验。", {1, 2, 3, 4}), ("每组都改成 Python 实验。", {1, 2, 3, 4}),
+    ("统一改成 Python 实验。", {1, 2, 3, 4}), ("统一命名为 Python 实验。", {1, 2, 3, 4}),
+    ("全部课程名称改成 Python 实验。", {1, 2, 3, 4}), ("所有课程都叫 Python 实验。", {1, 2, 3, 4}),
+    ("把这四组都命名为 Python 实验。", {1, 2, 3, 4}), ("所有未填写的课程都叫 Python 实验。", {2, 4}),
+    ("第一组叫 Python 实验。", {1}), ("第1组改成 Python 实验。", {1}),
+    ("第2、3组改成 Python 实验。", {2, 3}), ("第2、2、3组改成 Python 实验。", {2, 3}),
+    ("第1至第4组统一叫 Python 实验。", {1, 2, 3, 4}), ("最后一组叫 Python 实验。", {4}),
+    ("除第一组外，其他组都叫 Python 实验。", {2, 3, 4}),
+])
+def test_scoped_course_renames_change_only_names_and_their_own_markers(question, selected):
+    groups = [CourseProposal(course_name="已有课程" if group % 2 else None, source="AI_IMAGE", semester_id="term-1",
+                             weeks=[4, 7, 9, 11], week_mode="LIST", parity="ODD", date=date(2026, 12, 8),
+                             start_section=9, end_section=12, start_time="17:50", end_time="21:55", day_of_week=2,
+                             course_type="实验", classroom=f"A30{group}", teacher="合成教师",
+                             missing_fields=["weeks", "course_name"] if group % 2 == 0 else ["weeks"], uncertain_fields=["weeks"])
+              for group in range(1, 5)]
+    edit = course_workflow.draft_follow_up(question, groups)
+    assert edit is not None and edit.course_name == "Python 实验"
+    result = course_workflow.apply_follow_up(edit, groups, date(2026, 12, 7))
+    for index, (old, new) in enumerate(zip(groups, result, strict=True), 1):
+        if index in selected:
+            assert new.model_dump() == old.model_dump() | {"course_name": "Python 实验", "missing_fields": ["weeks"]}
+        else:
+            assert new is old
+
+
+@pytest.mark.parametrize("question", ["第0组改成 Python 实验。", "第-1组改成 Python 实验。", "第2.5组改成 Python 实验。",
+                                      "第5组改成 Python 实验。", "第4至第1组统一叫 Python 实验。",
+                                      "除第五组外，其他组都叫 Python 实验。", "把这三组都命名为 Python 实验。"])
+def test_scoped_course_renames_reject_invalid_group_selection(question):
+    groups = [CourseProposal() for _ in range(4)]
+    edit = course_workflow.draft_follow_up(question, groups)
+    assert edit is not None
+    with pytest.raises(course_workflow.DraftClarification, match="组"):
+        course_workflow.apply_follow_up(edit, groups, date(2026, 12, 7))
+    assert all(group.course_name is None for group in groups)
+
+
+def test_course_names_do_not_intercept_questions_or_other_draft_fields():
+    assert course_workflow.draft_follow_up("所有课程都叫 Python 实验吗？") is None
+    assert course_workflow.draft_follow_up("例如全部都叫 Python 实验。") is None
+    assert course_workflow.draft_follow_up("查询所有组的教师") is None
+    times = course_workflow.draft_follow_up("统一改成周三")
+    assert times and times.course_name is None
+
+
+def test_image_schedule_is_inherited_once_and_versioned_draft_edits_stay_in_scope():
+    locations = ["区块链专业实验室-A302", "云智慧实验室-A407", "计算机软件实验室4-A402", "计算机软件实验室4-A402"]
+    teacher = "合成教师（工号TEST01）"
+    weeks = [9, 11, 4, 7]
+    calls = []
+    java_paths = []
+
+    class Vision:
+        async def answer(self, image, question, history, preferences):
+            calls.append(question)
+            return ImageAnswer(answer="已识别四组实验安排。", shared_teacher=teacher, groups=[
+                VisionCourse(classroom=location, day_of_week=3, start_section=9, end_section=12,
+                             week_evidence=WeekEvidence(kind="list", listed_weeks=[week]))
+                for week, location in zip(weeks, locations, strict=True)
+            ])
+
+        async def recognize(self, image, question):
+            raise AssertionError("The retained proposals do not require another image recognition call")
+
+    def java(request):
+        java_paths.append(request.url.path)
+        if request.url.path.endswith("/memories"):
+            return httpx.Response(200, json=[])
+        if request.url.path.endswith("/sync-status"):
+            return httpx.Response(200, json={"term": {"id": "synthetic-term"}})
+        return CampusFixture().dispatch(request)
+
+    output = BytesIO()
+    Image.new("RGB", (4, 4), "white").save(output, "PNG")
+    encoded = b64encode(output.getvalue()).decode()
+    headers = {"Authorization": BEARER}
+    settings = Settings(_env_file=None, java_base_url="http://java.test", llm_provider="disabled")
+    with TestClient(create_app(settings, java_transport=httpx.MockTransport(java), vision=Vision(), clock=lambda: NOW)) as client:
+        def upload(session):
+            return client.post(API + "/image", json={"session_id": session, "question": "看看这张图片，告诉我主要内容", "image": encoded}, headers=headers).json()
+
+        def ask(session, question, **payload):
+            return client.post(API, json={"session_id": session, "question": question, **payload}, headers=headers).json()
+
+        image = upload("image-course")
+        assert image["outcome"] == "CHAT" and image["course_task"] is None
+        assert "pending_course_schedule" not in image
+        assert not (ask("other-course", "帮我加课").get("course_task") or {}).get("groups")
+        inherited = ask("image-course", "帮我加课")
+        assert inherited["answer"] == "已经读取之前的课程安排，共整理出4组课程。星期、节次、周次、地点和教师已经保留，目前只需要补充课程名称。"
+        draft = inherited["course_task"]
+        groups = draft["groups"]
+        assert len({group["draft_item_id"] for group in groups}) == 4
+        assert [(group["weeks"], group["classroom"]) for group in groups] == list(zip([[w] for w in weeks], locations))
+        assert all((g["teacher"], g["day_of_week"], g["start_section"], g["end_section"], g["semester_id"], g["source"])
+                   == (teacher, 3, 9, 12, "synthetic-term", "AI_IMAGE") for g in groups)
+        assert all(g["course_name"] is None and g["missing_fields"] == ["course_name"] for g in groups)
+        assert len(calls) == 1
+
+        patch = {"revision": draft["revision"], "ids": [groups[1]["draft_item_id"]], "course_name": "Python实验", "save_only": True}
+        updated = ask("image-course", "保存加课草稿修改", draft_time=patch)["course_task"]
+        assert updated["revision"] != draft["revision"] and updated["draft_id"] == draft["draft_id"]
+        assert not updated["batch"]
+        assert updated["groups"] == [groups[0], {**groups[1], "course_name": "Python实验", "missing_fields": []}, *groups[2:]]
+        assert ask("image-course", "保存加课草稿修改", draft_time=patch)["tool_status"] == "STALE_COURSE_CARD"
+        guarded = {**patch, "revision": updated["revision"], "only_missing_name": True, "course_name": "不能覆盖"}
+        assert ask("image-course", "保存加课草稿修改", draft_time=guarded)["course_task"]["groups"] == updated["groups"]
+        renamed_reply = ask("image-course", "全部都叫 Python 实验。")
+        renamed = renamed_reply["course_task"]
+        assert "已将4组课程名称修改为「Python 实验」" in renamed_reply["answer"]
+        assert renamed["draft_id"] == updated["draft_id"] and renamed["revision"] != updated["revision"]
+        assert renamed["groups"] == [group | {"course_name": "Python 实验", "missing_fields": []} for group in updated["groups"]]
+        assert not renamed["batch"] and len(calls) == 1
+        rejected = ask("image-course", "第9组叫 错误名称。")
+        assert rejected["course_task"] == renamed and rejected["outcome"] == "CLARIFY"
+
+        assert upload("cancel-image")["outcome"] == "CHAT"
+        assert "已取消" in ask("cancel-image", "取消加课")["answer"]
+        assert not (ask("cancel-image", "加入课表").get("course_task") or {}).get("groups")
+        assert len(calls) == 2
+        assert not any("batch-drafts" in path for path in java_paths)
 
 
 def test_conceptual_grade_questions_chat_naturally_without_java_grade_lookup():

@@ -33,7 +33,7 @@ def activity_topic(part: str) -> str | None:
     """Extract the remaining topic after removing request syntax and independent filters from part."""
     text = re.sub(r"(?:淮南|合肥)(?:校区)?|(?:这|本|下)周|(?:最近|近期|最新)|[0-9]+学时|(?:不要|不看|排除)线上|只看线下", "", part)
     text = re.sub(r"(?:二课|第二课堂)(?:平台)?|(?:仅|只)?(?:看)?(?:我|本人)?(?:能|可(?:以)?)报名的?", "", text)
-    text = re.sub(r"^(?:(?:请|帮我|看看|查看|查一下|找点|想参加|想找|找|查|有没有|有哪些|有什么|和|关于|的)\s*)+", "", text)
+    text = re.sub(r"^(?:(?:请|帮我|看看|查看|查一下|查询|找点|想参加|想找|找|查|有没有|有哪些|有什么|和|关于|的)\s*)+", "", text)
     text = re.sub(r"(?:有关|相关)?的?(?:活动)?[？?。 ]*$", "", text).strip(" 的")
     return text if text and len(text) <= 80 and not re.search(r"参加|报名|活动|分类|推荐|所有|全部|时间|周末|今天|明天|下午|线上|线下|哪些|什么|学时|竞赛", text) else None
 

@@ -23,13 +23,13 @@ from app.agent.checkpoint import RedisConversations
 from app.agent.clarification import (EDIT_TIME, ORDINAL, PENDING_CHOICE, PendingClarification, explicit_choice,
                                      resolve_choice, selection_candidate, selection_text)
 from app.agent.competition import COMPETITION_TOOL_BUDGET
-from app.agent.conversation import Conversations, SECRET_TEXT, STORAGE_FIELDS, TaskConflict, chat_messages
+from app.agent.conversation import Conversations, PENDING_COURSE_SCHEDULE, SECRET_TEXT, STORAGE_FIELDS, TaskConflict, chat_messages
 from app.agent.deepseek import Context as DeepSeekContext, direct_read
 from app.agent.memory import NOTE_SAVE, memory_read_requested, read_memories, reply_preference
 from app.agent.services import SHANGHAI, Context as ServiceContext, PrivateCampus, ToolError, is_private_service
 from app.agent.state import Context
 from app.agent.telemetry import Turn, event, report_progress, storage_failure
-from app.agent.vision import ImageRequest, MAX_BODY_BYTES, VisionFailure, VisionProvider, clean_image
+from app.agent.vision import ImageAnswer, ImageRequest, MAX_BODY_BYTES, VisionFailure, VisionProvider, clean_image, course_proposals
 from app.clients.java import JavaClient
 from app.clients.model import Composer, ModelBudget, ModelError
 from app.config import Settings
@@ -40,7 +40,8 @@ from app.schemas import PublicSource
 from app.tools.public_info import PublicInfo, WEATHER_FOLLOW_UP, plan_public, summarize_public
 
 LOG = logging.getLogger("uvicorn.error.aust_agent")
-PRIVATE_CONTEXT = {"ACTIVITY_PAGE", "ROOM_FILTERS", "AI_COURSE_LIST", "PENDING_COURSE", "HISTORY", "COMPRESSED_HISTORY", "COURSE_TASK", "LEAVE_DRAFT", "COURSE", "ACTIVITY", "PLAN"}
+PRIVATE_CONTEXT = {"ACTIVITY_PAGE", "ROOM_FILTERS", "AI_COURSE_LIST", "PENDING_COURSE", "HISTORY", "COMPRESSED_HISTORY", "COURSE_TASK", "COURSE", "ACTIVITY", "PLAN"}
+LEAVE_READ_UNAVAILABLE = "当前请假任务暂时无法读取，请稍后重试。为避免丢失已填写的信息，本次没有修改或提交请假内容。"
 WRITE_UNCONFIRMED = "这次操作的结果暂时无法确认。请先到对应页面查看当前状态。"
 
 SECOND_CLASS_PORTAL = "https://win.9xueqi.com/"
@@ -139,28 +140,34 @@ class AgentRuntime:
                 if not isinstance(references, dict):
                     raise ValueError("Invalid conversation snapshot")
                 return references
-        except (RedisError, TimeoutError, ValueError):
+        except (RedisError, TimeoutError, ValueError, TypeError, KeyError):
             storage_failure("conversation_read", started)
             return {}
 
-    async def remember(self, turn: Turn) -> None:
-        """Persist turn's optional short-term update after the business deadline without changing its result."""
+    async def remember(self, turn: Turn) -> bool:
+        """Persist the staged update and attach the leave revision only after storage acknowledges it."""
         if turn.remember is None or turn.storage_degraded:
-            return
+            return not turn.storage_degraded
         key, result, public, question = turn.remember
         turn.remember = None
         started = perf_counter()
+        revisions = {"task_revision": turn.task_revision}
+        if turn.leave_task_revision is not None:
+            revisions["leave_task_revision"] = turn.leave_task_revision
         try:
             if self.redis_conversations is None:
-                self.conversations.save(key, result, public=public, question=question, task_revision=turn.task_revision)
+                saved_leave = self.conversations.save(key, result, public=public, question=question, **revisions)
             else:
                 async with asyncio.timeout(0.5):
-                    await self.redis_conversations.save(key, result, public=public, question=question,
-                                                        task_revision=turn.task_revision)
+                    saved_leave = await self.redis_conversations.save(key, result, public=public, question=question, **revisions)
+            if saved_leave is not None:
+                result.leave_action = saved_leave
+            return True
         except TaskConflict:
             storage_failure("conversation_write", started, result="STALE_TASK")
         except (RedisError, TimeoutError, ValueError):
             storage_failure("conversation_write", started)
+        return False
 
     async def run_text(self, body: ChatRequest, turn: Turn, authorization: str | None,
                        disconnected: Callable[[], Awaitable[bool]],
@@ -189,7 +196,7 @@ class AgentRuntime:
             campus = PrivateCampus(self.java_http, authorization)
             key = self.conversations.key(campus.bearer, body.session_id)
             turn.task_revision = (await self.load_references(key)).get("TASK_REVISION")
-            turn.remember = (key, result, not campus.bearer, None)
+            turn.remember = (key, result, not campus.bearer, body.question)
             return result
         try:
             async with asyncio.timeout(config.chat_timeout):
@@ -229,12 +236,32 @@ class AgentRuntime:
             return await self._course_draft_action(body, turn, authorization)
         private_for_leave = PrivateCampus(self.java_http, authorization)
         leave_key = self.conversations.key(private_for_leave.bearer, body.session_id)
-        leave_refs = await self.load_references(leave_key) if (not body.draft_time and image_proposals is None and body.session_id) else {}
-        prior_leave = leave_refs.get("LEAVE_DRAFT") if private_for_leave.bearer else None
-        if not body.draft_time and image_proposals is None and (leave_kind := leave.route(body.question, prior_leave)):
+        references = await self.load_references(leave_key) if leave_key is not None else {}
+        turn.task_revision = references.get("TASK_REVISION")
+        prior_leave = references.get("LEAVE_DRAFT") if private_for_leave.bearer else None
+        consider_leave = not body.draft_time and image_proposals is None
+        active_course = references.get("COURSE_TASK") or {}
+        edit = course_workflow.draft_follow_up(body.question) if consider_leave and active_course.get("active") else None
+        editing_course_name = bool(edit and edit.course_name is not None)
+        leave_kind = leave.route(body.question, prior_leave) if consider_leave and not editing_course_name else None
+        if (consider_leave and private_for_leave.bearer and leave_key and turn.storage_degraded
+                and (leave_kind in {"DRAFT", "CANCEL", "COMPLETE"} or leave_kind is None and leave.looks_like_follow_up(body.question))):
             turn.route = "campus_leave"
             turn.no_store = True
-            turn.task_revision = leave_refs.get("TASK_REVISION")
+            return error_response(request_id, body.session_id, "LEAVE_TASK_UNAVAILABLE", LEAVE_READ_UNAVAILABLE)
+        if leave_kind:
+            turn.route = "campus_leave"
+            turn.no_store = True
+            turn.leave_task_revision = references.get("LEAVE_TASK_REVISION")
+            if leave_kind == "COMPLETE":
+                if not private_for_leave.bearer or not leave_key:
+                    return error_response(request_id, body.session_id, "AUTH_REQUIRED", "请登录后结束对应的请假草稿。")
+                target = leave.FINISH_LEAVE.fullmatch(body.question).groups()
+                if prior_leave and target != (prior_leave.get("task_id"), prior_leave.get("task_revision")):
+                    return error_response(request_id, body.session_id, "STALE_LEAVE_DRAFT", "当前请假草稿已更新，已保留较新的草稿。")
+                if not prior_leave:
+                    return ChatResponse(request_id=request_id, session_id=body.session_id,
+                        answer="对应的请假草稿已结束或过期。", coverage=Coverage(status="NOT_CHECKED"), outcome="CHAT")
             with_model = self.composer if config.llm_provider != "disabled" else None
             action, answer, options, auth_req, outcome = await leave.action(
                 leave_kind,
@@ -255,7 +282,9 @@ class AgentRuntime:
                 clarification_options=options,
                 authorization_required=auth_req,
             )
-            turn.remember = (leave_key, result, not private_for_leave.bearer, body.question)
+            turn.remember = (leave_key, result, not private_for_leave.bearer, None)
+            if leave_key and private_for_leave.bearer and leave_kind in {"DRAFT", "CANCEL", "COMPLETE"} and not await self.remember(turn):
+                return error_response(request_id, body.session_id, "LEAVE_TASK_SAVE_UNCONFIRMED", "暂时无法核实请假草稿的变更，请重试。")
             return result
         ctx = Context(CampusTools(self.java), self.composer, clock, config.timezone,
                       production=config.environment == "production")
@@ -264,13 +293,13 @@ class AgentRuntime:
         offline = config.llm_provider == "disabled" and self.composer is None
         offline_warning = Warning(code="MODEL_DISABLED", message="本地测试模式未连接 DeepSeek，只能使用规则查询。")
         if body.draft_time:
-            body = body.model_copy(update={"question": "修改草稿时间"})
+            body = body.model_copy(update={"question": "修改加课草稿"})
         clauses, explicit_activity_request = classify_activity(body.question)
         public_hint, _ = plan_public(body.question)
         public_follow_up = bool(body.session_id and WEATHER_FOLLOW_UP.fullmatch(body.question))
         if (body.draft_time or image_proposals is not None or chat_enabled or explicit_activity_request and len(clauses) <= 4
                 or public_hint or public_follow_up
-                or "草稿" in body.question or direct_read(body.question, {}, clock().astimezone(SHANGHAI).date()) or reply_preference(body.question)
+                or "草稿" in body.question or direct_read(body.question, references, clock().astimezone(SHANGHAI).date()) or reply_preference(body.question)
                 or NOTE_SAVE.fullmatch(body.question) or memory_read_requested(body.question)
                 or body.session_id and re.search(r"第\s*[一二三四五六七八九十两\d]+\s*[条节个项]", body.question)
                 or grades.grade_intent(body.question) or academic_reads.is_exam_query(body.question) or direct_room_query(body.question)
@@ -279,12 +308,10 @@ class AgentRuntime:
                     selection_candidate(body.question) or course_workflow.draft_follow_up(body.question)
                     or course_workflow.CONFIRM.fullmatch(body.question)
                     or course_workflow.PREVIEW.fullmatch(body.question.strip("。！! ")))):
-            return await self._contextual_chat(body, turn, authorization, image_proposals, chat_model, chat_enabled)
+            return await self._contextual_chat(body, turn, authorization, image_proposals, chat_model, chat_enabled, references)
         if body.session_id and authorization:
-            key = self.conversations.key(PrivateCampus(self.java_http, authorization).bearer, body.session_id)
-            retained = await self.load_references(key)
-            if continued_room(body.question, retained) or retained.get("HISTORY") or "ACTIVITY_PAGE" in retained or {"PENDING_COURSE", "AI_COURSE_LIST"} & retained.keys() or (retained.get("COURSE_TASK") or {}).get("active"):
-                return await self._contextual_chat(body, turn, authorization, image_proposals, chat_model, chat_enabled)
+            if continued_room(body.question, references) or (references.get("HISTORY") and not is_private_service(body.question)) or "ACTIVITY_PAGE" in references or {"PENDING_COURSE", "AI_COURSE_LIST"} & references.keys() or (references.get("COURSE_TASK") or {}).get("active"):
+                return await self._contextual_chat(body, turn, authorization, image_proposals, chat_model, chat_enabled, references)
         if is_private_service(body.question):
             turn.route = "rule_service"
             turn.no_store = True
@@ -292,12 +319,14 @@ class AgentRuntime:
             scoped = await self.service_graph.ainvoke(
                 {"request": body, "request_id": request_id}, context=ServiceContext(private, clock))
             result = scoped["result"]
+            turn.remember = (leave_key, result, not private.bearer, body.question)
             return result.model_copy(update={"warnings": [*result.warnings, offline_warning]}) if offline else result
         turn.route = "notice"
         state = await self.graph.ainvoke(
             {"request": body, "request_id": request_id}, config={"recursion_limit": 12}, context=ctx)
         turn.status = state["status_code"]
         result = state["response"]
+        turn.remember = (leave_key, result, not private_for_leave.bearer, body.question)
         return result.model_copy(update={"warnings": [*result.warnings, offline_warning]}) if offline else result
 
     async def _course_draft_action(self, body: ChatRequest, turn: Turn, authorization: str | None) -> ChatResponse:
@@ -384,7 +413,7 @@ class AgentRuntime:
         return ChatResponse(answer=answer, clarification_options=pending.options, **common)
 
     async def _contextual_chat(self, body: ChatRequest, turn: Turn, authorization: str | None,
-                               image_proposals: list[CourseProposal] | None, chat_model, chat_enabled: bool) -> ChatResponse:
+                               image_proposals: list[CourseProposal] | None, chat_model, chat_enabled: bool, references: dict) -> ChatResponse:
         """Run session-aware campus and public workflows, sharing turn's request scope.
 
         body contains the user request, authorization scopes Java and image_proposals come from vision.
@@ -407,16 +436,18 @@ class AgentRuntime:
         turn.route = "campus_graph"
         original_question = body.question
         key = self.conversations.key(private.bearer, body.session_id)
-        references = await self.load_references(key)
-        turn.task_revision = references.get("TASK_REVISION")
         raw_pending = references.get(PENDING_CHOICE)
         try:
             pending = PendingClarification.model_validate(raw_pending) if raw_pending and private.bearer else None
         except ValidationError:
             pending = None
-        references = {kind: value for kind, value in references.items() if kind not in STORAGE_FIELDS}
-        references.pop(PENDING_CHOICE, None)
+        retained_schedule = references.get(PENDING_COURSE_SCHEDULE)
+        references = {kind: value for kind, value in references.items()
+                      if kind not in STORAGE_FIELDS | {PENDING_CHOICE, "LEAVE_DRAFT", PENDING_COURSE_SCHEDULE}}
         prior_course = references.get("COURSE_TASK") or {}
+        inherit_schedule = bool(retained_schedule and course_workflow.INHERIT.fullmatch(body.question))
+        cancel_schedule = bool(retained_schedule and course_workflow.CANCEL.fullmatch(body.question))
+        schedule_command = bool(not body.draft_time and image_proposals is None and (inherit_schedule or cancel_schedule))
         custom_time = None
         if (pending and pending.draft and not isinstance(pending.options[-1], ReplyOption)
                 and EDIT_TIME.fullmatch(pending.options[-1].message)):
@@ -425,11 +456,12 @@ class AgentRuntime:
             )
             if course_workflow.CLOCK.fullmatch(candidate_value):
                 custom_time = candidate_value
-        selecting = bool(pending and image_proposals is None and
+        draft_input = course_workflow.draft_follow_up(body.question, prior_course.get("groups"))
+        name_edit = bool(prior_course.get("active") and draft_input and draft_input.course_name is not None)
+        selecting = bool(pending and image_proposals is None and not schedule_command and not name_edit and
                          (custom_time or selection_candidate(body.question)
                           or explicit_choice(selection_text(body.question), pending.options) is not None))
-        draft_input = course_workflow.draft_follow_up(body.question, prior_course.get("groups"))
-        course_follow_up = bool(body.draft_time or course_workflow.RESUME.fullmatch(body.question)
+        course_follow_up = bool(body.draft_time or schedule_command or course_workflow.RESUME.fullmatch(body.question)
                                 or course_workflow.COURSE_NAME.fullmatch(body.question)
                                 or prior_course.get("active") and draft_input)
         memory_command = bool(NOTE_SAVE.fullmatch(body.question) or memory_read_requested(body.question)
@@ -449,7 +481,7 @@ class AgentRuntime:
                 online, remaining = plan_public("、".join(site[0] for site in sites) + "官网")
                 uses_contest_history = True
         identity_problem = None
-        if (remaining or uses_contest_history) and private.bearer and (selecting or any(references.get(kind) for kind in PRIVATE_CONTEXT)):
+        if (remaining or uses_contest_history) and private.bearer and (selecting or schedule_command or any(references.get(kind) for kind in PRIVATE_CONTEXT)):
             try:
                 identity = await self.java_http.get('/api/v1/auth/me', headers={'Authorization': private.bearer})
                 identity_status = identity.status_code
@@ -465,6 +497,18 @@ class AgentRuntime:
                 if not online or uses_contest_history:
                     turn.status = identity_problem["status"]
                     return failure
+        schedule_id = None
+        if schedule_command and private.bearer:
+            groups = [CourseProposal.model_validate(row) for row in retained_schedule["groups"]]
+            schedule_id = groups[0].draft_item_id
+            if inherit_schedule:
+                image_proposals = groups
+            elif not prior_course.get("active"):
+                result = ChatResponse(request_id=request_id, session_id=body.session_id, coverage=Coverage(status="NOT_CHECKED"),
+                                      answer="已取消之前识别的课程安排。", outcome="ACTION", consume_course_schedule=schedule_id)
+                turn.remember = (key, result, False, None)
+                return result if await self.remember(turn) else error_response(
+                    request_id, body.session_id, "COURSE_DRAFT_SAVE_UNCONFIRMED", "暂时无法核实是否取消，请重试。")
         if original_question == "继续查找相关活动" and (page := references.get("ACTIVITY_PAGE")):
             references["NEXT_ACTIVITY_PAGE"] = page["next"]
             body = body.model_copy(update={"question": page["question"]})
@@ -608,6 +652,15 @@ class AgentRuntime:
         else:
             routed = await run_graph(body.question, "chat", image_proposals)
             result = routed["result"]
+        if schedule_id and result.course_task and result.outcome != "ERROR":
+            task = result.course_task
+            adopted = inherit_schedule and task.groups and task.groups[0].draft_item_id == schedule_id
+            if adopted or cancel_schedule and not task.active:
+                result.consume_course_schedule = schedule_id
+            if adopted and all(row.teacher and row.day_of_week and row.start_section and row.weeks
+                               and set(row.missing_fields) - {"semester_id"} == {"course_name"} for row in task.groups):
+                result.answer = (f"已经读取之前的课程安排，共整理出{len(task.groups)}组课程。"
+                                 "星期、节次、周次、地点和教师已经保留，目前只需要补充课程名称。")
         turn.status = 200 if online and result.outcome != "ERROR" else routed.get("status", 200)
         intent = routed.get('intent_result')
         memory_turn = intent and any(str(task.intent).startswith('memory_') for task in intent.tasks or [intent])
@@ -644,6 +697,10 @@ class AgentRuntime:
         # An acknowledged result is returned even when optional short-term persistence fails.
         if result.tool_status != "STALE_COURSE_CARD":
             turn.remember = (key, result, private.bearer is None, history_question)
+        name_saved = bool(name_edit and result.course_task and str(result.course_task.revision) != prior_course.get("revision"))
+        if ((body.draft_time and body.draft_time.save_only or name_saved) and result.outcome == "ACTION"
+                or result.consume_course_schedule) and not await self.remember(turn):
+            return error_response(request_id, body.session_id, "COURSE_DRAFT_SAVE_UNCONFIRMED", "暂时无法核实草稿修改，请刷新后重试。")
         return result
 
     async def run_image(self, stream: AsyncIterable[bytes], turn: Turn, authorization: str | None,
@@ -693,6 +750,12 @@ class AgentRuntime:
             if SECRET_TEXT.search(image_request.question):
                 raise VisionFailure("SENSITIVE_INPUT")
             image = await asyncio.to_thread(clean_image, image_request.image)
+            key = self.conversations.key(private.bearer, session_id)
+            recent = await self.load_references(key)
+            turn.task_revision = recent.get("TASK_REVISION")
+            add_requested = not course_workflow.NEGATED.search(image_request.question) and bool(course_workflow.INHERIT.fullmatch(image_request.question)
+                                 or course_workflow.ADD.search(image_request.question) and course_workflow.handles(image_request.question, None)
+                                 or re.search(r"加入课表|(?:导入|录入|同步).{0,12}(?:课程|课表)", image_request.question))
             timeout_code = "IMAGE_RECOGNITION_TIMEOUT"
             async with asyncio.timeout(config.vision_timeout):
                 try:
@@ -704,11 +767,10 @@ class AgentRuntime:
                     raise VisionFailure("MODEL_BUDGET_EXHAUSTED") from None
                 started = perf_counter()
                 report_progress("vision")
-                if PHOTO_COURSE.search(image_request.question) or course_workflow.handles(image_request.question, None):
+                if PHOTO_COURSE.search(image_request.question) or add_requested:
                     groups = await until_disconnect(disconnected, self.vision.recognize(image, image_request.question))
+                    answer = f"已识别 {len(groups)} 组课程安排。要加入课表时，可以说「帮我加课」。"
                 else:
-                    key = self.conversations.key(private.bearer, session_id)
-                    recent = await self.load_references(key)
                     preferences = []
                     try:
                         async with asyncio.timeout(2):
@@ -716,16 +778,31 @@ class AgentRuntime:
                             preferences = [value for row in rows if row.memoryType == "reply_preference" for value in row.memoryValue][:8]
                     except (ToolError, TimeoutError):
                         pass
-                    answer = await until_disconnect(disconnected, self.vision.answer(
+                    visual_reply = await until_disconnect(disconnected, self.vision.answer(
                         image, image_request.question, chat_messages(recent, recent=4), preferences))
-                    result = ChatResponse(request_id=request_id, session_id=session_id, answer=answer,
-                        coverage=Coverage(status="NOT_CHECKED"), outcome="CHAT", composition="MODEL")
-                    event("agent.model", stage="vision", result="SUCCESS", started=started)
-                    turn.remember = (key, result, False, image_request.question)
-                    return result
+                    answer = visual_reply.answer if isinstance(visual_reply, ImageAnswer) else visual_reply
+                    groups = course_proposals(visual_reply) if isinstance(visual_reply, ImageAnswer) else []
                 event("agent.model", stage="vision", result="SUCCESS", started=started)
-            return await self.run_text(ChatRequest(question=image_request.question, session_id=session_id),
-                                       turn, authorization, disconnected, groups)
+            if add_requested:
+                return await self.run_text(ChatRequest(question=image_request.question, session_id=session_id),
+                                           turn, authorization, disconnected, groups)
+            reliable = bool(groups and all((row.date or row.day_of_week) and (row.date or row.weeks or row.start_section or row.start_time)
+                                           for row in groups))
+            if reliable and any(not row.semester_id for row in groups):
+                try:
+                    async with asyncio.timeout(2):
+                        term = (await private.read("academic/schedule/sync-status", course_workflow.SyncState)).term
+                    if term:
+                        groups = [row if row.semester_id else row.model_copy(update={"semester_id": term.id}) for row in groups]
+                except (ToolError, TimeoutError):
+                    pass
+            result = ChatResponse(request_id=request_id, session_id=session_id, answer=answer,
+                pending_course_schedule=groups if reliable else None,
+                coverage=Coverage(status="NOT_CHECKED"), outcome="CHAT", composition="MODEL")
+            turn.remember = (key, result, False, image_request.question)
+            if reliable and (key is None or not await self.remember(turn)):
+                result.warnings.append(Warning(code="COURSE_DRAFT_SAVE_UNCONFIRMED", message="课程安排暂未能保存到当前会话。"))
+            return result
         except (VisionFailure, ValidationError, ClientDisconnected, TimeoutError, httpx.HTTPError) as failure:
             code = (str(failure) if isinstance(failure, VisionFailure) else "IMAGE_INVALID" if isinstance(failure, ValidationError)
                     else "CANCELLED" if isinstance(failure, ClientDisconnected)

@@ -1,8 +1,25 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createApi } from '../src/api';
-import { chat, integrations } from '../src/contracts';
-import { formatLeaveDuration } from '../src/cpdailyPresentation';
+import { chat, integrations, restoreLeaveForm, type LeaveDraftAction } from '../src/contracts';
+import { formatLeaveDuration, selectLeaveType } from '../src/cpdailyPresentation';
+
+test('reopens the same leave form with new AI fields and preserves its local attachments and CC', () => {
+  const source: LeaveDraftAction = { kind: 'DRAFT', active: true, matched_courses: [],
+    task_id: '65e1de85-36a3-4ce2-8733-03a634e54511', task_revision: '65e1de85-36a3-4ce2-8733-03a634e54512',
+    expires_at: '2099-12-08T16:00:00Z', leave_type: 'IN_CAMPUS', reason: '原始原因' };
+  const cc = [{ id: 'teacher1', userId: '1', name: '合成老师', label: '合成老师', personType: 0 }];
+  const attachments = ['https://example.test/file.jpg'];
+  const form = { ...restoreLeaveForm(source), reason: '手动改的原因', type: 85, cc, attachments };
+  const saved = { source, form };
+  assert.equal(restoreLeaveForm(source, saved), form);
+  const update = { ...source, task_revision: '65e1de85-36a3-4ce2-8733-03a634e54513', start: '2030-12-08 14:00' };
+  assert.deepEqual(restoreLeaveForm(update, saved), { ...form, start: '2030-12-08 14:00' });
+  assert.equal(restoreLeaveForm({ ...update, reason: null }, saved).reason, '');
+  const restarted = restoreLeaveForm({ ...update, task_id: '65e1de85-36a3-4ce2-8733-03a634e54514' }, saved);
+  assert.deepEqual(restarted.cc, []);
+  assert.deepEqual(restarted.attachments, []);
+});
 
 test('uses the assistant draft with counselor, CC people, preview and explicitly confirmed campus submission', async () => {
   const response = {
@@ -39,10 +56,23 @@ test('uses the assistant draft with counselor, CC people, preview and explicitly
     const path = new URL(String(url)).pathname;
     paths.push(path);
     assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer synthetic-session');
+    if (path === '/api/v1/cpdaily/leave-types') {
+      return Response.json([
+        { code: 72, name: '离校请假', mustOut: true, reasonMin: 10 },
+        { code: 85, name: '校内请假', mustOut: false, reasonMin: 10, maxAttachments: 2 },
+      ]);
+    }
+    if (path === '/api/v1/cpdaily/leave-form-rules') {
+      assert.equal(new URL(String(url)).searchParams.get('type'), '85');
+      return Response.json({ maxAttachments: 2, attachmentRequired: false, chooseAttendance: false, officialReason: '' });
+    }
     if (path === '/api/v1/cpdaily/leave-preview') {
       const body = JSON.parse(String(init?.body));
       assert.equal(body.reason, action.reason);
-      assert.equal(body.cc.length, 1);
+      assert.equal(body.type, 85);
+      assert.equal(body.out, false);
+      assert.deepEqual(body.cc.map(({ id, personType }: { id: string; personType: number }) => [id, personType]),
+        [['cc_1', 0], ['cc_2', 1]]);
       return Response.json({
         id: review, disclaimer: '', defaultApproverId: 'counselor-1',
         approvers: [{ id: 'counselor-1', name: '张导员', role: '辅导员', counselor: true }],
@@ -75,10 +105,16 @@ test('uses the assistant draft with counselor, CC people, preview and explicitly
     throw new Error('Unexpected path: ' + path);
   });
   api.setSession('synthetic-session');
+  const selected = selectLeaveType(await api.cpdailyLeaveTypes(), null, action.leave_type);
+  assert.ok(selected);
+  assert.equal((await api.cpdailyLeaveFormRules(selected.code)).maxAttachments, 2);
   const preview = await api.cpdailyLeavePreview({
-    type: 14, start: action.start.replace(' ', 'T'), end: action.end.replace(' ', 'T'),
+    type: selected.code, start: action.start.replace(' ', 'T'), end: action.end.replace(' ', 'T'),
     reason: action.reason, out: false, phone: '', destination: '',
-    cc: [{ id: 'cc_1', userId: '1001', name: '李老师', label: '李老师(1001)', personType: 0 }],
+    cc: [
+      { id: 'cc_1', userId: '1001', name: '李老师', label: '李老师(1001)', personType: 0 },
+      { id: 'cc_2', userId: '1002', name: '陈同学', label: '陈同学(1002)', personType: 1 },
+    ],
   });
   assert.equal(preview.defaultApproverId, 'counselor-1');
   assert.deepEqual(await api.cpdailyLeaveConfirm(preview.id, preview.approvers[0].id, undefined, true),
@@ -91,7 +127,28 @@ test('uses the assistant draft with counselor, CC people, preview and explicitly
     accuracyMeters: 12, capturedAt: '2030-12-08T06:00:00.000Z',
   });
   assert.equal(reportRes.status, 'REPORTED');
-  assert.equal(paths.length, 4);
+  assert.equal(paths.length, 6);
+});
+
+test('selects school-provided leave types by intent and preserves a manual choice', () => {
+  const type = (code: number, name: string, mustOut: boolean) => ({ code, name, mustOut, reasonMin: 10, maxAttachments: 2 });
+  const required = type(31, '离校请假（不离市）', true);
+  const optional = type(32, '普通请假', false);
+  const campus = type(33, '请假（无需离校）', false);
+  const away = type(34, '跨市请假', true);
+  const types = [required, optional, campus, away];
+
+  assert.equal(selectLeaveType(types, null, undefined), campus);
+  assert.equal(selectLeaveType(types, null, 'IN_CAMPUS'), campus);
+  assert.equal(selectLeaveType(types, null, 'OUT_OF_CITY'), away);
+  assert.equal(selectLeaveType(types, optional.code, 'OUT_OF_CITY'), optional);
+  assert.equal(selectLeaveType([required, optional], null, undefined), optional);
+  assert.equal(selectLeaveType([type(35, '离校请假', true)], null, 'OUT_OF_CITY')?.code, 35);
+  assert.equal(selectLeaveType([required], null, 'OUT_OF_CITY'), undefined);
+  assert.equal(selectLeaveType([away], null, undefined), undefined);
+  assert.equal(selectLeaveType([away], null, 'IN_CAMPUS'), undefined);
+  assert.equal(selectLeaveType([away], campus.code, 'OUT_OF_CITY'), undefined);
+  assert.equal(selectLeaveType([], null, undefined), undefined);
 });
 
 test('calculates cross-day Shanghai leave duration and rejects invalid calendar values', () => {

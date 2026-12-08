@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     vision_timeout: float = Field(default=20, gt=0, le=45)
     conversation_ttl: int = Field(default=900, ge=60, le=86400)
     course_task_ttl: int = Field(default=86400, ge=60, le=604800)
+    leave_task_ttl: int = Field(default=1800, ge=60, le=604800)
     public_tools_enabled: bool = True
     web_search_api_key: SecretStr | None = None
 

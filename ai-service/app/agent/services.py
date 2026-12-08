@@ -318,6 +318,7 @@ async def collect(state: State, runtime: Runtime[Context]):
     mine = bool(re.search(r"我(?:已|曾经)?报名|我的二课", question))
     combined = activity_query and bool(COURSES.search(question))
     auth_platform = "ACADEMIC"
+    detail = None
     try:
         start, end = window(question, today)
         lower = datetime.combine(start, time(12) if "下午" in question else time.min, SHANGHAI)
@@ -363,7 +364,7 @@ async def collect(state: State, runtime: Runtime[Context]):
 
                 answer, values = recommendation_result(result, visible=available if needs_dates else None)
                 return {"result": ChatResponse(request_id=state["request_id"], session_id=state["request"].session_id,
-                    answer=answer, coverage=Coverage(status="NOT_CHECKED"), **values)}
+                    answer=answer, coverage=Coverage(status="NOT_CHECKED"), reference_updates={"ACTIVITY": "LIST"}, **values)}
             needs_dates = combined or bool(re.search(r"今天|明天|[本这下]周|(?:周|星期)[一二三四五六日天]|\d{4}-\d{2}-\d{2}", question))
             for activity in activities:
                 span = activity_span(activity)
@@ -394,6 +395,8 @@ async def collect(state: State, runtime: Runtime[Context]):
         answer=messages.get(status, messages["UPSTREAM_UNAVAILABLE"]) + stamp,
         coverage=Coverage(status="NOT_CHECKED"), outcome="MATCHES" if cards else "NO_MATCH" if status == "NO_DATA" else "CLARIFY",
         campus_cards=cards[:7], tool_status=status, composition="DATA_ONLY", results_truncated=len(cards) > 7,
+        reference_updates=({"ACTIVITY": "DETAIL" if detail else "LIST"} if activity_query else {"COURSE": "LIST"})
+        if status in {"READY", "NO_DATA"} else {},
         authorization_required=auth_platform if status in {"AUTH_REQUIRED", "SESSION_EXPIRED"} else None)}
 
 

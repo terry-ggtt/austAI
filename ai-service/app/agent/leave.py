@@ -24,7 +24,9 @@ from app.schemas import (
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
-CANCEL_LEAVE = re.compile(r"^(?:取消|放弃|关闭|退出)请假[草稿单]*[。！! ]*$|^不请假了[。！! ]*$")
+CANCEL_LEAVE = re.compile(r"^(?:取消|放弃|关闭|退出)(?:当前|这次)?请假(?:草稿|单)?[。！! ]*$|^不请假了[。！! ]*$")
+FINISH_LEAVE = re.compile(r"^结束请假草稿 #([0-9a-f-]{36}) #([0-9a-f-]{36})$")
+RESTART_LEAVE = re.compile(r"(?:重新|再|另|新).{0,4}(?:请假|假条)|(?:新建|新开).{0,6}(?:请假|假条)")
 CHECKIN = re.compile(r"查寝|晚归签到|宿舍签到|宿管查寝")
 REPORT = re.compile(r"销假|请假.{0,8}(?:返校|结束)")
 RECORDS = re.compile(r"请假.{0,8}(?:记录|进度|状态|审批|通过了吗)|假条.{0,8}(?:记录|进度|状态|审批)|查.{0,8}假条")
@@ -34,9 +36,9 @@ APPLY_CUE = re.compile(
     r"[0-9一二三四五六七八九十两]点|第?[0-9一二三四五六七八九十]+节|生病|发烧|感冒|不舒服|医院|就医|有事|因为|由于|[:：]"
 )
 
-REASON_EXPLICIT = re.compile(r"(?:因为|由于|(?:请假)?(?:事由|原因)(?:是|为|[:：]))\s*([^。\n；;！!？?]+)")
-DESTINATION_EXPLICIT = re.compile(r"(?:目的地|去往|前往地址)(?:是|为|[:：])\s*([^\s，,。；;！!？?]+/[^\s，,。；;！!？?]+)")
-TIME_EXPLICIT_PREFIX = re.compile(r"^(?:请假时间|时间)(?:是|为|选|[:：])\s*")
+REASON_EXPLICIT = re.compile(r"(?:因为|由于|(?:请假)?(?:事由|原因)(?:改为|改成|是|为|[:：]))\s*([^。\n；;！!？?]+)")
+DESTINATION_EXPLICIT = re.compile(r"(?:目的地|去往|前往地址)(?:改为|改成|是|为|[:：])\s*([^\s，,。；;！!？?]+)")
+TIME_EXPLICIT_PREFIX = re.compile(r"^(?:请假时间|时间)(?:改为|改成|是|为|选|[:：])\s*")
 TIME_RANGE = re.compile(
     r"(?<!\d)(\d{1,2})(?:[:：点时](\d{1,2})分?)?\s*(?:到|至|[-—~～])\s*(?:(上午|中午|下午|晚上|晚间)\s*)?(\d{1,2})(?:[:：点时](\d{1,2})分?)?(?!\d)"
 )
@@ -50,7 +52,16 @@ SECTION_RANGE = re.compile(r"第?\s*([一二三四五六七八九十\d]{1,2})\s*
 COLLOQUIAL_ILLNESS = re.compile(
     r"(?:我|今天|昨晚|突然|有点|身体)?(生病了?|发烧了?|感冒了?|头疼|头痛|肚子疼|胃疼|胃痛|牙疼|牙痛|身体不适|不舒服|去(?:校)?医院[^\s，,。；;]{0,10})"
 )
-OTHER_TOPIC = re.compile(r"加课|添加课程|课程草稿|天气|带伞|下雨|气温|空教室|自习室|成绩|绩点|GPA|培养方案|公告|通知|二课|第二课堂|学时|比赛|竞赛官网")
+OTHER_TOPIC = re.compile(r"加课|添加课程|课程草稿|天气|带伞|下雨|气温|空教室|自习室|成绩|绩点|GPA|培养方案|公告|通知|二课|第二课堂|学时|比赛|竞赛官网|课表|食堂|图书馆|长期备注")
+TRAVEL = re.compile(r"校内请假|离开本市|出市|(?:不|需要|想要|要)?离校|不出校|出校门")
+DATE_WORD = re.compile(r"今天|今日|明天|明日|后天|(?:下)?(?:周|星期)[一二三四五六日天]")
+CLEARABLE = {"请假原因": ("reason",), "原因": ("reason",), "事由": ("reason",),
+             "请假时间": ("start", "end"), "起止时间": ("start", "end"), "时间": ("start", "end"),
+             "开始时间": ("start",), "结束时间": ("end",), "离校目的地": ("destination",), "目的地": ("destination",),
+             "请假类型": ("leave_type",), "离校状态": ("out",)}
+CLEAR_FIELD = re.compile(r"(?:^|[，,。；;])\s*(?:请|帮我|把|将)*\s*(?:(?:清空|删掉|删除|不要填)\s*(?P<after>"
+                         + "|".join(CLEARABLE) + r")|(?P<before>" + "|".join(CLEARABLE)
+                         + r")\s*(?:清空|删掉|不填|先不填))\s*(?=$|[，,。；;！!])")
 
 UNIT_TIMES: dict[int, tuple[str, str]] = {
     1: ("08:00", "08:45"),
@@ -127,31 +138,31 @@ def route(question: str, prior_leave: dict | None = None) -> str | None:
     text = question.strip()
     if CANCEL_LEAVE.search(text):
         return "CANCEL"
+    if FINISH_LEAVE.fullmatch(text):
+        return "COMPLETE"
     if CHECKIN.search(text) and not re.search(r"二课|第二课堂", text):
         return "CHECKIN"
     if REPORT.search(text):
         return "REPORT"
     if RECORDS.search(text):
         return "RECORDS"
-    if APPLY.search(text) and (APPLY_CUE.search(text) or re.fullmatch(r"(?:我要|我想|帮我)?请假[。！!？? ]*", text)):
+    if RESTART_LEAVE.search(text):
         return "DRAFT"
-    if prior_leave and prior_leave.get("active") and not OTHER_TOPIC.search(text):
+    if APPLY.search(text) and (TRAVEL.search(text) or APPLY_CUE.search(text) or re.fullmatch(r"(?:我要|我想|帮我)?请假[。！!？? ]*", text)):
+        return "DRAFT"
+    if prior_leave and prior_leave.get("active"):
         if _is_leave_follow_up(text, prior_leave):
             return "DRAFT"
     return None
 
 
 def _is_leave_follow_up(text: str, prior_leave: dict) -> bool:
-    if REASON_EXPLICIT.search(text) or DESTINATION_EXPLICIT.search(text):
+    if looks_like_follow_up(text):
         return True
-    if TIME_EXPLICIT_PREFIX.search(text) or FULL_RANGE.search(text) or TIME_RANGE.search(text):
-        return True
-    if any(w in text for w in ("校内请假", "离开本市", "不离校", "不出校", "需要离校", "离校")):
-        return True
-    if any(w in text for w in ("今天", "明天", "后天", "上午", "下午", "晚上", "全天")) and len(text) <= 40:
-        return True
+    if OTHER_TOPIC.search(text):
+        return False
     step = prior_leave.get("step")
-    if step == "REASON" and 1 <= len(text) <= 200 and not text.endswith(("?", "？")):
+    if step == "REASON" and re.match(r"^(?:家里|家中|家人|个人|身体|因|有(?:事|急事)|临时有事)", text) and not text.endswith(("?", "？")):
         return True
     if step == "DESTINATION" and "/" in text:
         return True
@@ -172,7 +183,43 @@ def _parse_cn_int(token: str) -> int | None:
     token = token.strip()
     if token.isdigit():
         return int(token)
-    return CN_NUMBERS.get(token)
+    if token in CN_NUMBERS:
+        return CN_NUMBERS[token]
+    if re.fullmatch(r"[二三四五六七八九]?十[一二三四五六七八九]?", token):
+        tens, ones = token.split("十")
+        return CN_NUMBERS.get(tens, 1) * 10 + CN_NUMBERS.get(ones, 0)
+    return None
+
+
+def clock_numbers(text: str) -> str:
+    def replace(match: re.Match) -> str:
+        hour = _parse_cn_int(match[1])
+        minute = 30 if match[2] == "半" else _parse_cn_int((match[2] or "0").removesuffix("分"))
+        return f"{hour}:{minute:02d}" if hour is not None and minute is not None else match[0]
+
+    return re.sub(r"(?<![\d:：])([一二三四五六七八九十两]{1,3}|\d{1,2})(?:点|时)(半|[一二三四五六七八九十两\d]{1,3}分)?", replace, text)
+
+
+def clock_range(text: str) -> re.Match | None:
+    return next((match for match in TIME_RANGE.finditer(text)
+                 if match[2] or match[5] or re.search(r"(?:上午|下午|中午|晚上|凌晨)\s*$", text[:match.start()])), None)
+
+
+def looks_like_follow_up(text: str) -> bool:
+    """Detect task-shaped fragments without routing general questions into a leave draft."""
+    if text.rstrip().endswith(("?", "？")):
+        return False
+    if REASON_EXPLICIT.match(text) or CLEAR_FIELD.search(text):
+        return True
+    if OTHER_TOPIC.search(text):
+        return False
+    if (DESTINATION_EXPLICIT.search(text)
+            or TIME_EXPLICIT_PREFIX.search(text) or FULL_RANGE.search(text) or clock_range(clock_numbers(text))):
+        return True
+    if re.fullmatch(r"(?:改成|改为|我|是)?(?:不离校|不出校|需要离校|要离校|离开本市|出市|校内请假)[。！! ]*", text):
+        return True
+    return bool(re.fullmatch(r"(?:(?:我的话|我|因为|因|要|需要|想|得|身体|有点)\s*)*"
+                            r"(?:生病了?|发烧了?|感冒了?|[头胃牙肚子]{1,2}疼|身体不适|不舒服|去(?:校)?医院(?:看病|复诊|检查|就诊)?)(?:了)?[。！! ]*", text))
 
 
 def _extract_target_date(question: str, now: datetime) -> date | None:
@@ -204,9 +251,9 @@ def _extract_target_date(question: str, now: datetime) -> date | None:
     return None
 
 
-def fallback(question: str, now: datetime, prior_step: str | None = None) -> LeaveDraftFields:
+def fallback(question: str, now: datetime, prior_step: str | None = None, prior_start: str | None = None) -> LeaveDraftFields:
     """Deterministic extraction of explicit dates, times, sections, travel flags, and user reason."""
-    clean_q = TIME_EXPLICIT_PREFIX.sub("", question.strip())
+    clean_q = clock_numbers(TIME_EXPLICIT_PREFIX.sub("", question.strip()))
     start = end = None
 
     if full := FULL_RANGE.search(clean_q):
@@ -218,8 +265,10 @@ def fallback(question: str, now: datetime, prior_step: str | None = None) -> Lea
         end = validated_time(f"{d2} {h2:02d}:{m2:02d}")
 
     day = _extract_target_date(clean_q, now)
+    if not day and prior_start and not (DATE_ISO.search(clean_q) or DATE_CN.search(clean_q) or DATE_WORD.search(clean_q)):
+        day = date.fromisoformat(prior_start[:10])
     if not start and day:
-        if times := TIME_RANGE.search(clean_q):
+        if times := clock_range(clean_q):
             prefix = clean_q[:times.start()]
             period1_m = re.search(r"(上午|中午|下午|晚上|晚间|凌晨)\s*$", prefix)
             period1 = period1_m[1] if period1_m else ""
@@ -250,7 +299,7 @@ def fallback(question: str, now: datetime, prior_step: str | None = None) -> Lea
         raw_reason = part
     elif m_ill := COLLOQUIAL_ILLNESS.search(question):
         raw_reason = m_ill[1].strip()
-    elif prior_step == "REASON":
+    elif prior_step == "REASON" and re.match(r"^(?:家里|家中|家人|个人|身体|有(?:事|急事)|临时有事)", question):
         stripped = question.strip()
         if not APPLY.fullmatch(stripped) and not TIME_RANGE.search(stripped) and not FULL_RANGE.search(stripped):
             raw_reason = stripped
@@ -267,12 +316,13 @@ def fallback(question: str, now: datetime, prior_step: str | None = None) -> Lea
     )
     out = (
         False if re.search(r"不离校|不出校", question) else
-        True if ("离开本市" in question or "需要离校" in question or re.search(r"(?<!不)离校", question)) else None
+        True if ("离开本市" in question or "出市" in question or "出校门" in question or re.search(r"(?<!不)离校", question)) else
+        False if leave_type == "IN_CAMPUS" else None
     )
     return LeaveDraftFields(
         leave_type=leave_type,
-        start=start,
-        end=end,
+        start=start if end else None,
+        end=end if start else None,
         reason=raw_reason[:1000] if raw_reason else None,
         out=out,
         destination=destination,
@@ -310,7 +360,7 @@ async def _resolve_course_window(
                 ]
                 return f"{day.isoformat()} {earliest}", f"{day.isoformat()} {latest}", matched_courses
         except ToolError:
-            pass
+            return None, None, []
 
     slot = PERIOD_WINDOWS.get(period or "全天", ("08:00", "21:55"))
     return f"{day.isoformat()} {slot[0]}", f"{day.isoformat()} {slot[1]}", []
@@ -327,10 +377,11 @@ async def action(
     prior_leave: dict | None = None,
 ) -> tuple[LeaveAction | None, str, list[ClarificationOption], Literal["ACADEMIC", "SECOND_CLASSROOM", "CPDAILY"] | None, str]:
     """Execute leave/report/records/checkin orchestration without sending unconfirmed campus writes."""
-    if kind == "CANCEL":
+    if kind in {"CANCEL", "COMPLETE"}:
         return (
             LeaveDraftAction(active=False),
-            "已取消当前请假草稿，未向今日校园提交任何信息。",
+            ("已结束对应的请假草稿。" if kind == "COMPLETE" else
+             "已取消当前请假草稿，未向今日校园提交任何信息。" if prior_leave else "当前没有进行中的请假草稿。"),
             [],
             None,
             "CHAT",
@@ -474,12 +525,19 @@ async def action(
 
     # Draft extraction, including explicit corrections across turns
     now = clock.astimezone(SHANGHAI)
-    new_request = re.search(r"(?:重新|再|另|新).{0,4}(?:请假|假条)|(?:新建|新开).{0,6}(?:请假|假条)", question)
-    prior = LeaveDraftAction.model_validate(prior_leave) if prior_leave and prior_leave.get("active") and not new_request else None
-    defaults = fallback(question, now, prior.step if prior else None)
+    prior = LeaveDraftAction.model_validate(prior_leave) if prior_leave and prior_leave.get("active") and not RESTART_LEAVE.search(question) else None
+    clear = {field for match in CLEAR_FIELD.finditer(question) for field in CLEARABLE[match['after'] or match['before']]}
+    defaults = fallback(question, now, prior.step if prior else None, prior.start if prior else None)
+    patch = defaults.model_dump(exclude_none=True)
     extracted = LeaveDraftFields()
+    explicit_time = bool(clock_range(clock_numbers(question)) or FULL_RANGE.search(question)
+                         or TIME_EXPLICIT_PREFIX.search(question) or SECTION_RANGE.search(question))
+    known_follow_up = bool(clear or looks_like_follow_up(question))
+    explicit_range = bool(FULL_RANGE.search(question) or clock_range(clock_numbers(question)))
+    needs_model = not clear and (explicit_time and not explicit_range and not {"start", "end"} <= patch.keys()
+                                or not known_follow_up and not prior and not patch and len(question.strip("。！!？? ")) > 8)
 
-    if callable(getattr(model, "complete", None)):
+    if needs_model and callable(getattr(model, "complete", None)):
         payload = {
             "response_format": {"type": "json_object"},
             "messages": [
@@ -511,56 +569,56 @@ async def action(
         except (ModelError, TimeoutError, ValueError):
             pass
 
-    start = defaults.start or validated_time(extracted.start)
-    end = defaults.end or validated_time(extracted.end)
     matched_courses: list[str] = list(prior.matched_courses) if prior else []
-
     target_day = _extract_target_date(question, now)
-    if (not start or not end) and target_day and COURSE_MENTION.search(question):
-        c_start, c_end, courses = await _resolve_course_window(question, target_day, private)
-        start = start or c_start
-        end = end or c_end
-        if courses:
-            matched_courses = courses
+    if explicit_time and (target_day or prior and prior.start) and extracted.start and extracted.end:
+        for field in ("start", "end"):
+            if value := validated_time(getattr(extracted, field)):
+                patch.setdefault(field, value)
+    if extracted.reason and extracted.reason.strip() in question and not APPLY.fullmatch(extracted.reason.strip()):
+        patch.setdefault("reason", extracted.reason.strip())
+    if extracted.destination and extracted.destination in question and "/" in extracted.destination:
+        patch.setdefault("destination", extracted.destination)
+    courses = []
+    if not clear.intersection({"start", "end"}) and not {"start", "end"} <= patch.keys() and target_day and COURSE_MENTION.search(question):
+        start, end, courses = await _resolve_course_window(question, target_day, private)
+        if start and end:
+            patch.update(start=start, end=end)
+    patch.update(dict.fromkeys(clear))
+    old = prior.model_dump(include=set(LeaveDraftFields.model_fields)) if prior else {}
+    fields = LeaveDraftFields.model_validate(old | patch)
+    invalid_time = bool(fields.start and fields.end and fields.start >= fields.end)
+    if invalid_time:
+        fields = fields.model_copy(update={"start": old.get("start"), "end": old.get("end")})
+    elif {"start", "end"}.intersection(patch):
+        matched_courses = courses
 
-    if not start and prior:
-        start = prior.start
-    if not end and prior:
-        end = prior.end
-    if start and end and start >= end:
-        end = None
-
-    candidate_reason = extracted.reason if extracted.reason and extracted.reason in question else defaults.reason
-    final_reason = candidate_reason or (prior.reason if prior else None)
-    leave_type = defaults.leave_type or extracted.leave_type or (prior.leave_type if prior else None)
-    out = defaults.out if defaults.out is not None else extracted.out
-    if out is None and prior:
-        out = prior.out
-    if leave_type == "OUT_OF_CITY":
-        out = True
-    destination = (
-        extracted.destination if extracted.destination and extracted.destination in question
-        else defaults.destination or (prior.destination if prior else None)
-    )
-
-    missing: list[str] = []
-    if not leave_type:
-        missing.append("请假类型")
-    if not start or not end:
-        missing.append("起止时间")
-    if not final_reason:
-        missing.append("请假原因")
-    if out and (not destination or len([part for part in destination.split("/") if part.strip()]) < 4):
-        missing.append("离校目的地")
-    if not final_reason:
+    missing = []
+    if not fields.leave_type or fields.leave_type == "OUT_OF_CITY" and fields.out is False:
+        missing.append("leave_type")
+    if not fields.start:
+        missing.append("start")
+    if not fields.end:
+        missing.append("end")
+    if not fields.reason:
+        missing.append("reason")
+    if fields.out and (not fields.destination or len([part for part in fields.destination.split("/") if part.strip()]) < 4):
+        missing.append("destination")
+    if "reason" in missing:
         step = "REASON"
-    elif not start or not end:
+    elif "start" in missing or "end" in missing:
         step = "TIME"
-    elif "离校目的地" in missing:
+    elif "leave_type" in missing:
+        step = "TYPE"
+    elif "destination" in missing:
         step = "DESTINATION"
     else:
         step = "CONFIRM"
-    answer = ("还需补充" + "、".join(missing) + "。") if missing else "请在正式请假表单核对已识别的信息。"
-    draft = LeaveDraftAction(leave_type=leave_type, start=start, end=end, reason=final_reason, out=out,
-                             destination=destination, active=True, step=step, matched_courses=matched_courses)
-    return draft, answer, [], None, "CLARIFY" if missing else "ACTION"
+    labels = {"leave_type": "请假类型", "start": "起止时间", "end": "起止时间", "reason": "请假原因", "destination": "离校目的地"}
+    answer = ("还需补充或核对" + "、".join(dict.fromkeys(labels[field] for field in missing)) + "。") if missing else "请在正式请假表单核对已识别的信息。"
+    if invalid_time:
+        answer = "结束时间须晚于开始时间。现有请假时间已保留，请重新补充。"
+    draft = LeaveDraftAction(**fields.model_dump(), task_id=prior.task_id if prior else None,
+                             created_at=prior.created_at if prior else None,
+                             step=step, missing_fields=missing, matched_courses=matched_courses)
+    return draft, answer, [], None, "CLARIFY" if missing or invalid_time else "ACTION"

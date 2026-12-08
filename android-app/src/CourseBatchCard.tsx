@@ -1,8 +1,9 @@
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { c, Chip, InfoRow, Panel, StatusBadge } from './campusUi';
 import type { CourseTask, DraftAction } from './contracts';
-import type { ClarifyTab, ClarifyTarget } from './CourseClarifyModal';
-import { Button, colors, styles } from './ui';
+import type { ClarifyTarget } from './CourseClarifyModal';
+import { draftLabels, draftValue, type DraftField } from './courseDraftEditor';
+import { Button, colors, Icon, styles } from './ui';
 
 const names: Record<string, string> = {
   time: '上课时间（起止钟点或节次）', course_name: '课程名称', course_type: '课程类型', classroom: '地点',
@@ -15,10 +16,11 @@ const names: Record<string, string> = {
  * @param props Current task, edit permission, draft actions and timetable navigation.
  * @returns A draft or receipt panel, or null when no course groups are visible.
  */
-export function CourseBatchCard({ task, editable, send, openPicker, onDraftAction, viewSchedule }: {
+export function CourseBatchCard({ task, editable, send, openPicker, onDraftAction, viewSchedule, changes }: {
   task: CourseTask; editable: boolean; send: (text: string) => void;
   openPicker: (target: ClarifyTarget) => void;
   onDraftAction: (action: DraftAction) => void; viewSchedule: () => void;
+  changes?: string[];
 }) {
   const batch = task.batch;
   const saved = task.committed;
@@ -28,43 +30,41 @@ export function CourseBatchCard({ task, editable, send, openPicker, onDraftActio
 
   if (!task.active || !task.groups.length) return null;
   const allFromImage = task.groups.every(group => group.source === 'AI_IMAGE');
+  const canEdit = editable && !saved && !!revision;
   return <Panel>
     <View style={draftStyles.header}>
       <Text accessibilityRole="header" style={styles.sectionTitle}>{saved ? '已加入我的课表' : '加课草稿'}</Text>
       <Text style={styles.subtitle}>{task.groups.length} 组{allFromImage ? ' · 图片识别' : ''}</Text>
     </View>
+    {canEdit && task.groups.length > 1 && <Button title="统一填写课程名称" quiet onPress={() => openPicker({ batch: true })} />}
+    {!!changes?.length && <View accessibilityLiveRegion="polite" style={draftStyles.changes}>
+      <Text style={c.label}>已保存草稿修改</Text>
+      {changes.map(change => <Text key={change} style={styles.subtitle}>{change}</Text>)}
+    </View>}
     {task.groups.map((group, index) => {
       const verified = batch?.groups[index];
-      const clockTime = verified ? verified.course.startTime.slice(0, 5) + '–' + verified.course.endTime.slice(0, 5)
-        : group.start_time && group.end_time ? group.start_time + '–' + group.end_time : null;
-      const sections = group.start_section && group.end_section
-        ? '第 ' + group.start_section + (group.end_section === group.start_section ? '' : '–' + group.end_section) + ' 节' : null;
-      const weekday = group.day_of_week ? '周' + ('一二三四五六日'[group.day_of_week - 1]) : null;
-      const time = clockTime || group.period;
-      const date = verified?.dates.join('、') ?? group.date;
       const missing = group.missing_fields.filter(key => key !== 'semester_id');
-      return <View key={index} style={draftStyles.group}>
+      const fields: DraftField[] = ['course_name', 'day_of_week', 'time', 'classroom', 'teacher', 'weeks', 'date', 'parity'];
+      return <View key={group.draft_item_id ?? index} style={draftStyles.group}>
         <Text style={draftStyles.groupNumber}>第 {index + 1} 组</Text>
-        <Text accessibilityRole="header" style={c.label}>{group.course_name || '待填写课程名称'}</Text>
-        {weekday && <InfoRow label="星期" value={weekday} />}
-        {sections && <InfoRow label="节次" value={sections} />}
-        {time && <InfoRow label="时间" value={time} />}
-        {group.weeks.length > 0 && <InfoRow label="周次" value={'第 ' + group.weeks.join('、') + ' 周'} />}
-        {group.classroom && <InfoRow label="地点" value={group.classroom} />}
-        {group.teacher && <InfoRow label="教师" value={group.teacher} />}
-        {date && <InfoRow label={verified ? '实际上课日期' : '上课日期'} value={date} />}
+        {fields.map(field => {
+          const label = draftLabels[field];
+          const value = draftValue(group, field);
+          return canEdit && group.draft_item_id ? <Pressable key={field} accessibilityRole="button"
+            accessibilityLabel={`编辑第${index + 1}组${label}`} onPress={() => openPicker({ groupIndex: index, field })}
+            style={draftStyles.editField}>
+            <View style={draftStyles.editValue}><InfoRow label={label} value={value || '待填写'} /></View>
+            <Icon name="create-outline" size={16} color={colors.forest} />
+          </Pressable> : value ? <InfoRow key={field} label={label} value={value} /> : null;
+        })}
+        {!!verified && <InfoRow label="已核对上课日期" value={verified.dates.join('、')} />}
         {!allFromImage && group.source === 'AI_IMAGE' && <InfoRow label="来源" value="图片识别" />}
         {missing.length > 0 && <StatusBadge warning text={'待补充或核实 · ' + missing.map(key => names[key] ?? key).join('、')} />}
         {verified?.conflicts.map((conflict, i) => <Text key={i} style={[styles.subtitle, { fontWeight: '700' }]}>
           冲突 · {conflict.title}{'\n'}{conflict.date} {conflict.startTime.slice(0, 5)}–{conflict.endTime.slice(0, 5)}
         </Text>)}
-        {editable && !saved  && <View style={c.row}>
-          <Chip text="编辑课程" onPress={() => {
-            const first = missing[0];
-            const tab: ClarifyTab = ['date', 'weeks', 'day_of_week'].includes(first) ? 'schedule'
-              : ['course_name', 'classroom', 'teacher'].includes(first) ? 'info' : 'time';
-            openPicker({ groupIndex: index, tab });
-          }} />
+        {canEdit && group.draft_item_id && <View style={c.row}>
+          <Chip text="编辑课程" onPress={() => openPicker({ groupIndex: index })} />
           <Chip text="删除" onPress={() => send('删除第' + (index + 1) + '组')} />
         </View>}
       </View>;
@@ -86,4 +86,7 @@ const draftStyles = StyleSheet.create({
   header: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between', gap: 6 },
   group: { paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line, gap: 5 },
   groupNumber: { fontSize: 12, fontWeight: '700', color: colors.forest },
+  editField: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  editValue: { flex: 1, minWidth: 0 },
+  changes: { backgroundColor: colors.soft, borderRadius: 10, padding: 10, gap: 4 },
 });

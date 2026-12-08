@@ -114,7 +114,12 @@ export const courseDraft = z.object({ id: z.uuid(), course: courseInput, dates: 
 const aiSource = z.enum(['AI_TEXT', 'AI_IMAGE']);
 export const batchDraft = z.object({ id: z.uuid(), semesterId: z.string(), expiresAt: z.string(),
   groups: z.array(courseDraft.omit({ id: true, expiresAt: true }).extend({ source: aiSource })).min(1).max(20) });
-export type DraftTimePatch = { revision:string; ids:string[]; start_time?:string; end_time?:string; start_section?:number; end_section?:number };
+export type DraftTimePatch = {
+  revision: string; ids: string[]; start_time?: string; end_time?: string; start_section?: number; end_section?: number;
+  course_name?: string | null; classroom?: string | null; teacher?: string | null; day_of_week?: number | null;
+  date?: string | null; weeks?: number[]; week_mode?: 'RANGE' | 'LIST'; parity?: 'EVERY' | 'ODD' | 'EVEN';
+  only_missing_name?: boolean; save_only?: boolean;
+};
 export type DraftAction = { revision: string } & (
   { action: 'CONFIRM'; draft_id: string; allow_conflict: boolean } |
   { action: 'CANCEL'; draft_id: string | null }
@@ -122,12 +127,14 @@ export type DraftAction = { revision: string } & (
 const courseProposal = z.object({ draft_item_id: z.uuid().optional(),
   course_name: z.string().nullish(), course_type: z.string().nullish(), semester_id: z.string().nullish(),
   classroom: z.string().nullish(), teacher: z.string().nullish(), weeks: z.array(z.number().int()),
+  week_mode: z.enum(['RANGE', 'LIST']).nullish(),
+  parity: z.enum(['EVERY', 'ODD', 'EVEN']).default('EVERY'),
   day_of_week: z.number().int().min(1).max(7).nullish(), date: date.optional(),
   start_section: z.number().int().nullish(), end_section: z.number().int().nullish(),
   start_time: z.string().nullish(), end_time: z.string().nullish(), period: z.string().nullish(),
   missing_fields: z.array(z.string()), uncertain_fields: z.array(z.string()), source: aiSource,
 });
-export const courseTask = z.object({ revision: z.uuid().optional(), active: z.boolean(), groups: z.array(courseProposal).max(20),
+export const courseTask = z.object({ revision: z.uuid().optional(), draft_id: z.uuid().nullish(), active: z.boolean(), groups: z.array(courseProposal).max(20),
   batch: batchDraft.nullish(), error: z.string().nullish(), committed: z.boolean().default(false), changed_on: date.optional() });
 export const assistantCourse = z.object({ id: z.uuid(), batchId: z.uuid().nullish(), semesterId: z.string(),
   name: z.string(), location: z.string(), startTime: z.string(), endTime: z.string(),
@@ -142,6 +149,9 @@ export const clarificationOption = z.discriminatedUnion('kind', [
 
 const leaveDraftAction = z.object({
   kind: z.literal('DRAFT'),
+  task_id: z.uuid().nullish(),
+  task_revision: z.uuid().nullish(),
+  expires_at: z.iso.datetime({ offset: true }).nullish(),
   leave_type: z.enum(['IN_CAMPUS', 'OUT_OF_CITY']).nullish(),
   start: z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/).nullish(),
   end: z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/).nullish(),
@@ -149,7 +159,7 @@ const leaveDraftAction = z.object({
   out: z.boolean().nullish(),
   destination: z.string().max(300).nullish(),
   active: z.boolean().default(true),
-  step: z.enum(['REASON', 'TIME', 'DESTINATION', 'APPROVER', 'CONFIRM']).nullish(),
+  step: z.enum(['REASON', 'TIME', 'TYPE', 'DESTINATION', 'APPROVER', 'CONFIRM']).nullish(),
   matched_courses: z.array(z.string()).max(12).default([]),
 });
 const leaveReportItem = z.object({
@@ -366,6 +376,7 @@ export const cpdailyLeaveTypes = z.array(z.object({
   code: z.number().int(), name: z.string(), mustOut: z.boolean(), reasonMin: z.number().int(),
   maxAttachments: z.number().int().default(4),
 }));
+export type CpdailyLeaveType = z.infer<typeof cpdailyLeaveTypes>[number];
 export const cpdailyLeaveFormRules = z.object({
   maxAttachments: z.number().int().min(0).max(4), attachmentRequired: z.boolean(),
   chooseAttendance: z.boolean(), officialReason: z.string(),
@@ -383,6 +394,33 @@ export type CpdailyLeaveInput = {
   attachments?: string[];
   attendance?: "0" | "1";
 };
+export type LeaveForm = Omit<CpdailyLeaveInput, 'type'> & { type: number | null };
+export type LeaveFormSnapshot = { source: LeaveDraftAction; form: LeaveForm };
+
+export function leaveDraftIsCurrent(draft: LeaveDraftAction, now = Date.now()) {
+  return draft.active && (!draft.expires_at || Date.parse(draft.expires_at) > now);
+}
+
+export function restoreLeaveForm(draft?: LeaveDraftAction, saved?: LeaveFormSnapshot): LeaveForm {
+  const seed = (source?: LeaveDraftAction): LeaveForm => ({
+    type: null, start: source?.start ?? '', end: source?.end ?? '', reason: source?.reason ?? '',
+    out: source?.out ?? (source?.leave_type === 'OUT_OF_CITY'), destination: source?.destination ?? '',
+    phone: '', cc: [], attachments: [],
+  });
+  const latest = seed(draft);
+  if (!saved || !draft?.task_id || draft.task_id !== saved.source.task_id || !leaveDraftIsCurrent(draft)) return latest;
+  if (draft.task_revision === saved.source.task_revision) return saved.form;
+
+  const original = seed(saved.source);
+  const form = { ...saved.form };
+  for (const field of ['start', 'end', 'reason', 'destination'] as const) {
+    if (original[field] !== latest[field]) form[field] = latest[field];
+  }
+  if (original.out !== latest.out) form.out = latest.out;
+  if (draft.leave_type !== saved.source.leave_type) form.type = null;
+  if (draft.leave_type !== saved.source.leave_type || original.out !== latest.out) form.attendance = undefined;
+  return form;
+}
 export const cpdailyApprover = z.object({
   id: cpdailyId, name: z.string(), role: z.string(), counselor: z.boolean().default(false),
 });

@@ -145,8 +145,11 @@ class SearchQuery(CoverageQuery):
         return self
 
 
+CalendarDate = date
+
+
 class DraftTimePatch(BaseModel):
-    """Versioned time edit against specific server-issued draft group IDs."""
+    """Versioned field edit against specific server-issued draft group IDs."""
     model_config = ConfigDict(extra="forbid")
     revision: UUID
     ids: list[UUID] = Field(min_length=1, max_length=20)
@@ -154,15 +157,31 @@ class DraftTimePatch(BaseModel):
     end_time: str | None = Field(default=None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
     start_section: int | None = Field(default=None, ge=1, le=12, strict=True)
     end_section: int | None = Field(default=None, ge=1, le=12, strict=True)
+    course_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)] | None = None
+    classroom: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)] | None = None
+    teacher: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)] | None = None
+    day_of_week: Annotated[int, Field(ge=1, le=7, strict=True)] | None = None
+    date: CalendarDate | None = None
+    weeks: list[Annotated[int, Field(ge=1, le=33, strict=True)]] | None = Field(default=None, max_length=33)
+    week_mode: Literal["RANGE", "LIST"] | None = None
+    parity: Literal["EVERY", "ODD", "EVEN"] | None = None
+    only_missing_name: bool = False
+    save_only: bool = False
 
     @model_validator(mode="after")
     def valid_range(self):
-        """Accept exactly one complete ordered time representation and distinct target IDs."""
+        """Check explicit fields without treating omitted fields as clears."""
         clock = self.start_time and self.end_time and self.start_time < self.end_time
         units = self.start_section and self.end_section and self.start_section <= self.end_section
-        if not ((clock and self.start_section is None and self.end_section is None)
-                or (units and self.start_time is None and self.end_time is None)) or len(set(self.ids)) != len(self.ids):
-            raise ValueError("Invalid draft time selection")
+        fields = self.model_fields_set - {"ids", "revision", "only_missing_name", "save_only"}
+        time_fields = fields & {"start_time", "end_time", "start_section", "end_section"}
+        if (not fields or len(set(self.ids)) != len(self.ids)
+                or self.only_missing_name and (fields != {"course_name"} or not self.course_name)
+                or time_fields and not ((clock and self.start_section is None and self.end_section is None)
+                                        or (units and self.start_time is None and self.end_time is None))
+                or "weeks" in fields and (self.weeks is None or self.weeks != sorted(set(self.weeks)))
+                or "parity" in fields and self.parity is None or "week_mode" in fields and self.week_mode is None):
+            raise ValueError("Invalid draft field selection")
         return self
 
 
@@ -375,9 +394,6 @@ class Recurrence(BaseModel):
     weeks: list[Annotated[int, Field(ge=1, le=33)]] | None = None
 
 
-CalendarDate = date
-
-
 class ManualCourse(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -415,6 +431,8 @@ class CourseProposal(BaseModel):
     course_type: Literal["实验", "课设", "理论"] | None = None
     semester_id: str | None = None
     weeks: list[Annotated[int, Field(ge=1, le=33, strict=True)]] = Field(default_factory=list, max_length=33)
+    week_mode: Literal["RANGE", "LIST"] | None = None
+    parity: Literal["EVERY", "ODD", "EVEN"] = "EVERY"
     day_of_week: Annotated[int, Field(ge=1, le=7, strict=True)] | None = None
     date: CalendarDate | None = None
     start_section: Annotated[int, Field(ge=1, le=12, strict=True)] | None = None
@@ -462,6 +480,7 @@ class CourseOperation(BaseModel):
 
 class CourseTask(BaseModel):
     revision: UUID = Field(default_factory=uuid4)
+    draft_id: UUID | None = None
     groups: list[CourseProposal] = Field(max_length=20)
     active: bool
     batch: CourseBatchDraft | None = None
@@ -504,8 +523,15 @@ class LeaveDraftAction(LeaveDraftFields):
     # Older persisted drafts may include fields from the retired chat form.
     model_config = ConfigDict(extra="ignore")
     kind: Literal["DRAFT"] = "DRAFT"
+    task_type: Literal["LEAVE"] = "LEAVE"
+    task_id: UUID | None = None
+    task_revision: UUID | None = None
+    created_at: AwareDatetime | None = None
+    updated_at: AwareDatetime | None = None
+    expires_at: AwareDatetime | None = None
+    missing_fields: list[Literal["leave_type", "start", "end", "reason", "destination"]] = Field(default_factory=list)
     active: bool = True
-    step: Literal["REASON", "TIME", "DESTINATION", "APPROVER", "CONFIRM"] | None = None
+    step: Literal["REASON", "TIME", "TYPE", "DESTINATION", "APPROVER", "CONFIRM"] | None = None
     matched_courses: list[str] = Field(default_factory=list, max_length=12)
 
 
@@ -560,6 +586,7 @@ class ChatResponse(BaseModel):
     public_sources: list[PublicSource] = Field(default_factory=list, max_length=16)
     second_class_portal: Literal["https://win.9xueqi.com/"] | None = None
     leave_action: LeaveAction | None = None
+    reference_updates: dict[str, Literal["LIST", "DETAIL"]] = Field(default_factory=dict, exclude=True)
     weather_context: WeatherContext | None = None
     coverage: Coverage
     warnings: list[Warning] = Field(default_factory=list)
@@ -577,6 +604,8 @@ class ChatResponse(BaseModel):
     tool_status: str | None = None
     course_draft: CourseDraft | None = None
     course_task: CourseTask | None = None
+    pending_course_schedule: list[CourseProposal] | None = Field(default=None, exclude=True)
+    consume_course_schedule: UUID | None = Field(default=None, exclude=True)
     course_missing_name: Literal["RESTORE", "DELETE", "UPDATE", "UNDO"] | None = Field(default=None, exclude=True)
     course_changed_on: CalendarDate | None = None
     course_operation: CourseOperation | None = None

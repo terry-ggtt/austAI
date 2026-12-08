@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { errorMessage, type CampusApi } from './api';
 import { c, campusDay, Chip, Field, SegmentedTabs } from './campusUi';
 import type { CpdailyCcPerson } from './contracts';
+import { ccPersonLabel } from './cpdailyPresentation';
 import { Button, colors, Icon, IconButton, StatusBox, styles } from './ui';
 export async function openCpdailyApp() {
   try {
@@ -86,9 +87,8 @@ export function CpdailyTimePickerModal({ kind, value, fallback, onClose, onApply
 
 /** Official Cpdaily-style CC Person (抄录人/抄送人: 老师 & 学生) search & history selector modal. */
 export function CpdailyCcPickerModal({
-  visible, api, selected, onClose, onApply, onAuthNeeded,
+  api, selected, onClose, onApply, onAuthNeeded,
 }: {
-  visible: boolean;
   api: CampusApi;
   selected: CpdailyCcPerson[];
   onClose: () => void;
@@ -103,11 +103,6 @@ export function CpdailyCcPickerModal({
   const [picked, setPicked] = useState<CpdailyCcPerson[]>(selected);
 
   useEffect(() => {
-    if (visible) setPicked(selected);
-  }, [visible, selected]);
-
-  useEffect(() => {
-    if (!visible) return;
     const controller = new AbortController();
     setLoading(true);
     setError('');
@@ -126,7 +121,7 @@ export function CpdailyCcPickerModal({
       }
     }, keyword.trim() ? 260 : 0);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [visible, role, keyword, api, onAuthNeeded]);
+  }, [role, keyword, api, onAuthNeeded]);
 
   function togglePerson(person: CpdailyCcPerson) {
     setPicked(prev => prev.some(p => p.id === person.id)
@@ -134,11 +129,11 @@ export function CpdailyCcPickerModal({
       : [...prev, person].slice(0, 20));
   }
 
-  return <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+  return <Modal visible transparent animationType="slide" onRequestClose={onClose}>
     <View style={s.backdrop}>
       <View style={s.sheet}>
         <View style={s.sheetHeader}>
-          <Text style={s.sheetTitle}>选择抄录人（抄送老师 / 学生）</Text>
+          <Text style={s.sheetTitle}>抄送人</Text>
           <IconButton name="close" label="关闭" tone="subtle" onPress={onClose} />
         </View>
 
@@ -153,7 +148,7 @@ export function CpdailyCcPickerModal({
 
         <Field
           placeholder={role === 'teacher' ? '输入老师姓名检索（留空显示上次抄送与历史）' : '输入学生姓名或学号检索'}
-          accessibilityLabel="搜索抄录人"
+          accessibilityLabel="搜索抄送人"
           value={keyword}
           onChangeText={setKeyword}
           maxLength={40}
@@ -162,14 +157,14 @@ export function CpdailyCcPickerModal({
         {picked.length > 0 && (
           <View style={s.wrapRow}>
             {picked.map(p => (
-              <Chip key={p.id} text={`${p.name}（${p.personType === 1 ? '学生' : '老师'}） ✕`} selected
+              <Chip key={p.id} text={`${ccPersonLabel(p)} ✕`} selected
                 onPress={() => togglePerson(p)} />
             ))}
           </View>
         )}
 
         <ScrollView style={{ maxHeight: 300 }} contentContainerStyle={{ gap: 6 }} keyboardShouldPersistTaps="handled">
-          {loading ? <StatusBox title="正在读取抄录人名单…" busy />
+          {loading ? <StatusBox title="正在读取抄送人名单…" busy />
             : error ? <StatusBox title="读取未完成">{error}</StatusBox>
             : rows.length === 0 ? <Text style={styles.subtitle}>
               {keyword.trim() ? '未找到匹配的师生，请换个姓名或学号关键词。' : '暂无历史抄送记录，可在上方搜索框输入姓名查找。'}

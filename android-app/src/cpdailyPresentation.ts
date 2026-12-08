@@ -1,3 +1,36 @@
+import type { CpdailyCcPerson, CpdailyLeaveType, LeaveDraftAction } from './contracts';
+
+export const leaveReasonShortcuts = [
+  { label: '身体不适', reason: '因身体不适，需要休息调整。' },
+  { label: '个人事务', reason: '因个人事务需要处理，申请请假。' },
+  { label: '家庭事务', reason: '因家庭事务需要处理，申请请假。' },
+] as const;
+
+export function selectLeaveType(types: CpdailyLeaveType[], current: number | null, intent: LeaveDraftAction['leave_type']) {
+  if (current !== null) return types.find(type => type.code === current);
+
+  const campusName = /校内|(?:非|无需|无须|不(?:需(?:要)?|用)?)(?:离|出)校/;
+  const cityName = /离(?:开)?(?:本市|淮南)|离淮|离市|出(?:本)?市|市(?:区)?外|跨市/;
+  const localCityName = /市内|(?:无需|无须|不(?:需(?:要)?|用)?)(?:离(?:开)?(?:本市|淮南)|离淮|离市|出(?:本)?市|跨市)/;
+  const offCampusName = /离校|出校|校外/;
+  const inCampus = (type: CpdailyLeaveType) => campusName.test(type.name);
+  const outOfCity = (type: CpdailyLeaveType) => !inCampus(type) && !localCityName.test(type.name) && cityName.test(type.name);
+  const offCampus = (type: CpdailyLeaveType) => !inCampus(type) && offCampusName.test(type.name);
+
+  if (intent === 'OUT_OF_CITY') {
+    return types.find(outOfCity)
+      ?? types.find(type => type.mustOut && !inCampus(type) && !localCityName.test(type.name))
+      ?? types.find(type => offCampus(type) && !localCityName.test(type.name));
+  }
+  const optional = types.filter(type => !type.mustOut);
+  return optional.find(inCampus) ?? optional.find(type => !outOfCity(type) && !offCampus(type))
+    ?? (intent !== 'IN_CAMPUS' ? optional[0] : undefined);
+}
+
+export function ccPersonLabel(person: Pick<CpdailyCcPerson, 'name' | 'personType'>) {
+  return `${person.name}（${person.personType === 1 ? '学生' : '老师'}）`;
+}
+
 /** Compute human-readable leave duration (e.g. "3小时40分钟" or "1天2小时"). */
 export function formatLeaveDuration(start: string, end: string): string | null {
   if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(start.trim()) || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(end.trim())) {

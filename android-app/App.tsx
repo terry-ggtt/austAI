@@ -1,5 +1,6 @@
 import { MotionPressable, MotionSurface } from './src/motion';
 import { SecondClassPortal } from './src/SecondClassPortal';
+import { SecondClassQrScanner } from './src/SecondClassQrScanner';
 import { CpdailyScreen, type CpdailySection } from './src/CpdailyScreen';
 import Constants from 'expo-constants';
 import * as Device from 'expo-device';
@@ -21,7 +22,7 @@ import { GradeCenter } from './src/GradeCenter';
 import { AccountScreen } from './src/AccountScreen';
 import { ActivitiesScreen, ActivityDetail } from './src/ActivitiesScreen';
 import { ChatScreen, newConversationId } from './src/ChatScreen';
-import type { CampusCard, LeaveAction, Login } from './src/contracts';
+import type { CampusCard, LeaveAction, LeaveDraftAction, LeaveFormSnapshot, Login } from './src/contracts';
 import { canEnroll } from './src/activityPresentation';
 import { CampusCardDetail, CampusServices, ClassroomBrowser, ClassroomDirectory, TrainingCourse, TrainingPlan } from './src/CampusBrowse';
 import { DetailScreen } from './src/DetailScreen';
@@ -45,7 +46,7 @@ const destinations = [
   { id: 'account', label: '我的', icon: 'person-outline', activeIcon: 'person' },
 ] as const;
 type Tab = typeof destinations[number]['id'] | 'chat';
-type Overlay = { kind: 'notices' | 'rooms' | 'services' | 'plan' | 'assistant-history' | 'second-portal' } | { kind: 'notice'; id: number }
+type Overlay = { kind: 'notices' | 'rooms' | 'services' | 'plan' | 'assistant-history' | 'second-portal' | 'second-qr-scanner' } | { kind: 'notice'; id: number }
   | { kind: 'cpdaily'; section: CpdailySection; action?: LeaveAction }
   | { kind: 'course' | 'plan-course'; id: string } | { kind: 'activity'; id: string; allowEnrollment?: boolean }
   | { kind: 'campus-card'; card: CampusCard }
@@ -102,6 +103,7 @@ const savedSession = z.object({ accessToken: z.string().regex(/^[A-Za-z0-9_-]{43
   chatId: z.string().regex(/^android-[a-zA-Z0-9.-]{1,120}$/).optional(),
   ownerId: z.string().optional(), verifiedAt: z.number().optional() });
 type DeviceSession = Pick<Login, 'accessToken' | 'user'> & { chatId: string; verifiedAt: number };
+type LeaveCompletion = { chatId: string; taskId: string; revision: string; error?: string };
 
 /** Owns the six tabs and chat, detail stack and the lifetime of all private on-device views. */
 function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?: () => void }) {
@@ -111,6 +113,9 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
   const timetableCache = useMemo(() => new TimetableCache(SecureStore, api.sessionStorageKey + '.timetable'), [api]);
   const exams = useExams(api.sessionStorageKey, session?.user.id);
   const [canRestoreDraft, setCanRestoreDraft] = useState(false);
+  const leaveForm = useRef<{ chatId: string; snapshot: LeaveFormSnapshot } | undefined>(undefined);
+  const leaveCompletionRequest = useRef<AbortController | null>(null);
+  const [leaveCompletion, setLeaveCompletion] = useState<LeaveCompletion>();
   const [checked, setChecked] = useState(false);
   const [guest, setGuest] = useState(false);
   const [auth, setAuth] = useState<{ platform: Platform; question?: string; owner?: string } | null>(null);
@@ -124,6 +129,12 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
   const [tab, setTab] = useState<Tab>('home');
   const [academicProject, setAcademicProject] = useState<{ access: string; id: string }>();
   const access = session?.accessToken;
+  const chatId = session?.chatId;
+  const currentCompletion = leaveCompletion?.chatId === chatId ? leaveCompletion : undefined;
+  useEffect(() => () => { leaveCompletionRequest.current?.abort(); leaveCompletionRequest.current = null; }, [chatId]);
+  const rememberLeaveForm = useCallback((snapshot: LeaveFormSnapshot) => {
+    if (chatId) leaveForm.current = { chatId, snapshot };
+  }, [chatId]);
   const project = academicProject?.access === access ? academicProject?.id : undefined;
   const loadSemesters = useCallback(async (signal: AbortSignal) => ({
     access, project, data: await api.semesters(project, signal),
@@ -251,6 +262,9 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
       setGuest(false);
       if (!sameSession) {
         setLastActivity(undefined);
+        leaveForm.current = undefined;
+        setLeaveCompletion(undefined);
+        setStack(previous => previous.filter(route => route.kind !== 'cpdaily' || route.action?.kind !== 'DRAFT'));
         setCanRestoreDraft(false); setCourseChange(undefined); setResume(undefined); setRevision(value => value + 1);
       }
     }
@@ -267,6 +281,8 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
     setOfflineOwner(undefined);
     void timetableCache.clear().catch(() => {});
     setLastActivity(undefined);
+    leaveForm.current = undefined;
+    setLeaveCompletion(undefined);
     setGuest(false); setCanRestoreDraft(false); setCourseChange(undefined); setMyActivitiesRequest(0); rawNavigate('home'); setRevision(value => value + 1);
     void SecureStore.deleteItemAsync(api.sessionStorageKey).catch(() => {});
   }
@@ -275,7 +291,31 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
   function startNewChat() {
     setCanRestoreDraft(false);
     setResume(undefined);
+    leaveForm.current = undefined;
+    setLeaveCompletion(undefined);
     if (session) setSession({ ...session, chatId: newConversationId() });
+  }
+
+  async function endLeaveDraft(target: LeaveCompletion) {
+    if (target.chatId !== chatId || leaveCompletionRequest.current) return;
+    const controller = new AbortController();
+    leaveCompletionRequest.current = controller;
+    setLeaveCompletion({ ...target, error: undefined });
+    try {
+      const response = await api.ask(`结束请假草稿 #${target.taskId} #${target.revision}`, target.chatId, controller.signal);
+      if (response.outcome === 'ERROR' && response.error_code !== 'STALE_LEAVE_DRAFT') throw new AppError('server', response.answer);
+    } catch (error) {
+      if (!controller.signal.aborted) setLeaveCompletion({ ...target, error: errorMessage(error) });
+    } finally {
+      if (leaveCompletionRequest.current === controller) leaveCompletionRequest.current = null;
+    }
+  }
+
+  function submittedLeave(draft: LeaveDraftAction) {
+    leaveForm.current = undefined;
+    if (chatId && draft.task_id && draft.task_revision) {
+      void endLeaveDraft({ chatId, taskId: draft.task_id, revision: draft.task_revision });
+    }
   }
 
   const account = () => navigate('account');
@@ -319,12 +359,15 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
         {visited.has('activities') && <MotionSurface active={tab === 'activities' && !masked} style={tab === 'activities' ? styles.root : s.hidden}>
           <ActivitiesScreen myActivitiesRequest={myActivitiesRequest} scope={campusScope} activityRevision={activityRevision} activityCache={activityCache}
             bound={campusBinding} onScrollActivity={dockAssistant} openPortal={() => push({ kind: 'second-portal' })} api={api}
+            openScanner={() => push({ kind: 'second-qr-scanner' })}
             active={tab === 'activities' && !masked} signed={!!session} authorize={authorizeSecond}
             open={(id, allowEnrollment) => push({ kind: 'activity', id, allowEnrollment })} />
         </MotionSurface>}
         {visited.has('chat') && <MotionSurface active={tab === 'chat' && !masked} style={tab === 'chat' ? styles.root : s.hidden}>
-          <ChatScreen close={() => rawNavigate(chatOrigin.current)} openPortal={() => push({ kind: 'second-portal' })} api={api} resume={resume} authorize={authorize} onCourseSaved={changed} viewSchedule={() => navigate('schedule')} open={id => push({ kind: 'notice', id })}
+          <ChatScreen key={chatId ?? 'guest'} close={() => rawNavigate(chatOrigin.current)} openPortal={() => push({ kind: 'second-portal' })} api={api} resume={resume} authorize={authorize} onCourseSaved={changed} viewSchedule={() => navigate('schedule')} open={id => push({ kind: 'notice', id })}
             active={tab === 'chat' && !masked} chatId={session?.chatId} canRestoreDraft={canRestoreDraft} onNewChat={startNewChat}
+            leaveCompletion={currentCompletion} retryLeaveCompletion={() => { if (currentCompletion) void endLeaveDraft(currentCompletion); }}
+            onLeaveCancelled={() => { leaveForm.current = undefined; }}
             openLeave={action => push({ kind: 'cpdaily', section: action.kind === 'CHECKIN' ? 'checkin' : 'leave', action })}
             openCampus={card => {
               if (card.kind === 'COURSE' || card.kind === 'ACTIVITY') {
@@ -389,7 +432,11 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
     </View>}
     {current?.kind === 'assistant-history' && <AssistantCourseHistory api={api} back={back} changed={changed} />}
     {current?.kind === 'second-portal' && <SecondClassPortal api={api} back={back} authorize={() => { back(); authorizeSecond(); }} />}
+    {current?.kind === 'second-qr-scanner' && <SecondClassQrScanner back={back} openPortal={() => setStack(previous =>
+      previous.at(-1)?.kind === 'second-qr-scanner' ? [...previous.slice(0, -1), { kind: 'second-portal' }] : previous)} />}
     {current?.kind === 'cpdaily' && <CpdailyScreen key={current.section + ':' + (session?.user.id ?? 'guest')} section={current.section} entry={current.action} api={api} signed={!!session} studentId={session?.user.studentId}
+      savedForm={leaveForm.current?.chatId === chatId ? leaveForm.current?.snapshot : undefined}
+      onDraftFormChange={rememberLeaveForm} onDraftSubmitted={submittedLeave}
       authorize={() => authorize(session ? 'CPDAILY' : 'ACADEMIC')} back={back} />}
     {current?.kind === 'notice' && <DetailScreen key={current.id} id={current.id} api={api} back={back} />}
     {current?.kind === 'course' && <CourseDetail key={current.id} id={current.id} api={api} back={back} />}

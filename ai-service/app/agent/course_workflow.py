@@ -4,7 +4,7 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import date, time, timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 import unicodedata
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel, ValidationError
@@ -18,6 +18,7 @@ CN_NUM = r"[一二两三四五六七八九十]{1,3}"
 ADD = re.compile(r"加课|(?:添加|新增|加一节|加一门|帮我加|补录|补一节|补一门|录入|录一门|录一节|记到|记进|加进|排进|塞一门|塞一节).{0,40}(?:课表|课程|课|实验)")
 CONFIRM = re.compile(r"(?:请|那就|帮我|麻烦)?(?:确定(?:添加)?|确认(?:添加(?:刚才的课程|刚才的草稿)?)?|就这样添加|加课|加到课表|添加到课表|加入课表|添加全部|加吧|保存)[吧。！! ]*")
 CANCEL = re.compile(r"(?:取消(?:草稿|加课|这次加课)|(?:不要|别|先不|暂时不|不用|不必)(?:再|帮我)?加课)[。！! ]*")
+INHERIT = re.compile(r"(?:请|麻烦|再|帮我|给我|把这些|把这几门|把刚才的安排|\s)*(?:加课|添加(?:课程|到课表|这些课)|加入课表|重试加课)[。！!？?\s]*")
 REVOKE = re.compile(
     r"(?:确认)?(?:撤销|删除|删掉|移除|清空)(?!草稿).{0,70}(?:刚才|上一条|所有|全部|同名|指定|批次|AI|智能助手|加课|课程|课|实验)|"
     r"(?:把|将).{1,65}(?:加课|课程|课|实验).{0,16}(?:都|全部)?(?:撤销|删除|删掉|移除)",
@@ -198,6 +199,10 @@ class DraftFollowUp:
     selection: tuple[int, ...]
     all_groups: bool
     delete: bool = False
+    course_name: str | None = None
+    missing_names_only: bool = False
+    excluded_group: int | None = None
+    expected_group_count: int | None = None
 
 
 def _group_course_name(row) -> str:
@@ -206,21 +211,72 @@ def _group_course_name(row) -> str:
     return unicodedata.normalize("NFKC", raw).strip() if isinstance(raw, str) and raw.strip() else ""
 
 
+NAME_MISSING = re.compile(r"^(?:所有|全部)(?:还)?未(?:填写|填)(?:(?:课程)?名称)?的(?:课程|组)")
+NAME_ALL = re.compile(r"^(?:全部|全都|所有(?:组|课程)|每组|各组|统一)")
+NAME_COUNT = re.compile(rf"^这(?P<count>{GROUP_NUMBER})组")
+NAME_EXCLUSION = re.compile(r"^除(?:了)?第\s*(?P<group>[^\s组，,。；;]{1,12})\s*组\s*(?:以外|之外|外)?\s*[,，]?\s*(?:其他|其余)组?")
+NAME_VALUE = re.compile(r"^(?:(?:课程名称|课程名|课名|名称|课程)\s*)?(?:全都|都|统一)?\s*"
+                        r"(?P<verb>命名为|命名成|叫做|叫|改成|改为|改名为|设为)\s*(?P<value>[^，,；;。！？!?\r\n]+)$")
+
+
+def scoped_name_edit(text: str) -> DraftFollowUp | None:
+    """Recognize a name assignment with an explicit target, independently of schedule extraction."""
+    indices = ()
+    exclude = count = None
+    missing_names = bool(target := NAME_MISSING.match(text))
+    all_groups = missing_names
+    if not target and (target := NAME_EXCLUSION.match(text)):
+        exclude = chinese_number(target["group"]) if re.fullmatch(GROUP_NUMBER, target["group"]) else 0
+    if not target and (target := NAME_COUNT.match(text)):
+        count = chinese_number(target["count"])
+        all_groups = True
+    if not target and (target := GROUPS.match(text)):
+        items = target["items"]
+        numbers = [chinese_number(value) for value in re.findall(GROUP_NUMBER, items)]
+        if re.search(r"[至到–—-]", items):
+            indices = tuple(range(numbers[0], numbers[-1] + 1)) if len(numbers) == 2 and 1 <= numbers[0] <= numbers[-1] <= 20 else (0,)
+        else:
+            indices = tuple(dict.fromkeys(numbers))
+    if not target and (target := re.match(r"^最后一组", text)):
+        indices = (-1,)
+    if not target and (target := re.match(r"^第[^\s组，,。；;]{1,12}组", text)):
+        # A malformed ordinal is still an explicit scope and must never fall back to all groups.
+        indices = (0,)
+    if not target and (target := NAME_ALL.match(text)):
+        all_groups = True
+    if not target:
+        return None
+    assignment = text[target.end():].lstrip(" 的：:，,")
+    match = NAME_VALUE.fullmatch(assignment)
+    if not match:
+        return None
+    name = match["value"].strip(" \t\"“”「」")
+    explicit_name = bool(re.match(r"课程名称|课程名|课名|名称|课程", assignment) or match["verb"].startswith(("叫", "命名", "改名")))
+    if not explicit_name:
+        probe = normalize_schedule_numbers(name)
+        if DRAFT_ASSIGN.match(name) or ROOM.fullmatch(probe) or any(selector.match(probe) for selector in (
+                DAY, WEEK, WEEKDAY, SECTION, CLOCK, PARITY, SHORTHAND_SECTION, ALTERNATE_WEEK)) or name in {"上午", "下午", "晚上"}:
+            return None
+    return DraftFollowUp("课程名称", indices, all_groups, course_name=name, missing_names_only=missing_names,
+                         excluded_group=exclude, expected_group_count=count)
+
+
 def draft_follow_up(question: str, prior_groups=None) -> DraftFollowUp | None:
     """Recognize draft-shaped question, retaining its scope for execution after task lookup."""
     text = unicodedata.normalize("NFKC", question).strip().rstrip("。！!?？")
     text = re.sub(r"^(?:不对|哦不对|等一下|等等|搞错了|说错了|抱歉|不好意思)[，,、\s]*", "", text)
     text = re.sub(r"^(?:请|麻烦)?(?:帮我|给我)?(?:把|将)?\s*", "", text)
+    if (QUERY.search(text) and not PREVIEW.fullmatch(text)
+            or re.match(r"^(?:例如|比如|试问)", text)
+            or re.search(r"顺便|同时帮我查|另外查|不要|别改|不用改|如果|假如", text)):
+        return None
+    if name_edit := scoped_name_edit(text):
+        return name_edit
     exception = re.fullmatch(rf"除了?第({GROUP_NUMBER})组(?:以外)?[，, ]*(?:其他|其余)(?:组)?(.*)", text)
     if exception and prior_groups:
         omit = chinese_number(exception[1])
-        indices = tuple(i for i in range(1, len(prior_groups)+1) if i != omit)
-        if not indices or not 1 <= omit <= len(prior_groups):
-            indices = (0,)
-        return DraftFollowUp(exception[2].lstrip("都"), indices, False)
-    if (QUERY.search(text) and not PREVIEW.fullmatch(text)
-            or re.search(r"顺便|同时帮我查|另外查|不要|别改|不用改|如果|假如", text)):
-        return None
+        indices = tuple(i for i in range(1, len(prior_groups) + 1) if i != omit)
+        return DraftFollowUp(exception[2].lstrip("都"), indices if 1 <= omit <= len(prior_groups) and indices else (0,), False)
     deletion = bool(re.match(r"^(删除|删掉|移除)", text))
     if deletion:
         text = re.sub(r"^(删除|删掉|移除)\s*", "", text)
@@ -298,7 +354,7 @@ def draft_follow_up(question: str, prior_groups=None) -> DraftFollowUp | None:
 
 def handles(question: str, previous: dict | None) -> bool:
     """Recognize a schedule-shaped statement, an explicit add, or an edit in the active task."""
-    if RESUME.fullmatch(question) or COURSE_NAME.fullmatch(question) or CANCEL.fullmatch(question):
+    if RESUME.fullmatch(question) or COURSE_NAME.fullmatch(question) or CANCEL.fullmatch(question) or INHERIT.fullmatch(question):
         return True
     if QUERY.search(question) or NEGATED.search(question) or re.match(r"^(?:你能|例如|比如)", question):
         return False
@@ -458,10 +514,18 @@ def missing(group: CourseProposal) -> list[str]:
     result = [key for key in ("course_name", "classroom", "semester_id") if not getattr(group, key)]
     if not group.date:
         result += [key for key in ("weeks", "day_of_week") if not getattr(group, key)]
+        if group.weeks and not selected_weeks(group):
+            result.append("weeks")
     if not (group.start_section and group.end_section and group.start_section <= group.end_section
             or group.start_time and group.end_time and group.start_time < group.end_time):
         result.append("time")
-    return list(dict.fromkeys([*result, *group.uncertain_fields]))
+    inactive = {"weeks", "day_of_week"} if group.date else {"date"}
+    return list(dict.fromkeys([*result, *(field for field in group.uncertain_fields if field not in inactive)]))
+
+
+def selected_weeks(group: CourseProposal) -> list[int]:
+    """Apply repetition to the selected candidates without extending a week list."""
+    return [week for week in group.weeks if group.parity == "EVERY" or week % 2 == (group.parity == "ODD")]
 
 
 class DraftClarification(ValueError):
@@ -484,6 +548,26 @@ def apply_follow_up(edit: DraftFollowUp, groups: list[CourseProposal], today: da
     explicit = [value - 1 if value > 0 else len(groups) + value for value in edit.selection]
     if 0 in edit.selection or any(not 0 <= index < len(groups) for index in explicit):
         raise DraftClarification("请指定有效的组号，或说明要修改全部组。")
+    if edit.course_name is not None:
+        if not 1 <= len(edit.course_name) <= 200:
+            raise DraftClarification("请提供有效的课程名称。")
+        if edit.expected_group_count is not None and edit.expected_group_count != len(groups):
+            raise DraftClarification(f"当前草稿有{len(groups)}组，请核对要改名的组号。")
+        if edit.excluded_group is not None:
+            if not 1 <= edit.excluded_group <= len(groups):
+                raise DraftClarification("要排除的组号不存在，请核对组号。")
+            indices = [index for index in range(len(groups)) if index + 1 != edit.excluded_group]
+        elif edit.missing_names_only:
+            indices = [index for index, group in enumerate(groups) if not group.course_name]
+        else:
+            indices = list(range(len(groups))) if edit.all_groups else explicit
+        if not indices:
+            raise DraftClarification("没有符合条件的待修改组，请核对当前草稿。")
+        targets = set(indices)
+        return [group.model_copy(update={"course_name": edit.course_name,
+                                         "missing_fields": [field for field in group.missing_fields if field != "course_name"],
+                                         "uncertain_fields": [field for field in group.uncertain_fields if field != "course_name"]})
+                if index in targets else group for index, group in enumerate(groups)]
     if edit.delete:
         if not explicit and len(groups) != 1:
             raise DraftClarification("请告诉我要从草稿里删除第几组。")
@@ -629,12 +713,11 @@ def known_preview(groups: list[CourseProposal], batch: CourseBatchDraft, semeste
         item = checked.course
         if (checked.source != proposed.source or item.name != proposed.course_name or item.location != proposed.classroom
                 or item.teacher != proposed.teacher or not item.startTime or not item.endTime
-                or len(set(checked.dates)) != (len(proposed.weeks) if proposed.weeks else 1)):
+                or len(set(checked.dates)) != (1 if proposed.date else len(selected_weeks(proposed)))):
             return False
         if proposed.date and checked.dates != [proposed.date]:
             return False
-        if proposed.weeks and (not item.recurrence or item.recurrence.weeks != proposed.weeks
-                              or item.recurrence.dayOfWeek != proposed.day_of_week):
+        if not proposed.date and item.recurrence != Recurrence.model_validate(java_group(proposed)["course"]["recurrence"]):
             return False
         if proposed.start_section and (item.startUnit, item.endUnit) != (proposed.start_section, proposed.end_section):
             return False
@@ -645,13 +728,22 @@ def known_preview(groups: list[CourseProposal], batch: CourseBatchDraft, semeste
 
 def java_group(group: CourseProposal) -> dict:
     """Map a completed proposal to the Java recurrence and time contract."""
+    rule = None
+    if not group.date:
+        first, last = group.weeks[0], group.weeks[-1]
+        weeks = selected_weeks(group)
+        # The Java API takes either a range with parity or an exact list with EVERY.
+        use_parity = group.parity != "EVERY" and group.week_mode != "LIST" and (
+            weeks == [week for week in range(first, last + 1) if week % 2 == (group.parity == "ODD")])
+        if not use_parity:
+            first, last = weeks[0], weeks[-1]
+        rule = {"dayOfWeek": group.day_of_week, "firstWeek": first, "lastWeek": last,
+                "weeks": None if use_parity else weeks, "parity": group.parity if use_parity else "EVERY"}
     return {"source": group.source, "course": {
         "name": group.course_name, "teacher": group.teacher, "location": group.classroom,
         "startTime": group.start_time, "endTime": group.end_time,
         "startUnit": group.start_section, "endUnit": group.end_section, "date": group.date.isoformat() if group.date else None,
-        "note": group.course_type, "recurrence": None if group.date else {
-            "dayOfWeek": group.day_of_week, "firstWeek": group.weeks[0], "lastWeek": group.weeks[-1],
-            "weeks": group.weeks, "parity": "EVERY"}}}
+        "note": group.course_type, "recurrence": rule}}
 
 
 class ExtractedCourses(BaseModel):
@@ -779,7 +871,8 @@ async def run(question: str, previous: dict | None, campus, today: date, image_g
     prior = CourseTask.model_validate(previous).model_copy(update={"changed_on": None}) if previous else None
     rename = COURSE_NAME.fullmatch(question) if image_groups is None else None
     follow_up = draft_follow_up(question, prior.groups if prior else None) if image_groups is None else None
-    if prior and any(row.weeks and "weeks" in row.uncertain_fields for row in prior.groups):
+    name_only = bool(follow_up and follow_up.course_name is not None)
+    if prior and draft_time is None and not name_only and any(row.weeks and "weeks" in row.uncertain_fields for row in prior.groups):
         prior = prior.model_copy(update={"groups": [
             row.model_copy(update={"weeks": []}) if "weeks" in row.uncertain_fields else row for row in prior.groups]})
     if not draft_time and image_groups is None and prior and prior.active and CONFIRM.fullmatch(question):
@@ -821,10 +914,22 @@ async def run(question: str, previous: dict | None, campus, today: date, image_g
     if draft_time is not None:
         if (not prior or not active or prior.committed or prior.confirmation_blocked
                 or draft_time.revision != prior.revision or not set(draft_time.ids) <= {g.draft_item_id for g in groups}):
-            return "这张时间选择卡已失效，请打开最新草稿。", prior, "CLARIFY"
-        patch = draft_time.model_dump(exclude={"ids", "revision"}) | {"period": None}
-        groups = [g.model_copy(update=patch | {"uncertain_fields": [field for field in g.uncertain_fields
-                  if field not in {*patch, "time"}]}) if g.draft_item_id in draft_time.ids else g for g in groups]
+            return "这张编辑卡已失效，请打开最新草稿。", prior, "CLARIFY"
+        patch = draft_time.model_dump(exclude_unset=True, exclude={"ids", "revision", "only_missing_name", "save_only"})
+        if {"start_time", "end_time", "start_section", "end_section"} & patch.keys():
+            patch |= {"start_time": draft_time.start_time, "end_time": draft_time.end_time,
+                      "start_section": draft_time.start_section, "end_section": draft_time.end_section, "period": None}
+        if draft_time.only_missing_name and any(g.course_name for g in groups if g.draft_item_id in draft_time.ids):
+            return "选中的课程已有名称，请刷新草稿后重试。", prior, "CLARIFY"
+        updated = []
+        for group in groups:
+            if group.draft_item_id in draft_time.ids:
+                resolved = patch.keys() | ({"time"} if "period" in patch else set())
+                group = group.model_copy(update=patch | {"uncertain_fields": [field for field in group.uncertain_fields
+                                                                            if field not in resolved]})
+                group = group.model_copy(update={"missing_fields": missing(group)})
+            updated.append(group)
+        groups = updated
     elif image_groups is not None:
         groups, active = image_groups, True
     elif (rename or follow_up) and not (ADD.search(question) and not rename and not active):
@@ -846,7 +951,7 @@ async def run(question: str, previous: dict | None, campus, today: date, image_g
         active = bool(groups)
     elif prior and prior.active and not prior.committed and PREVIEW.fullmatch(question.strip("。！! ")):
         active = True
-    elif CONFIRM.fullmatch(question) or ADD.search(question) and re.fullmatch(r"(?:请|麻烦|再|帮我|给我|把这些|把这几门|\s)*(?:加课|添加(?:课程|到课表|这些课)|加入课表|重试加课)[。！!？?\s]*", question):
+    elif CONFIRM.fullmatch(question) or INHERIT.fullmatch(question):
         active = True
     elif active and groups and not prior.committed and not ADD.search(question) and not schedule_statement(question) and model is not None and request_id is not None:
         edited = await _llm_edit_groups(model, question, groups, today, request_id)
@@ -863,19 +968,30 @@ async def run(question: str, previous: dict | None, campus, today: date, image_g
                               < sum(len(set(missing(g)) - {"semester_id"}) for g in groups)):
                 groups = extracted
         active = bool(ADD.search(question)) or bool(groups)
+    if name_only and prior and groups == prior.groups:
+        return "所选课程已经使用该名称。", prior, "ACTION"
     if prior and prior.batch:
         try:
             ack = await campus.read(f"{PATH}/batch-drafts/{prior.batch.id}/cancel", ActionAck, payload={})
             if ack.id != prior.batch.id:
                 raise ToolError("UNVERIFIED_RECEIPT")
         except ToolError as failure:
-            if str(failure) != "DRAFT_NOT_CANCELLABLE" or follow_up or PREVIEW.fullmatch(question.strip("。！! ")):
+            if str(failure) != "DRAFT_NOT_CANCELLABLE" or draft_time or follow_up or PREVIEW.fullmatch(question.strip("。！! ")):
                 message = "原草稿可能已确认，请在 AI 加课记录核对原课程。" if str(failure) == "DRAFT_NOT_CANCELLABLE" else "旧草稿状态尚未核实，请重试预览。"
                 return message, prior.model_copy(update={"error": str(failure)}), "ERROR"
     if not groups:
         return ("请发课程名称和上课安排。" if active else "当前草稿已清空。"), CourseTask(groups=[], active=active), "CLARIFY"
     if not active:
         return "已记下这组安排。要加入课表时，对我说「帮我加课」。", CourseTask(groups=groups, active=False), "ACTION"
+    draft_id = None
+    if prior and prior.active and not prior.committed and image_groups is None:
+        draft_id = prior.draft_id or (prior.batch.id if prior.batch else prior.revision)
+    if draft_time and draft_time.save_only:
+        return "已保存草稿修改。", CourseTask(groups=groups, active=True, draft_id=draft_id or uuid4()), "ACTION"
+    if name_only and prior:
+        changed = sum(before != after for before, after in zip(prior.groups, groups, strict=True))
+        return (f"已将{changed}组课程名称修改为「{follow_up.course_name}」，其他排课信息均已保留。",
+                CourseTask(groups=groups, active=True, draft_id=draft_id or uuid4()), "ACTION")
     error = None
     batch = None
     # Resolve the term only once there is enough information to preview or the user requests it.
@@ -897,7 +1013,7 @@ async def run(question: str, previous: dict | None, campus, today: date, image_g
         except ToolError as failure:
             error = str(failure)
     groups = [group.model_copy(update={"missing_fields": missing(group)}) for group in groups]
-    task = CourseTask(groups=groups, active=True, batch=batch, error=error)
+    task = CourseTask(groups=groups, active=True, batch=batch, error=error, draft_id=draft_id or (batch.id if batch else uuid4()))
     if error:
         return ERRORS.get(error, "暂时未能核对排课，课程信息已保留。请点击重新预览。"), task, "ERROR"
     if batch:

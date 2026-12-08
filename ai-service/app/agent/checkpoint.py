@@ -104,9 +104,10 @@ class RedisCheckpoints(BaseCheckpointSaver):
 
 
 class RedisConversations:
-    def __init__(self, redis, ttl=900, task_ttl=86400):
-        """Share conversations through redis, with separate ttl and task_ttl durations in seconds."""
+    def __init__(self, redis, ttl=900, task_ttl=86400, leave_task_ttl=1800):
+        """Share chat, course and leave state through Redis with independent retention in seconds."""
         self.redis, self.ttl, self.task_ttl = redis, ttl, task_ttl
+        self.leave_task_ttl = leave_task_ttl
 
     async def get(self, key):
         """Read a server-derived opaque key; return empty references when absent or expired."""
@@ -124,14 +125,14 @@ class RedisConversations:
             raise ValueError("Invalid conversation snapshot")
         return snapshot
 
-    async def save(self, key, result, *, public, question=None, task_revision=None):
+    async def save(self, key, result, *, public, question=None, task_revision=None, leave_task_revision=None):
         """Merge a turn into key with TTL; concurrent writes retry against the newest snapshot.
 
         Result and question follow the same public/private filtering as the local store.
         task_revision is the caller's observed task version. Raises ValueError on a
         stale edit or sustained contention, leaving the current snapshot intact.
         """
-        from app.agent.conversation import Conversations, TASK_FIELDS
+        from app.agent.conversation import Conversations, TASK_FIELDS, task_until
         if key is None:
             return
         from math import ceil
@@ -144,10 +145,11 @@ class RedisConversations:
                     await transaction.watch(cache_key, task_key)
                     current, stored_task = await transaction.mget(cache_key, task_key)
                     prior_task = self._decode_snapshot(stored_task)
-                    local = Conversations(self.ttl, self.task_ttl)
+                    local = Conversations(self.ttl, self.task_ttl, self.leave_task_ttl)
                     prior = self._decode_snapshot(current) | prior_task
                     local.items[key] = previous = (monotonic() + self.ttl, prior)
-                    local.save(key, result, public=public, question=question, task_revision=task_revision)
+                    saved_leave = local.save(key, result, public=public, question=question, task_revision=task_revision,
+                                            leave_task_revision=leave_task_revision)
                     updated = local.items.get(key)
                     if updated is None or updated is previous:
                         return
@@ -158,11 +160,11 @@ class RedisConversations:
                     transaction.set(cache_key, json.dumps(short), ex=self.ttl)
                     if task != prior_task:
                         if task:
-                            transaction.set(task_key, json.dumps(task), ex=max(1, ceil(task["TASK_UNTIL"] - time())))
+                            transaction.set(task_key, json.dumps(task), ex=max(1, ceil(task_until(task) - time())))
                         else:
                             transaction.delete(task_key)
                     await transaction.execute()
-                    return
+                    return saved_leave
                 except WatchError:
                     continue
         raise ValueError("Conversation update exceeded contention limit")

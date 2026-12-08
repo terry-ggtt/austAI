@@ -185,9 +185,10 @@ export function RecommendedActivityCard({ card, open }: { card: CampusCard; open
 }
 
 /** Browse activity feeds and view the current member's records and transcript. */
-export function ActivitiesScreen({ api, signed, active, authorize, open, openPortal, onScrollActivity, myActivitiesRequest,
+export function ActivitiesScreen({ api, signed, active, authorize, open, openPortal, openScanner, onScrollActivity, myActivitiesRequest,
   scope, activityRevision, bound, activityCache }: {
-  api: CampusApi; signed: boolean; active: boolean; authorize: () => void; open: (id: string, allowed?: boolean) => void; openPortal: () => void; onScrollActivity?: () => void; myActivitiesRequest?: number;
+  api: CampusApi; signed: boolean; active: boolean; authorize: () => void; open: (id: string, allowed?: boolean) => void;
+  openPortal: () => void; openScanner: () => void; onScrollActivity?: () => void; myActivitiesRequest?: number;
   scope: unknown; activityRevision: number; bound: RetainedRead<Awaited<ReturnType<CampusApi['integrations']>>>;
   activityCache: RetainedReadCache<Awaited<ReturnType<CampusApi['browseActivities']>>>;
 }) {
@@ -251,7 +252,10 @@ export function ActivitiesScreen({ api, signed, active, authorize, open, openPor
         <Text accessibilityRole="header" style={styles.title}>二课活动</Text>
       </View>
       {signed && <IconButton label="刷新二课活动" name="refresh-outline" onPress={refresh} disabled={refreshing} testID="second-refresh" />}
-      <IconButton label="打开第二课堂网页" name="open-outline" onPress={openPortal} testID="second-open-portal" />
+    </View>
+    <View style={s.quickActions}>
+      <View style={s.quickAction}><Button title="扫码" icon="qr-code-outline" quiet onPress={openScanner} testID="second-open-scanner" /></View>
+      <View style={s.quickAction}><Button title="官方平台" icon="globe-outline" quiet onPress={openPortal} testID="second-open-portal" /></View>
     </View>
 
     <ScrollView contentContainerStyle={[styles.content, { paddingBottom: 80 }]} onScrollBeginDrag={onScrollActivity} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}
@@ -646,6 +650,8 @@ const s = StyleSheet.create({
     paddingHorizontal: 20, paddingTop: 14, paddingBottom: 10, gap: 12,
   },
   headerCopy: { flex: 1, gap: 2 },
+  quickActions: { flexDirection: 'row', gap: 8, paddingHorizontal: 20, paddingBottom: 4 },
+  quickAction: { flex: 1, minWidth: 0 },
   filterStrip: { gap: 6 },
   filterLabel: { fontSize: 11.5, fontWeight: '700', color: colors.muted, letterSpacing: 0.3 },
   filterScroll: { gap: 8, paddingVertical: 2 },

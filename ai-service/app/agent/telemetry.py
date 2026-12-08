@@ -37,6 +37,7 @@ class Turn:
     remember: tuple[bytes | None, ChatResponse, bool, str | None] | None = field(default=None, repr=False)
     task_revision: str | None = field(default=None, repr=False)
     progress: Callable[[str], None] | None = field(default=None, repr=False)
+    leave_task_revision: str | None = field(default=None, repr=False)
 
     def reserve_model_attempt(self) -> bool:
         """Charge one attempt before upstream I/O and return whether it is within this turn's limit."""

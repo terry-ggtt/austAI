@@ -60,7 +60,7 @@ def create_app(settings=None, *, java_transport=None, composer=None, model_trans
                 redis = Redis.from_url(config.redis_url.get_secret_value(), socket_timeout=2, socket_connect_timeout=2)
                 resources.push_async_callback(redis.aclose)
                 saver = RedisCheckpoints(redis, config.conversation_ttl)
-                redis_conversations = RedisConversations(redis, config.conversation_ttl, config.course_task_ttl)
+                redis_conversations = RedisConversations(redis, config.conversation_ttl, config.course_task_ttl, config.leave_task_ttl)
             budget = ModelBudget(config.llm_daily_calls, redis)
             model = composer
             if model is None and config.llm_provider != "disabled":
@@ -88,7 +88,7 @@ def create_app(settings=None, *, java_transport=None, composer=None, model_trans
             app.state.agent = AgentRuntime(
                 config=config, clock=clock, java=JavaClient(client, config.java_attempts), java_http=client,
                 graph=build_graph(), service_graph=build_service_graph(), deepseek_graph=build_deepseek_graph(saver),
-                conversations=Conversations(config.conversation_ttl, config.course_task_ttl), redis_conversations=redis_conversations,
+                conversations=Conversations(config.conversation_ttl, config.course_task_ttl, config.leave_task_ttl), redis_conversations=redis_conversations,
                 composer=model, vision=image_provider, public_info=public_info, model_budget=budget,
             )
             yield

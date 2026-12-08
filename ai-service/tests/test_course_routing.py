@@ -1,20 +1,62 @@
 """Chat-entry regression with independent Java fixtures and recorded request bodies."""
 import json
+from uuid import uuid4
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from app.agent.course_operations import recognize_course_operation
+from app.agent.course_workflow import java_group, selected_weeks
 from app.main import create_app
+from app.schemas import ChatResponse, CourseProposal, CourseTask, Coverage
 from conftest import NOW
-from test_deepseek import USAGE, ask, provider
+from test_deepseek import BEARER, USAGE, ask, provider
 from test_academic_sprint import OTHER, chat, java_mock, settings
 
 COURSE = "11111111-1111-4111-8111-111111111111"
 OPERATION = "22222222-2222-4222-8222-222222222222"
 ROW = {"id": COURSE, "name": "操作系统", "semesterId": "fixture", "location": "A101",
        "startTime": "08:00", "endTime": "09:00", "dates": ["2026-11-25"]}
+
+
+def test_scoped_course_name_edit_is_saved_without_model_or_campus_write():
+    def java(request):
+        assert request.method == "GET" and request.url.path == "/api/v1/auth/me"
+        return httpx.Response(200, json={"id": "synthetic"})
+
+    def no_model(request):
+        raise AssertionError("A scoped course rename must be handled by rules")
+
+    with TestClient(create_app(settings(), java_transport=httpx.MockTransport(java), model_transport=httpx.MockTransport(no_model),
+                               clock=lambda: NOW)) as client:
+        store = client.app.state.agent.conversations
+        key = store.key(BEARER, "natural-edit")
+        original = CourseTask(active=True, groups=[CourseProposal(course_name="Python", teacher="合成教师", classroom="A302",
+                              semester_id="fixture", day_of_week=3, weeks=[4, 7], start_section=9, end_section=12)])
+        store.save(key, ChatResponse(request_id=uuid4(), answer="合成草稿", coverage=Coverage(status="NOT_CHECKED"),
+                                     outcome="ACTION", course_task=original), public=False)
+        result = client.post("/api/v1/agent/chat", headers={"Authorization": BEARER},
+                             json={"session_id": "natural-edit", "question": "统一命名为 Python 实验。"}).json()
+        assert result["outcome"] == "ACTION" and result["course_task"]["batch"] is None
+        persisted = store.get(key)["COURSE_TASK"]
+        assert persisted["revision"] == result["course_task"]["revision"] != str(original.revision)
+        assert persisted["groups"][0] == original.groups[0].model_dump(mode="json") | {"course_name": "Python 实验"}
+
+
+def test_draft_recurrence_keeps_exact_weeks_for_lists_and_only_filters_requested_parity():
+    group = CourseProposal(day_of_week=3, weeks=[4, 7, 9, 11], week_mode="LIST")
+    assert java_group(group)["course"]["recurrence"]["weeks"] == [4, 7, 9, 11]
+    odd = group.model_copy(update={"parity": "ODD"})
+    assert group.weeks == [4, 7, 9, 11]
+    assert selected_weeks(odd) == [7, 9, 11]
+    rule = java_group(odd)["course"]["recurrence"]
+    assert rule == {"dayOfWeek": 3, "firstWeek": 7, "lastWeek": 11, "weeks": [7, 9, 11], "parity": "EVERY"}
+    even_range = group.model_copy(update={"weeks": list(range(7, 18)), "week_mode": "RANGE", "parity": "EVEN"})
+    assert selected_weeks(even_range) == [8, 10, 12, 14, 16]
+    assert java_group(even_range)["course"]["recurrence"] == {
+        "dayOfWeek": 3, "firstWeek": 7, "lastWeek": 17, "weeks": None, "parity": "EVEN",
+    }
 
 
 @pytest.fixture

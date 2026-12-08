@@ -9,9 +9,10 @@ import { CourseOperationCard } from './CourseOperationCard';
 import { LeaveAssistantCard } from './LeaveChatCards';
 import { CourseBatchCard } from './CourseBatchCard';
 import { CourseClarifyModal, type ClarifyTarget } from './CourseClarifyModal';
+import { draftChanges, draftPatchApplied } from './courseDraftEditor';
 import type { Platform } from './PlatformLogin';
 import { answerNarrative, errorMessage, type CampusApi } from './api';
-import type { CampusCard, Chat, LeaveAction } from './contracts';
+import type { CampusCard, Chat, DraftTimePatch, LeaveAction } from './contracts';
 import type { ChatEvent } from './chatEvents';
 import { AppError } from './network';
 import { LinkCard, StatusBadge } from './campusUi';
@@ -57,7 +58,7 @@ export function newConversationId() {
  * @returns The chat screen with composer and latest course task.
  */
 export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, viewSchedule, authorize, resume, openPortal,
-  chatId, canRestoreDraft, onNewChat, active, close }: {
+  chatId, canRestoreDraft, onNewChat, active, close, leaveCompletion, retryLeaveCompletion, onLeaveCancelled }: {
   active: boolean; close: () => void;
   api: CampusApi; open: (id: number) => void; openCampus: (card: CampusCard) => void;
   openLeave: (action: LeaveAction) => void;
@@ -65,6 +66,9 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
   authorize: (platform: Platform, question?: string) => void;
   resume?: { question: string; sequence: number }; openPortal: () => void;
   chatId?: string; canRestoreDraft: boolean; onNewChat: () => void;
+  leaveCompletion?: { taskId: string; revision: string; error?: string };
+  retryLeaveCompletion?: () => void;
+  onLeaveCancelled?: () => void;
 }) {
   const { persona, openPicker } = usePersona();
   const [question, setQuestion] = useState('');
@@ -79,13 +83,15 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
   const [tipIndex, setTipIndex] = useState(0);
   const [cheered, setCheered] = useState(false);
   const [speakingPulse, setSpeakingPulse] = useState(false);
-  const [clarifyVisible, setClarifyVisible] = useState(false);
   const [clarifyTarget, setClarifyTarget] = useState<ClarifyTarget | null>(null);
+  const [draftSaveError, setDraftSaveError] = useState('');
+  const [draftFeedback, setDraftFeedback] = useState<{ revision?: string; rows: string[] }>();
 
   const input = useRef<TextInput>(null);
   const lastDraftTurnEntry = turns.findLast((turn): turn is Extract<Turn, { status: 'answered' }> =>
     turn.status === 'answered' && Boolean(turn.data.course_task || turn.data.course_action));
   const lastDraftTurn = lastDraftTurnEntry?.id;
+  const lastLeaveTurn = turns.findLast(turn => turn.status === 'answered' && turn.data.leave_action?.kind === 'DRAFT')?.id;
   const conversation = useRef(newConversationId());
   const request = useRef<{ controller: AbortController; id: number } | null>(null);
   const history = useRef<ScrollView>(null);
@@ -118,7 +124,8 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
     active.controller.abort();
     setPending(false);
     setUpload(undefined);
-    setTurns(previous => previous.map(turn => turn.id === active.id ? { ...turn, status: 'error', interrupted: true,
+    if (active.id === 0) setDraftSaveError('草稿保存结果待核对，请重试。');
+    else setTurns(previous => previous.map(turn => turn.id === active.id ? { ...turn, status: 'error', interrupted: true,
       message: turn.draftAction || turn.status === 'waiting' && turn.stage === 'campus_write'
         ? '已停止等待。操作可能已经提交，请先核对草稿或课表。' : message } : turn));
   }
@@ -160,7 +167,6 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
     const text = value.trim() || (image ? '看看这张图片，告诉我主要内容' : '');
     if (!text || request.current) return;
     Keyboard.dismiss();
-    setClarifyVisible(false);
     setClarifyTarget(null);
     followTail.current = true;
     if (retryId === undefined) {
@@ -193,6 +199,7 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
       } });
       if (image && data.outcome === 'ERROR') throw new AppError('server', data.answer);
       if (!controller.signal.aborted) {
+        if (data.leave_action?.kind === 'DRAFT' && !data.leave_action.active) onLeaveCancelled?.();
         if (data.course_changed_on) onCourseSaved(data.course_changed_on);
         if (data.course_task?.changed_on) onCourseSaved(data.course_task.changed_on);
         setTurns(previous => previous.map(turn => turn.id === id ? { ...waiting,
@@ -209,6 +216,39 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
     } finally {
       if (!controller.signal.aborted) { setPending(false); setUpload(undefined); }
       if (request.current?.controller === controller) request.current = null;
+    }
+  }
+
+  async function saveDraft(patch: DraftTimePatch) {
+    const entry = lastDraftTurnEntry;
+    const before = entry?.data.course_task;
+    if (!entry || !before || request.current) return;
+    const controller = new AbortController();
+    const session = chatId ?? conversation.current;
+    request.current = { controller, id: 0 };
+    setPending(true);
+    setDraftSaveError('');
+    try {
+      const response = await api.ask('保存加课草稿修改', session, controller.signal, undefined, undefined, patch);
+      let updated = response.course_task;
+      if (response.tool_status === 'STALE_COURSE_CARD' || response.error_code === 'COURSE_DRAFT_SAVE_UNCONFIRMED') {
+        // A previous response may have been lost. Read the draft before accepting a retry as saved.
+        updated = (await api.ask('继续加课草稿', session, controller.signal)).course_task;
+      }
+      if (controller.signal.aborted) return;
+      if (!draftPatchApplied(updated, patch)) throw new AppError('server', response.answer);
+      setTurns(previous => previous.map(turn => turn.id === entry.id && turn.status === 'answered'
+        ? { ...turn, data: { ...turn.data, outcome: 'ACTION', answer: '草稿已更新。请核对课程安排后检查冲突。',
+          error_code: null, authorization_required: null, clarification_options: [], course_task: updated } } : turn));
+      setDraftFeedback({ revision: updated.revision, rows: draftChanges(before, updated, patch.ids) });
+      setClarifyTarget(null);
+    } catch (error) {
+      if (!controller.signal.aborted) setDraftSaveError(errorMessage(error));
+    } finally {
+      if (request.current?.controller === controller) {
+        request.current = null;
+        setPending(false);
+      }
     }
   }
 
@@ -261,8 +301,8 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
             setQuestion('');
             setAttachment(undefined);
             setImageError('');
-            setClarifyVisible(false);
             setClarifyTarget(null);
+            setDraftFeedback(undefined);
             setTurns([]);
           }}
         />
@@ -339,7 +379,9 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
           </StatusBox>}
           {turn.status === 'answered' && <>
             <AgentAnswer openPortal={openPortal} api={api} data={turn.data} open={open} openCampus={openCampus} openLeave={openLeave}
-              showLeaveDraft={!pending && latestTurn?.id === turn.id} cancelLeaveDraft={() => void send('取消请假草稿')} authorize={platform => authorize(platform, turn.question)} />
+              showLeaveDraft={!pending && lastLeaveTurn === turn.id && !(turn.data.leave_action?.kind === 'DRAFT'
+                && leaveCompletion && leaveCompletion.taskId === turn.data.leave_action.task_id && leaveCompletion.revision === turn.data.leave_action.task_revision)}
+              cancelLeaveDraft={() => void send('取消请假草稿')} authorize={platform => authorize(platform, turn.question)} />
             {turn.data.authorization_required && <StatusBox title="此查询需要平台授权" action={{
               title: turn.data.authorization_required === 'ACADEMIC' ? '前往教务登录' : turn.data.authorization_required === 'CPDAILY' ? '前往今日校园授权' : '前往二课登录',
               run: () => authorize(turn.data.authorization_required!, turn.data.course_task && !turn.data.course_action ? undefined : turn.question),
@@ -353,14 +395,19 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
               send={text => { void send(text); }}
               onDraftAction={action => { void send(action.action === 'CONFIRM' ? '确认添加课程' : '取消加课草稿',
                 undefined, undefined, false, undefined, action); }}
-              openPicker={target => { setClarifyTarget(target); setClarifyVisible(true); }}
+              openPicker={target => { setDraftSaveError(''); setClarifyTarget(target); }}
+              changes={draftFeedback?.revision && draftFeedback.revision === turn.data.course_task.revision ? draftFeedback.rows : undefined}
               viewSchedule={viewSchedule} />}
           </>}
         </View>
       ))}
+      {leaveCompletion?.error && <StatusBox title="请假草稿结束状态待同步"
+        action={retryLeaveCompletion ? { title: '重试同步', run: retryLeaveCompletion } : undefined}>
+        {leaveCompletion.error}
+      </StatusBox>}
     </ScrollView>
 
-    {!pending && !clarifyVisible && !focused && latestTurn?.status === 'answered' && !latestTurn.data.authorization_required
+    {!pending && !clarifyTarget && !focused && latestTurn?.status === 'answered' && !latestTurn.data.authorization_required
       && !latestTurn.data.warnings.some(warning => warning.code === 'CONVERSATION_STORAGE_DEGRADED')
       && !latestTurn.data.course_task && latestTurn.data.leave_action?.kind !== 'DRAFT'
       && latestTurn.data.clarification_options.length > 0 && (
@@ -381,15 +428,9 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
       </View>
     )}
 
-    <CourseClarifyModal
-      visible={clarifyVisible && !pending}
-      data={clarifyTarget != null && lastDraftTurnEntry
-        ? lastDraftTurnEntry.data
-        : latestTurn?.status === 'answered' ? latestTurn.data : lastDraftTurnEntry?.data}
-      target={clarifyTarget}
-      onClose={() => setClarifyVisible(false)}
-      onSend={(message, patch) => { void send(message, undefined, undefined, true, patch); }}
-    />
+    {clarifyTarget && lastDraftTurnEntry?.data.course_task && <CourseClarifyModal api={api}
+      task={lastDraftTurnEntry.data.course_task} target={clarifyTarget} busy={pending} error={draftSaveError}
+      onClose={() => setClarifyTarget(null)} onSave={patch => { void saveDraft(patch); }} />}
 
     {attachment && <View style={s.attachment}>
       <Image source={{ uri: attachment.uri }} style={s.previewThumb} accessibilityLabel="待发送图片预览" />

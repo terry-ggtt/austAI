@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Alert, StyleSheet, Text, View } from 'react-native';
 import { errorMessage, type CampusApi } from './api';
 import { c, Chip, InfoRow, LinkCard, Panel, StatusBadge } from './campusUi';
 import type {
@@ -7,6 +7,7 @@ import type {
   LeaveDraftAction,
   LeaveReportAction,
 } from './contracts';
+import { leaveDraftIsCurrent } from './contracts';
 import { openCpdailyApp } from './CpdailyWidgets';
 import { AppError } from './network';
 import { currentCpdailyLocation } from './cpdailyLocation';
@@ -23,7 +24,7 @@ export function LeaveAssistantCard({
   authorize: (platform: Platform) => void;
 }) {
   if (action.kind === 'DRAFT') {
-    if (!action.active) return null;
+    if (!leaveDraftIsCurrent(action)) return null;
     return <AiLeaveDraftCard draft={action} openLeave={openLeave} cancelDraft={cancelDraft} />;
   }
   if (action.kind === 'REPORT') {
@@ -49,7 +50,10 @@ function AiLeaveDraftCard({ draft, openLeave, cancelDraft }: {
     {draft.reason && <InfoRow label="请假原因" value={draft.reason} />}
     {draft.out != null && <InfoRow label="需要离校" value={draft.out ? '是' : '否'} />}
     {draft.destination && <InfoRow label="目的地" value={draft.destination} />}
-    <Button title="打开请假表单" testID="ai-open-leave-form" onPress={() => openLeave(draft)} />
+    <Button title="打开请假表单" testID="ai-open-leave-form" onPress={() => {
+      if (leaveDraftIsCurrent(draft)) openLeave(draft);
+      else Alert.alert('请假草稿已过期', '可以在聊天中重新申请。');
+    }} />
     <Button title="取消草稿" quiet onPress={cancelDraft} />
   </Panel></View>;
 }
