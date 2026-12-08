@@ -239,3 +239,11 @@ Agent 从 GitHub 提交 `ac5190c` 构建，现用 Linux amd64 镜像为 `sha256:
 容器健康检查、规则改名、请假草稿 TTL、JSON 与 SSE 烟测通过。公网学院接口返回 200，匿名 Agent 聊天和请假表单规则返回 401。真实校园写入和实体设备扫码待验收。
 
 Android Beta 13（2.1.0-beta.13，versionCode 16）已发布。APK 沿用 `dev.austai.campus` 和原备案证书，v2 验签通过，大小为 104,893,076 字节，SHA-256 为 `31d3ce6c5bc9a1735f2868e5a67876ac367f169ad8f9acd3321b79bd435561d1`。应用更新客户端可从 Beta 12 发现 Beta 13，Beta 13 无待安装更新。新旧 APK 的公网分段请求均返回 206，Beta 13 公网完整下载的大小和摘要与清单一致。上一版清单保存在 `/opt/aust-ai/backups/ota-beta13-IcdXGnjY`。[Beta 13 公网安装包](https://43.143.94.32/updates/beta/qingtu-16-31d3ce6c5bc9a1735f2868e5a67876ac367f169ad8f9acd3321b79bd435561d1.apk)
+
+## 2026-12-09 Beta 14 图片问答、加课和请假表单
+
+Java 和 Agent 从提交 `f2c5610` 构建并于 12 月 8 日切换。Java 镜像为 `sha256:2455cd236e39ff5727b45e2ca000ece775188044ba99a2b40a6d5fae183b5886`，Agent 镜像为 `sha256:b423a9b56167d8f5058570be3a167fbacb91673fcb834afcbe23c3d540febdd6`。网关随 Java 重建以共享新容器的网络，PostgreSQL、Redis 和 ACME 容器 ID 保持原值。数据库备份 `/opt/aust-ai/backups/aust-ai-20261208T130735Z-CUqsLwi7` 校验通过，配置回滚快照为 `/opt/aust-ai/backups/cutover-beta14-5poaTvQD`。
+
+Java、Agent 和网关健康检查通过。Agent 的草稿必填项、JSON 与 SSE 烟测通过。公网学院接口返回 200，匿名访问请假表单规则和审批流返回 401。真机安装、图片问答、今日校园重新授权以及真实请假提交待验收。
+
+Android Beta 14（2.1.0-beta.14，versionCode 17）已发布。备案 v2 签名、包名 `dev.austai.campus`、APK 大小 104,893,076 字节和 SHA-256 `d8a44c98ec66a014cbb9ba250364c5631f931dc6cfcee0fce76e42ef8ce0d553` 均已核对。Beta 13 可发现新版，Beta 14 无待安装更新，新旧 APK 的公网分段请求均返回 206。已通过服务器 HTTPS 网关完整下载并校验摘要。上版清单保存在 `/opt/aust-ai/backups/ota-beta14-2OISHZT8`。[Beta 14 公网安装包](https://43.143.94.32/updates/beta/qingtu-17-d8a44c98ec66a014cbb9ba250364c5631f931dc6cfcee0fce76e42ef8ce0d553.apk)
