@@ -231,3 +231,9 @@ Java、Agent 和现有 HTTPS 网关于上海轻量机部署完成。Java 镜像�
 切换前数据库备份已验证，路径为 `/opt/aust-ai/backups/aust-ai-20261208T013415Z-s9UccbsP`。应用回滚快照为 `/opt/aust-ai/backups/cutover-beta12-nJyyqMOq`。内部 JSON 与 SSE 烟测通过。公网学院接口返回 200，未登录的表单规则入口返回 401。实体设备、真实请假提交和真实学校附件仍待验收。
 
 Android Beta 12（versionCode 15）已发布。APK 沿用 `dev.austai.campus` 和原备案证书，v2 验签通过。大小为 80,151,158 字节，SHA-256 为 `0955269026e7cee1df3b63a1dbe15a74e3b9a9d99a850f6050cc4300c4604d5c`。Beta 11 可发现更新且旧 APK 仍可下载，Beta 12 无待安装更新。已从服务器 HTTPS 网关完整读取新版并复算摘要，公网分段请求返回 206。上一版清单保存在 `/opt/aust-ai/backups/ota-beta12-MPj0FFSn`。[Beta 12 公网安装包](https://43.143.94.32/updates/beta/qingtu-15-0955269026e7cee1df3b63a1dbe15a74e3b9a9d99a850f6050cc4300c4604d5c.apk)
+
+## 2026-12-08 Beta 13 草稿与二课扫码
+
+Agent 从 GitHub 提交 `ac5190c` 构建，现用 Linux amd64 镜像为 `sha256:7ff067239555ef8860d3b39d76b11b3723130a1d952256068969fbd0103c5d4f`。部署仅替换 Agent 容器，Java、网关、PostgreSQL 和 Redis 容器 ID 保持原值。数据库备份 `/opt/aust-ai/backups/aust-ai-20261208T115908Z-vqERQ0TH` 已通过摘要和目录校验，回滚配置快照为 `/opt/aust-ai/backups/cutover-beta13-EY8xXFeY`。
+
+容器健康检查、规则改名、请假草稿 TTL、JSON 与 SSE 烟测通过。公网学院接口返回 200，匿名 Agent 聊天和请假表单规则返回 401。真实校园写入和实体设备扫码待验收。
