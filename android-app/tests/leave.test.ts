@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createApi } from '../src/api';
-import { chat, integrations, restoreLeaveForm, type LeaveDraftAction } from '../src/contracts';
+import { chat, cpdailyLeaveDetail, integrations, restoreLeaveForm, type LeaveDraftAction } from '../src/contracts';
 import { formatLeaveDuration, leaveApproverId, selectLeaveType } from '../src/cpdailyPresentation';
 
 test('keeps the selected school approver only while the approval flow still includes them', () => {
@@ -155,6 +155,30 @@ test('withdraws the selected leave through a single confirmed request', async ()
   api.setSession('synthetic-session');
   assert.equal((await api.cpdailyWithdrawLeave('sample-1')).status, 'WITHDRAWN');
   assert.equal(requests, 1);
+});
+
+test('a withdrawal receipt must confirm the selected leave and its final state', async () => {
+  for (const receipt of [{ id: 'other-leave', status: 'WITHDRAWN' }, { id: 'sample-1', status: 'PENDING' }]) {
+    let requests = 0;
+    const api = createApi({ java: 'https://java.test', agent: 'https://agent.test' }, async () => {
+      requests += 1;
+      return Response.json(receipt);
+    });
+    api.setSession('synthetic-session');
+    await assert.rejects(api.cpdailyWithdrawLeave('sample-1'), { code: 'CPDAILY_WRITE_UNKNOWN' });
+    assert.equal(requests, 1);
+  }
+});
+
+test('leave detail accepts the official share path and remains readable without a valid link', () => {
+  const detail = {
+    leave: { id: 'sample-1', type: '校内请假', status: '3', start: '', end: '', reason: '' },
+    reportStatus: '', reportHint: '', reportPlaces: [], approvalSteps: [],
+  };
+  const link = 'https://aust.campusphere.net/wec-counselor-leave-apps/leave/share/index.html?id=sample-1&needApproval=1';
+  assert.equal(cpdailyLeaveDetail.parse({ ...detail, shareUrl: link }).shareUrl, link);
+  assert.equal(cpdailyLeaveDetail.parse(detail).shareUrl, undefined);
+  assert.equal(cpdailyLeaveDetail.parse({ ...detail, shareUrl: link.replace('aust.campusphere.net', 'example.test') }).shareUrl, null);
 });
 
 test('selects school-provided leave types by intent and preserves a manual choice', () => {

@@ -132,11 +132,12 @@ public class CpdailyService {
     record LeaveDetail(LeaveRow leave, String reportStatus, String reportHint, boolean autoReport, List<String> reportPlaces,
                        List<String> approvalSteps, boolean out, String destination, String phone,
                        List<String> ccNames, boolean canWithdraw, String duration,
-                       List<ApprovalStep> approvalTimeline, String applyLocation, String disclaimer, String dormitory, String reportRule) {
+                       List<ApprovalStep> approvalTimeline, String applyLocation, String disclaimer, String dormitory,
+                       String reportRule, String shareUrl) {
         LeaveDetail(LeaveRow leave, String reportStatus, String reportHint, boolean autoReport, List<String> reportPlaces,
                     List<String> approvalSteps) {
             this(leave, reportStatus, reportHint, autoReport, reportPlaces, approvalSteps,
-                    false, "", "", List.of(), "1".equals(leave.status()), "", List.of(), "", "", "", "UNKNOWN");
+                    false, "", "", List.of(), "1".equals(leave.status()), "", List.of(), "", "", "", "UNKNOWN", null);
         }
     }
     record Task(String group, String id, String instanceId, String name, String start, String end, String status) {}
@@ -298,18 +299,25 @@ public class CpdailyService {
         stream(ccNode.path("students")).map(n -> first(n, "userName", "name2Id")).filter(s -> !s.isBlank())
                 .forEach(name -> ccNames.add(name + "（学生）"));
         var status = value(detail, "status");
+        var leaveType = data.path("leaveType");
+        var row = leaveRow(detail);
         boolean canWithdraw = "1".equals(status) && (!data.path("condition").isObject()
                 || data.path("condition").path("allowWithdraw").asInt(1) == 1);
-        var reportRule = autoReport ? "AUTO" : switch (value(data.path("leaveType"), "reportApply")) {
+        var reportRule = autoReport ? "AUTO" : switch (value(leaveType, "reportApply")) {
             case "0" -> "SELF";
             case "1" -> "APPROVAL";
             default -> "UNKNOWN";
         };
-        var result = new LeaveDetail(leaveRow(detail), value(detail, "reportStatus"), value(detail, "actEndTimeDesc"),
+        var needApproval = value(leaveType, "needApproval");
+        var shareUrl = Set.of("3", "4").contains(status) && Set.of("0", "1").contains(needApproval)
+                ? CpdailyClient.ORIGIN + CpdailyClient.LEAVE + "leave/share/index.html?id=" + row.id()
+                        + "&needApproval=" + needApproval
+                : null;
+        var result = new LeaveDetail(row, value(detail, "reportStatus"), value(detail, "actEndTimeDesc"),
                 autoReport, reportPlaces, steps, out, value(detail, "destination"), value(detail, "urgencyMobile"),
                 List.copyOf(ccNames), canWithdraw, first(detail, "leaveTime", "totalDay"), timeline,
                 detail.path("applyLocation").isObject() ? value(detail.path("applyLocation"), "address")
-                        : value(detail, "applyLocation"), value(detail, "disclaimers"), value(detail, "dormitoryInfo"), reportRule);
+                        : value(detail, "applyLocation"), value(detail, "disclaimers"), value(detail, "dormitoryInfo"), reportRule, shareUrl);
         var student = user.user().studentId();
         var pending = pendingReceipts.get(student);
         if (pending != null && id.equals(pending.id()) && pendingReceipts.remove(student, pending)) {

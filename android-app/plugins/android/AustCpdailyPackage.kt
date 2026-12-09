@@ -1,11 +1,14 @@
 package dev.austai.cpdaily
 
 import android.Manifest
+import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -20,6 +23,9 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.UiThreadUtil
 import com.facebook.react.uimanager.ViewManager
+
+private const val CPDAILY_PACKAGE = "com.wisedu.cpdaily"
+private const val CPDAILY_LEAVE_URL = "https://aust.campusphere.net/wec-counselor-leave-apps/leave/home/index.html"
 
 class AustCpdailyPackage : ReactPackage {
   override fun createNativeModules(context: ReactApplicationContext): List<NativeModule> =
@@ -128,15 +134,30 @@ class AustCpdailyModule(private val context: ReactApplicationContext) :
   }
 
   @ReactMethod
-  fun open(promise: Promise) {
+  fun open(promise: Promise) = launch(promise) { activity ->
+    activity.packageManager.getLaunchIntentForPackage(CPDAILY_PACKAGE)
+  }
+
+  @ReactMethod
+  fun openLeave(promise: Promise) = launch(promise) {
+    Intent(Intent.ACTION_VIEW, Uri.parse(CPDAILY_LEAVE_URL))
+      .addCategory(Intent.CATEGORY_BROWSABLE)
+      .setPackage(CPDAILY_PACKAGE)
+  }
+
+  private fun launch(promise: Promise, intentFor: (Activity) -> Intent?) {
     UiThreadUtil.runOnUiThread {
       val activity = context.currentActivity
-      val intent = activity?.packageManager?.getLaunchIntentForPackage("com.wisedu.cpdaily")
-      if (activity == null || intent == null) {
+      if (activity == null) {
         promise.resolve(false)
         return@runOnUiThread
       }
       try {
+        val intent = intentFor(activity)
+        if (intent == null) {
+          promise.resolve(false)
+          return@runOnUiThread
+        }
         activity.startActivity(intent)
         promise.resolve(true)
       } catch (_: ActivityNotFoundException) {

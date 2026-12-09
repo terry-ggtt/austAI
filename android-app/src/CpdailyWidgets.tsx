@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, Modal, NativeModules, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { errorMessage, type CampusApi } from './api';
-import { openLink } from './DetailScreen';
 import { c, campusDay, Chip, Field, SegmentedTabs } from './campusUi';
 import type { CpdailyCcPerson } from './contracts';
 import { ccPersonLabel } from './cpdailyPresentation';
@@ -16,8 +15,13 @@ export async function openCpdailyApp() {
   Alert.alert('无法打开今日校园 App', '请确认手机已安装今日校园，再从系统桌面打开。');
 }
 
-export function openCpdailyLeaveHome() {
-  return openLink('https://aust.campusphere.net/wec-counselor-leave-apps/leave/home/index.html');
+export async function openCpdailyLeaveApp() {
+  try {
+    if (await NativeModules.AustCpdaily?.openLeave?.()) return;
+  } catch {
+    // Older versions can still launch the official app through its launcher activity.
+  }
+  await openCpdailyApp();
 }
 
 const ROW_HEIGHT = 46;

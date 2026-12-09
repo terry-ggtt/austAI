@@ -138,7 +138,7 @@ Java 路由前缀 `/api/v1/cpdaily`，全部使用本人青途应用会话。今
 |POST|`/session/qrcode`、`/session/qrcode/{qrId}`|发起今日校园官方二维码会话并轮询扫码确认，核验本人学号后绑定会话|
 |GET|`/leaves?page=1`|每页 20 条假条，继续分页以学校总数为准|
 |GET|`/leaves/unreported`|本人审批已通过待销假的假条列表和校方围栏名称|
-|GET|`/leaves/{id}`|假条状态、是否离校、目的地、抄送人、是否可撤回、销假提示和校方围栏。扩展 `reportRule`、`submittedAt`、`actualPeriod`、`approvalTimeline`、`applyLocation`、`disclaimer`、`dormitory`|
+|GET|`/leaves/{id}`|假条状态、是否离校、目的地、抄送人、是否可撤回、销假提示和校方围栏。扩展 `reportRule`、`submittedAt`、`actualPeriod`、`approvalTimeline`、`applyLocation`、`disclaimer`、`dormitory`。仅当校方状态为已批准或已完成且校方返回有效 `needApproval` 时，以假条 ID 和该字段生成官方转发页 `shareUrl`。|
 |POST|`/leaves/{id}/withdraw`|撤回并删除本人尚在审批中的假条（需显式 `confirmed: true`）。成功须收到匹配假条 ID 的学校回执，结果未知时不自动重试|
 |POST|`/leaves/{id}/report`|用户确认后采集手机 WGS84 坐标，核验假条归属及校方 BD-09 围栏后提交销假|
 |GET|`/leave-types`|学校开启的假种、是否必离校、事由最少字数和附件上限|

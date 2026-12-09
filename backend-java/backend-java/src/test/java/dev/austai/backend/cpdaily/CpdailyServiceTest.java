@@ -193,6 +193,29 @@ class CpdailyServiceTest {
     }
 
     @Test
+    void onlyVerifiedApprovedOrCompletedLeavesExposeTheOfficialShareUrl() {
+        service.login(user, new Login("synthetic-password"));
+        var data = """
+                {"detail":{"id":"sample-1","userId":"synthetic-student","status":"%s"},
+                 "leaveType": %s}
+                """;
+        var prefix = "https://aust.campusphere.net/wec-counselor-leave-apps/leave/share/index.html?id=sample-1&needApproval=";
+
+        response("leave/stu/detailOther", data.formatted("1", "{\"needApproval\":1}"));
+        assertNull(service.detail(user, "sample-1").shareUrl());
+        response("leave/stu/detailOther", data.formatted("3", "{\"needApproval\":1}"));
+        assertEquals(prefix + "1", service.detail(user, "sample-1").shareUrl());
+        response("leave/stu/detailOther", data.formatted("4", "{\"needApproval\":\"0\"}"));
+        assertEquals(prefix + "0", service.detail(user, "sample-1").shareUrl());
+        response("leave/stu/detailOther", data.formatted("3", "{}"));
+        assertNull(service.detail(user, "sample-1").shareUrl());
+        response("leave/stu/detailOther", data.formatted("3", "{\"needApproval\":1}")
+                .replace("synthetic-student", "another-student"));
+        assertEquals("CPDAILY_RECORD_MISSING", assertThrows(AuthFailure.class,
+                () -> service.detail(user, "sample-1")).getMessage());
+    }
+
+    @Test
     void withdrawAndReportEnforceOwnershipStatusAndGeofence() {
         service.login(user, new Login("synthetic-password"));
         response("leave/stu/detailOther", """

@@ -29,7 +29,7 @@ function cpdailyFailure(status: number, code?: string) {
   CPDAILY_SCHOOL_REJECTED: '学校平台拒绝本次操作，请到今日校园查看规则。',
   CPDAILY_USE_OFFICIAL: '该申请需要学校的额外流程，请在今日校园操作。',
   CPDAILY_PREVIEW_EXPIRED: '申请预览已失效，请重新预览。',
-  CPDAILY_WRITE_UNKNOWN: '暂时无法确认提交结果，请先查看请假记录，避免重复提交。',
+  CPDAILY_WRITE_UNKNOWN: '暂时无法确认操作结果，请先查看请假记录，避免重复操作。',
   CPDAILY_RECORD_MISSING: '学校平台未找到这条记录。',
   CPDAILY_NATIVE_SIGN_REQUIRED: '学校平台暂未接受青途提交，可打开今日校园 App 核对后办理。',
   CPDAILY_OUT_OF_RANGE: '手机实时位置不在学校规定的电子围栏范围内，请到校方指定地点后重新定位。',
@@ -268,8 +268,13 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
     cpdailyLeaveDetail(id: string, signal?: AbortSignal) {
       return cpdaily('leaves/' + encodeURIComponent(id), wire.cpdailyLeaveDetail, signal);
     },
-    cpdailyWithdrawLeave(id: string, signal?: AbortSignal) {
-      return cpdaily('leaves/' + encodeURIComponent(id) + '/withdraw', wire.cpdailyActionReceipt, signal, { confirmed: true });
+    async cpdailyWithdrawLeave(id: string, signal?: AbortSignal) {
+      const receipt = await cpdaily('leaves/' + encodeURIComponent(id) + '/withdraw',
+        wire.cpdailyActionReceipt, signal, { confirmed: true });
+      if (receipt.id !== id || receipt.status !== 'WITHDRAWN') {
+        throw cpdailyFailure(502, 'CPDAILY_WRITE_UNKNOWN');
+      }
+      return receipt;
     },
     cpdailyReportLeave(id: string, input: PhonePosition, signal?: AbortSignal) {
       return cpdaily('leaves/' + encodeURIComponent(id) + '/report', wire.cpdailyActionReceipt, signal, {

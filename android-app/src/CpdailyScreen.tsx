@@ -13,11 +13,12 @@ import type {
   LeaveFormSnapshot,
 } from './contracts';
 import { restoreLeaveForm } from './contracts';
+import { openLink } from './DetailScreen';
 import {
   CpdailyCcPickerModal,
   CpdailyTimePickerModal,
   openCpdailyApp,
-  openCpdailyLeaveHome,
+  openCpdailyLeaveApp,
 } from './CpdailyWidgets';
 import { AppError } from './network';
 import { ccPersonLabel, formatLeaveDuration, leaveApproverId, leaveReasonShortcuts, selectLeaveType } from './cpdailyPresentation';
@@ -122,14 +123,14 @@ export function CpdailyScreen({ api, section, entry, signed, studentId, authoriz
         if (entry?.kind === 'DRAFT') onDraftSubmitted?.(entry);
         setForm(restoreLeaveForm());
         setRoute({ kind: 'detail', id: receipt.id, receipt });
-      }} records={home} />
+      }} records={home} /> : focusedLeave && route.kind === 'detail'
+      ? <LeaveDetail key={route.id} api={api} id={route.id} receipt={route.receipt} reconnect={reconnect} onWithdrawn={home} />
       : <ScrollView key={login ? 'login' : route.kind + revision} contentContainerStyle={[styles.content, { gap: 12, paddingBottom: 36 }]}
       keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
       {!signed ? <StatusBox title="请先登录青途" action={{ title: '去登录', run: authorize }} />
         : login ? <CpdailyAuthPanel api={api} studentId={studentId} onConnected={() => { setLogin(false); setRevision(v => v + 1); }} />
         : route.kind === 'report' ? <ReportCenter api={api} reconnect={reconnect}
           openDetail={id => setRoute({ kind: 'detail', id, fromReport: true })} backToList={home} />
-        : route.kind === 'detail' ? <LeaveDetail api={api} id={route.id} receipt={route.receipt} reconnect={reconnect} onWithdrawn={home} />
         : route.kind === 'task' ? <CheckinDetail api={api} channel={route.channel} task={route.task} reconnect={reconnect} />
         : section === 'leave' ? <Leaves api={api} reconnect={reconnect}
           report={() => setRoute({ kind: 'report' })}
@@ -179,8 +180,8 @@ function Leaves({ api, reconnect, report, open, initialPending }: PageProps & {
   const resource = useCampusRead(true, load);
   useRefreshOnReturn(resource.retry);
   return <>
-    <Button title="打开今日校园请假主页" icon="open-outline" quiet
-      testID="cpdaily-open-official-leave-home" onPress={() => void openCpdailyLeaveHome()} />
+    <Button title="打开今日校园 App" icon="open-outline" quiet
+      testID="cpdaily-open-official-leave-home" onPress={() => void openCpdailyLeaveApp()} />
     <Result resource={resource} reconnect={reconnect}>{data => {
     const rows = filter === 'pending' ? data.rows.filter(row => row.status === '1') : data.rows;
     const activeReportCount = data.rows.filter(r => r.status === '3').length;
@@ -194,17 +195,22 @@ function Leaves({ api, reconnect, report, open, initialPending }: PageProps & {
       <Panel>
         <SegmentedTabs items={[{ id: 'all', label: '全部记录' }, { id: 'pending', label: '待审批' }]}
           value={filter} onChange={value => { setFilter(value); setPage(1); }} />
-        {rows.length ? rows.map(row => <Pressable key={row.id} accessibilityRole="button"
-          style={s.recordRow} onPress={() => open(row.id)}>
-          <View style={s.rowBetween}>
-            <Text style={c.label}>{row.type || '请假申请'}</Text>
-            {!!row.submittedAt && <Text style={styles.subtitle}>{row.submittedAt}</Text>}
+        {rows.length ? rows.map(row => <View key={row.id} style={s.recordRow}>
+          <Pressable accessibilityRole="button" onPress={() => open(row.id)} style={s.recordInfo}>
+            <View style={s.rowBetween}>
+              <Text style={c.label}>{row.type || '请假申请'}</Text>
+              {!!row.submittedAt && <Text style={styles.subtitle}>{row.submittedAt}</Text>}
+            </View>
+            <Text style={styles.subtitle}>请假时间 {row.start} 至 {row.end}</Text>
+            {!!row.actualPeriod && <Text style={styles.subtitle}>实际休假时间 {row.actualPeriod}</Text>}
+            <Text style={styles.subtitle}>{leaveStatus(row.status)}</Text>
+          </Pressable>
+          <View style={c.row}>
+            <Button title="查看审批进度" quiet onPress={() => open(row.id)} />
+            {row.status === '1' && <Button title="撤回请假" icon="arrow-undo-outline" quiet
+              testID={`cpdaily-withdraw-entry-${row.id}`} onPress={() => open(row.id)} />}
           </View>
-          <Text style={styles.subtitle}>请假时间 {row.start} 至 {row.end}</Text>
-          {!!row.actualPeriod && <Text style={styles.subtitle}>实际休假时间 {row.actualPeriod}</Text>}
-          <Text style={styles.subtitle}>{leaveStatus(row.status)}</Text>
-          <Text style={styles.subtitle}>查看审批进度</Text>
-        </Pressable>) : <Text style={styles.subtitle}>{filter === 'pending'
+        </View>) : <Text style={styles.subtitle}>{filter === 'pending'
           ? (data.more || page > 1 ? '本页暂无待审批假条' : '暂无待审批假条') : '暂无请假记录'}</Text>}
       </Panel>
       {(page > 1 || data.more) && <View style={c.row}>
@@ -296,27 +302,59 @@ function LeaveDetail({ api, id, receipt, reconnect, onWithdrawn }: PageProps & {
   useRefreshOnReturn(resource.retry);
 
   const [tab, setTab] = useState<'info' | 'verification'>('info');
+  const live = resource.state.type === 'ready' ? resource.state.data : undefined;
+  const shareUrl = live?.shareUrl;
+  const current = live ?? (resource.state.type === 'loading' && receipt?.verification === 'VERIFIED' ? receipt.detail : undefined);
+  const openOfficial = () => { void openCpdailyLeaveApp(); };
+  const requestWithdrawal = () => {
+    if (!live) return;
+    if (!live.canWithdraw) {
+      Alert.alert('当前无法在青途撤回', '学校接口未返回可撤回权限，请在今日校园核对这张假条。', [
+        { text: '关闭', style: 'cancel' },
+        { text: '打开今日校园', onPress: openOfficial },
+      ]);
+      return;
+    }
+    Alert.alert('确认撤回该请假单？', '撤回后该条待审批假条将从今日校园删除。', [
+      { text: '取消', style: 'cancel' },
+      {
+        text: '确认撤回',
+        style: 'destructive',
+        onPress: () => void run(async signal => {
+          await api.cpdailyWithdrawLeave(id, signal);
+          if (signal.aborted) return;
+          Alert.alert('已撤回请假单');
+          onWithdrawn();
+        }, err => {
+          if (err instanceof AppError && err.kind === 'binding') reconnect();
+          return errorMessage(err);
+        }),
+      },
+    ]);
+  };
   const content = (data: NonNullable<Receipt['detail']>) => <>
-    {receipt && <StatusBox title="请假申请已提交">假条编号 {data.leave.id}</StatusBox>}
     <SegmentedTabs items={[{ id: 'info', label: '请假信息' }, { id: 'verification', label: '核验二维码' }]}
       value={tab} onChange={setTab} />
     {tab === 'verification' ? <View testID="cpdaily-verification"><Panel>
       <Text style={c.label}>学校暂未提供可用核验入口</Text>
-      <Button title="打开今日校园" quiet onPress={() => void openCpdailyApp()} />
+      <Button title="去今日校园 App 核验" quiet onPress={openOfficial} />
     </Panel></View> : <>
-    <View style={s.leaveStatusBanner}>
-      {data.leave.status === '4' && <Text style={s.leaveStatusText}>审批已通过</Text>}
+    <View style={[s.leaveStatusBanner, data.leave.status === '1' && s.leavePendingBanner,
+      data.leave.status === '4' && s.leaveCompletedBanner]}>
+      <Text style={styles.subtitle}>青途 · 今日校园同步</Text>
       <Text accessibilityRole="header" style={s.leaveStatusText}>{leaveStatus(data.leave.status)}</Text>
+      {receipt && data.leave.status === '1' && <Text style={styles.subtitle}>申请已提交，等待审批</Text>}
+      {data.leave.status === '4' && <Text style={styles.subtitle}>审批已通过</Text>}
+      {data.leave.start && data.leave.end ? <Text style={styles.subtitle}>{data.leave.start} 至 {data.leave.end}</Text> : null}
     </View>
-    {data.leave.status === '1' && <Button title="前往今日校园请假主页" icon="open-outline" quiet
-      onPress={() => void openCpdailyLeaveHome()} />}
     <Panel>
-      <InfoRow label="假条编号" value={data.leave.id} />
+      <Text accessibilityRole="header" style={c.label}>假条概况</Text>
       <InfoRow label="请假类型" value={data.leave.type || '学校未提供'} />
       <InfoRow label="需要离校" value={data.out ? '是' : '否'} />
       <InfoRow label="销假规则" value={data.autoReport || data.reportRule === 'AUTO' ? '不离校假条到期自动销假'
         : data.reportRule === 'SELF' ? '本人办理销假' : data.reportRule === 'APPROVAL' ? '销假需审批' : '学校暂未提供'} />
       {!!data.leave.actualPeriod && <InfoRow label="实际休假时间" value={data.leave.actualPeriod} />}
+      <InfoRow label="假条编号" value={data.leave.id} />
     </Panel>
     <Panel>
       <Text accessibilityRole="header" style={c.label}>我的请假申请</Text>
@@ -347,32 +385,6 @@ function LeaveDetail({ api, id, receipt, reconnect, onWithdrawn }: PageProps & {
         <Text style={styles.subtitle}>学校暂未返回审批记录</Text>}
     </Panel>
 
-    {data.leave.status === '1' && data.canWithdraw && (
-      <Button
-        title="撤回并删除请假单"
-        quiet
-        busy={busy}
-        disabled={busy}
-        onPress={() => Alert.alert('确认撤回该请假单？', '撤回后该条待审批假条将从今日校园删除。', [
-          { text: '取消', style: 'cancel' },
-          {
-            text: '确认撤回',
-            style: 'destructive',
-            onPress: () => void run(async signal => {
-              await api.cpdailyWithdrawLeave(id, signal);
-              if (!signal.aborted) {
-                Alert.alert('已撤回请假单');
-                onWithdrawn();
-              }
-            }, err => {
-              if (err instanceof AppError && err.kind === 'binding') reconnect();
-              return errorMessage(err);
-            }),
-          },
-        ])}
-      />
-    )}
-
     {data.leave.status === '3' && <>
       {data.autoReport && <InfoRow label="自动销假规则" value="学校配置为不离校假条到期自动销假；如需提前手动销假也可在下方办理。" />}
       {data.reportPlaces.length > 0 && <InfoRow label="学校销假围栏" value={data.reportPlaces.join('、')} />}
@@ -399,17 +411,36 @@ function LeaveDetail({ api, id, receipt, reconnect, onWithdrawn }: PageProps & {
       </View>
     </>}
 
-    {!!problem && <StatusBox title="操作提示">{problem}</StatusBox>}
     <Button title="刷新状态" quiet onPress={resource.retry} />
     </>}
   </>;
-  if (resource.state.type === 'ready') return content(resource.state.data);
-  if (receipt?.detail) return content(receipt.detail);
-  return <>
-    {receipt && <StatusBox title="假条待核对"
-      action={{ title: '重新核对', run: resource.retry }}>学校已返回假条编号 {receipt.id}，详情尚待核对。</StatusBox>}
-    <Result resource={resource} reconnect={reconnect}>{content}</Result>
-  </>;
+  return <View style={c.grow}>
+    <ScrollView contentContainerStyle={[styles.content, { gap: 12, paddingBottom: 24 }]}>
+      {current ? content(current) : <>
+        {receipt && resource.state.type === 'loading' && <StatusBox title="假条待核对">
+          学校已返回假条编号，正在核对审批状态。
+        </StatusBox>}
+        <Result resource={resource} reconnect={reconnect}>{content}</Result>
+      </>}
+    </ScrollView>
+    <View style={s.leaveActions}>
+      {!!problem && <Text accessibilityLiveRegion="polite" style={styles.subtitle}>{problem}</Text>}
+      <View style={s.leaveActionRow}>
+        {current?.leave.status === '1' && <View style={s.leaveAction}>
+          <Button title="撤回请假" icon="arrow-undo-outline" quiet busy={busy} disabled={busy || !live}
+            testID="cpdaily-withdraw-leave" onPress={requestWithdrawal} />
+        </View>}
+        {shareUrl && <View style={s.leaveAction}>
+          <Button title="打开官方假条" icon="document-text-outline" onPress={() => void openLink(shareUrl)}
+            testID="cpdaily-open-shared-leave" />
+        </View>}
+        <View style={s.leaveAction}>
+          <Button title="打开今日校园 App" icon="open-outline" quiet onPress={openOfficial}
+            testID="cpdaily-official-screenshot" />
+        </View>
+      </View>
+    </View>
+  </View>;
 }
 
 
@@ -980,10 +1011,16 @@ function useRefreshOnReturn(refresh: () => void) {
 }
 
 const s = StyleSheet.create({
-  leaveStatusBanner: { minHeight: 96, alignItems: 'center', justifyContent: 'center', gap: 5,
-    borderRadius: 14, backgroundColor: colors.forest },
-  leaveStatusText: { color: colors.white, fontSize: 18, fontWeight: '700' },
-  recordRow: { gap: 6, paddingVertical: 14, borderColor: colors.line, borderTopWidth: StyleSheet.hairlineWidth },
+  leaveStatusBanner: { padding: 16, gap: 6, borderRadius: 16, backgroundColor: colors.mint },
+  leavePendingBanner: { backgroundColor: colors.amberSoft },
+  leaveCompletedBanner: { backgroundColor: colors.soft },
+  leaveStatusText: { color: colors.ink, fontSize: 23, fontWeight: '700' },
+  recordRow: { gap: 8, paddingVertical: 14, borderColor: colors.line, borderTopWidth: StyleSheet.hairlineWidth },
+  recordInfo: { gap: 5 },
+  leaveActions: { gap: 8, paddingHorizontal: 12, paddingVertical: 8, backgroundColor: colors.white,
+    borderColor: colors.line, borderTopWidth: StyleSheet.hairlineWidth },
+  leaveActionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  leaveAction: { flexGrow: 1, flexBasis: 136, minWidth: 0 },
   timelineStep: { flexDirection: 'row', gap: 10, paddingVertical: 7 },
   footer: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 10, backgroundColor: colors.white,
     borderColor: colors.line, borderTopWidth: StyleSheet.hairlineWidth },

@@ -352,6 +352,7 @@ export const cpdailyQrStatus = z.object({
   connected: z.boolean(),
 });
 const cpdailyId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+const cpdailyShareUrl = z.string().regex(/^https:\/\/aust\.campusphere\.net\/wec-counselor-leave-apps\/leave\/share\/index\.html\?id=[A-Za-z0-9_-]{1,64}&needApproval=[01]$/);
 const cpdailyLeave = z.object({
   id: cpdailyId, type: z.string(), status: z.string(), start: z.string(), end: z.string(), reason: z.string(),
   submittedAt: z.string().default(''), actualPeriod: z.string().default(''),
@@ -373,6 +374,7 @@ export const cpdailyLeaveDetail = z.object({
   ccNames: z.array(z.string()).default([]),
   canWithdraw: z.boolean().default(false),
   duration: z.string().default(''),
+  shareUrl: cpdailyShareUrl.nullish().catch(null),
 });
 export const cpdailyLeaveTypes = z.array(z.object({
   code: z.number().int(), name: z.string(), mustOut: z.boolean(), reasonMin: z.number().int(),
