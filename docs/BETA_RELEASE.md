@@ -251,3 +251,9 @@ Android Beta 14（2.1.0-beta.14，versionCode 17）已发布。备案 v2 签名�
 ## 2026-12-09 Beta 15 首页日程与今日校园授权
 
 生产 Java 和 Agent 从 `5dc22b1` 构建。Java 镜像为 `sha256:f30297878c8276ea2aba3d746a3c965b97e0e7d594b863d4e553f51ab426983d`，Agent 镜像为 `sha256:84b51ae2bd019409e944a08a48d92aa13c42ae44510cc72192d93a53b90b4273`。Java、Agent 和网关健康，已核对 Flyway V23 与授权表。公网学院接口返回 200，匿名撤回和扫码授权返回 401，内部撤回意图的 JSON 与 SSE 验证通过。数据库备份为 `/opt/aust-ai/backups/aust-ai-20261209T092343Z-dzRSMudB`，生产应用回滚快照为 `/opt/aust-ai/backups/cutover-beta15-HSgzZ3Ko`。
+
+## 2026-12-09 Beta 16 官方假条与撤回入口
+
+生产 Java 从 `258d8bc` 构建并切换到 `sha256:50a79ba23c353bcd9d9d42cab45947bbce6bc2dac87e23e72310584c0973c536`。已批准或已完成的本人假条可返回官方转发链接。Agent 镜像保持原版本，Agent 和网关随 Java 切换重新接入容器网络。三服务健康，数据库与 Flyway V23 保持可读。数据库备份为 `/opt/aust-ai/backups/aust-ai-20261209T121040Z-UKRwu48h`，应用回滚快照为 `/opt/aust-ai/backups/cutover-beta16-AnY7djVw`。
+
+Android Beta 16（`2.1.0-beta.16`，`versionCode 19`）已发布。应用显示待审假条的撤回入口，审批通过后提供官方假条网页和今日校园 App 两个入口。沿用包名 `dev.austai.campus` 与原备案证书。APK 大小 104,901,268 字节，SHA-256 `024073927260c16ceff68c3c8fb0a61636a0f5cafe935421b8927d1b16960a38`。新旧安装包分段请求均返回 206，新版公网完整下载及摘要复核通过。旧更新清单保存在 `/opt/aust-ai/backups/ota-beta16-OdP0aDJl`。真实校园假条打开、真实撤回和真机安装待验收。[Beta 16 公网安装包](https://43.143.94.32/updates/beta/qingtu-19-024073927260c16ceff68c3c8fb0a61636a0f5cafe935421b8927d1b16960a38.apk)
