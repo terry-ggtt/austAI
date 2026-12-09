@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { examStatus, officialExamStatus } from '../src/examPresentation';
+import { examStatus, officialExamStatus, upcomingExams } from '../src/examPresentation';
 import { createApi } from '../src/api';
 import { timetableRows } from '../src/timetableGrid';
 
@@ -21,6 +21,25 @@ test('official countdown handles seconds and keeps school completion authoritati
   assert.equal(officialExamStatus(official, false, Date.parse('2026-12-07T02:00:00Z')), '考试进行中');
   assert.equal(officialExamStatus(official, false, Date.parse('2026-12-07T03:20:00Z')), '时间已过 · 待教务确认');
   assert.equal(officialExamStatus(official, true, Date.parse('2026-12-06T15:00:00Z')), '已完成');
+});
+
+test('the home agenda orders upcoming exams and excludes the exact 72-hour boundary', () => {
+  const task = { courseCode: 'C-1', courseName: exam.name, date: exam.day,
+    examTaskId: '11', examType: 2, examTypeName: '期末', finished: false, lessonId: '21',
+    lessonNo: 'L-1', placeName: '教务考场', timeStart: '10:00:00', timeEnd: '11:20' };
+  const now = Date.parse('2026-12-07T00:00:00+08:00');
+  const manual = [
+    exam,
+    { ...exam, id: 'earlier', name: '另一门考试', start: '09:00' },
+    { ...exam, id: 'almost', day: '2026-12-09', start: '23:59', end: '23:59:59' },
+    { ...exam, id: 'boundary', day: '2026-12-10', start: '00:00' },
+    { ...exam, id: 'past', day: '2026-12-06' },
+    { ...exam, id: 'invalid', start: '待定' },
+  ];
+
+  const upcoming = upcomingExams([task, { ...task, examTaskId: '12', date: '2026-12-08', finished: true }], manual, now);
+  assert.deepEqual(upcoming.map(row => row.id), ['manual-earlier', 'official-11', 'manual-almost']);
+  assert.equal(upcoming[1].room, '教务考场');
 });
 
 test('weekly grid places distinct exams in an exact clock row without creating course occurrences', () => {

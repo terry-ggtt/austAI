@@ -24,8 +24,9 @@ import static org.mockito.Mockito.*;
 class CpdailyServiceTest {
     private final Clock clock = Clock.fixed(Instant.parse("2030-03-03T02:00:00Z"), ZoneOffset.UTC);
     private final CpdailyClient api = mock(CpdailyClient.class);
+    private final CpdailySessionStore store = mock(CpdailySessionStore.class);
     private final ObjectMapper json = new ObjectMapper();
-    private final CpdailyService service = new CpdailyService(api, clock);
+    private final CpdailyService service = new CpdailyService(api, clock, store);
     private final AuthenticatedUser user = user("synthetic-user", "synthetic-student");
     private final CpdailyClient.Session session = mock(CpdailyClient.Session.class);
 
@@ -47,6 +48,45 @@ class CpdailyServiceTest {
         service.disconnect(user);
         assertEquals("NOT_BOUND", service.status(user).status());
         assertEquals("CPDAILY_SESSION_REQUIRED", assertThrows(AuthFailure.class, () -> service.leaves(user, 1)).getMessage());
+    }
+
+    @Test
+    void persistedAuthorizationSurvivesRestartAndIsInvalidatedWhenSchoolRejectsIt() {
+        var generation = UUID.randomUUID();
+        var saved = new CpdailySessionStore.Saved(generation, clock.instant(), "synthetic-ciphertext");
+        when(store.enabled()).thenReturn(true);
+        when(store.save(user.id(), session, clock.instant())).thenReturn(generation);
+        service.login(user, new Login("synthetic-password"));
+        when(store.find(user.id())).thenReturn(saved);
+        when(store.restore(user.id(), saved, clock.instant())).thenReturn(session);
+        var restarted = new CpdailyService(api, clock, store);
+        var newLogin = new AuthenticatedUser(user.user(), UUID.randomUUID());
+        assertTrue(restarted.sessionStatus(newLogin).connected());
+        assertNull(restarted.sessionStatus(newLogin).expiresAt());
+        assertFalse(restarted.sessionStatus(user("other-user", "other-student")).connected());
+        when(api.leave(eq(session), eq("leave/stu/listOther"), any()))
+                .thenThrow(new AuthFailure(409, "CPDAILY_SESSION_REQUIRED"));
+        assertThrows(AuthFailure.class, () -> restarted.leaves(newLogin, 1));
+        verify(store).invalidate(user.id(), generation);
+        verify(api, times(1)).login(anyString(), anyString(), any());
+    }
+
+    @Test
+    void cookieSnapshotPreservesSecureScopeAndExpiryAcrossRestore() {
+        var client = new CpdailyClient(json);
+        var cookies = new java.net.CookieManager();
+        var origin = java.net.URI.create(CpdailyClient.ORIGIN);
+        var cookie = new java.net.HttpCookie("MOD_AUTH_CAS", "synthetic-cookie");
+        cookie.setSecure(true);
+        cookie.setHttpOnly(true);
+        cookie.setPath("/");
+        cookie.setMaxAge(3_600);
+        cookies.getCookieStore().add(origin, cookie);
+        var encoded = client.exportCookies(new CpdailyClient.Session(null, cookies), clock.instant());
+        var restored = client.restoreCookies(encoded, clock.instant().plusSeconds(1_800));
+        assertEquals(1_800, restored.cookies().getCookieStore().get(origin).getFirst().getMaxAge());
+        assertTrue(restored.cookies().getCookieStore().get(origin).getFirst().getSecure());
+        assertNull(client.restoreCookies(encoded, clock.instant().plusSeconds(3_600)));
     }
 
     @Test
@@ -437,7 +477,7 @@ class CpdailyServiceTest {
             @Override public Clock withZone(java.time.ZoneId zone) { return Clock.fixed(instant(), zone); }
             @Override public Instant instant() { return instant.get(); }
         };
-        var local = new CpdailyService(api, movable);
+        var local = new CpdailyService(api, movable, store);
         local.login(user, new Login("synthetic-password"));
         var preview = local.preview(user, sample());
         instant.set(clock.instant().plusSeconds(301));

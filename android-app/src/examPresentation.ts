@@ -1,9 +1,30 @@
+import type { ExamTask } from './contracts';
+
 export type Exam = { id: string; name: string; type: string; day: string; start: string; end: string; room: string };
 
 type ExamTimes = Pick<Exam, 'day' | 'start' | 'end'>;
 
 function campusTime(day: string, time: string) {
   return Date.parse(day + 'T' + (time.length === 5 ? time + ':00' : time) + '+08:00');
+}
+
+/** The home agenda shows exams starting in less than 72 hours, ordered by campus time. */
+export function upcomingExams(official: ExamTask[], manual: Exam[], now: number): Exam[] {
+  const school: Exam[] = official.filter(task => !task.finished).map(task => ({
+    id: 'official-' + task.examTaskId, name: task.courseName, type: task.examTypeName,
+    day: task.date, start: task.timeStart, end: task.timeEnd, room: task.placeName,
+  }));
+  const seen = new Set<string>();
+  return [...school, ...manual.map(exam => ({ ...exam, id: 'manual-' + exam.id }))]
+    .map(exam => ({ exam, start: campusTime(exam.day, exam.start), end: campusTime(exam.day, exam.end) }))
+    .filter(({ start, end }) => start >= now && start - now < 72 * 60 * 60_000 && end > start)
+    .sort((a, b) => a.start - b.start)
+    .flatMap(({ exam, start, end }) => {
+      const key = JSON.stringify([exam.name.trim(), start, end]);
+      if (seen.has(key)) return [];
+      seen.add(key);
+      return [exam];
+    });
 }
 
 export function officialExamStatus(exam: ExamTimes, finished: boolean, now: number) {

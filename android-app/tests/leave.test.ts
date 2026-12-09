@@ -49,6 +49,8 @@ test('uses the assistant draft with counselor, CC people, preview and explicitly
   const action = parsedChat.leave_action;
   assert.equal(chat.parse({ ...response, leave_action: { kind: 'REPORT' } }).leave_action?.kind, 'REPORT');
   assert.equal(chat.parse({ ...response, leave_action: { kind: 'CHECKIN' } }).leave_action?.kind, 'CHECKIN');
+  assert.deepEqual(chat.parse({ ...response, leave_action: { kind: 'RECORDS', pending_withdraw: true } }).leave_action,
+    { kind: 'RECORDS', pending_withdraw: true });
   assert.ok(action?.kind === 'DRAFT' && action.start && action.end && action.reason);
   assert.equal('approver_id' in action, false);
 
@@ -138,6 +140,21 @@ test('uses the assistant draft with counselor, CC people, preview and explicitly
   });
   assert.equal(reportRes.status, 'REPORTED');
   assert.equal(paths.length, 6);
+});
+
+test('withdraws the selected leave through a single confirmed request', async () => {
+  let requests = 0;
+  const api = createApi({ java: 'https://java.test', agent: 'https://agent.test' }, async (url, init) => {
+    requests += 1;
+    assert.equal(new URL(String(url)).pathname, '/api/v1/cpdaily/leaves/sample-1/withdraw');
+    assert.equal(init?.method, 'POST');
+    assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer synthetic-session');
+    assert.deepEqual(JSON.parse(String(init?.body)), { confirmed: true });
+    return Response.json({ id: 'sample-1', status: 'WITHDRAWN' });
+  });
+  api.setSession('synthetic-session');
+  assert.equal((await api.cpdailyWithdrawLeave('sample-1')).status, 'WITHDRAWN');
+  assert.equal(requests, 1);
 });
 
 test('selects school-provided leave types by intent and preserves a manual choice', () => {

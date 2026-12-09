@@ -3,7 +3,8 @@ import { ActivityIndicator, Image, Keyboard, RefreshControl, ScrollView, StyleSh
 import { MotionPressable, MotionSurface } from './motion';
 import type { CampusApi } from './api';
 import { campusDay, ReadError, sourceTime, useCampusRead } from './campusUi';
-import type { Activity, CourseOccurrence } from './contracts';
+import type { Activity, CourseOccurrence, ExamTask } from './contracts';
+import { upcomingExams, type Exam } from './examPresentation';
 import { HomeAiAssistant } from './HomeAiAssistant';
 import { coursePeriods, coursesForDay, homeActivityDetails, shortcutColumns } from './homePresentation';
 import { colors, Icon, IconButton, NoticeRow, StatusBox, styles } from './ui';
@@ -17,7 +18,8 @@ type Props = {
   activityCache: RetainedReadCache<Awaited<ReturnType<CampusApi['browseActivities']>>>;
   schedule: () => void; second: () => void; rooms: () => void; account: () => void; services: () => void; plan: () => void;
   leave: () => void; checkin: () => void;
-  courseDetail: (id: string) => void; activityDetail: (id: string) => void;
+  courseDetail: (row: CourseOccurrence) => void; activityDetail: (id: string) => void;
+  officialExams?: ExamTask[]; manualExams: Exam[]; openExams: () => void; refreshExams: () => void;
 };
 
 /** Format YYYY-MM-DD into concise Chinese date + weekday (e.g. "11月30日 · 周一"). */
@@ -29,7 +31,7 @@ function formatHeaderDate(day: string) {
 }
 
 /** Read the current timetable, activity page and public notices through their existing campus APIs. */
-export function HomeScreen({ api, campusScope, activityRevision, activityCache, refreshVersion, active, signed, ask, list, open, schedule, second, rooms, account, services, plan, leave, checkin, courseDetail, activityDetail }: Props) {
+export function HomeScreen({ api, campusScope, activityRevision, activityCache, refreshVersion, active, signed, ask, list, open, schedule, second, rooms, account, services, plan, leave, checkin, courseDetail, activityDetail, officialExams, manualExams, openExams, refreshExams }: Props) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!active) return;
@@ -65,13 +67,14 @@ export function HomeScreen({ api, campusScope, activityRevision, activityCache, 
   const { width, fontScale } = useWindowDimensions();
   const readNotices = useCallback((signal: AbortSignal) => api.notices({ collegeId: null, keyword: '' }, 0, 3, signal), [api]);
   const notices = useCampusRead(active, readNotices);
-  const readCourses = useCallback((signal: AbortSignal) => api.timetable(day, day, undefined, signal), [api, day, refreshVersion]);
-  const today = useCampusRead(active && signed, readCourses);
+  const readCourses = useCallback((signal: AbortSignal) => api.timetable(day, day, undefined, signal), [api, day]);
+  const today = useRetainedRead(active && signed, `${day}:${refreshVersion ?? 0}`, readCourses, ACTIVITY_REFRESH, campusScope);
   const readActivities = useCallback((signal: AbortSignal) =>
     api.browseActivities({ ...emptyActivityFilters, page: 1, category: '', status: 'ELIGIBLE' }, signal), [api]);
   const secondFeed = useRetainedRead(active && signed, activityBrowseKey(activityRevision, 'ELIGIBLE', 1, emptyActivityFilters),
     readActivities, ACTIVITY_REFRESH, campusScope, activityCache);
   const courses = today.state.type === 'ready' ? coursesForDay(today.state.data, day) : null;
+  const upcoming = signed ? upcomingExams(officialExams ?? [], manualExams, now) : [];
 
   const rows = courses?.state === 'ready' ? courses.rows : [];
   const subjects = new Set(rows.map(({course}) => course.courseName)).size;
@@ -100,8 +103,8 @@ export function HomeScreen({ api, campusScope, activityRevision, activityCache, 
   return <View style={styles.root}>
     <ScrollView style={s.scrollViewport} contentContainerStyle={s.feed} showsVerticalScrollIndicator={false} testID="home-screen"
       onScrollBeginDrag={scrollActivity} onScroll={scrollActivity} scrollEventThrottle={64}
-      refreshControl={<RefreshControl refreshing={notices.state.type === 'loading' || secondFeed.refreshing}
-        onRefresh={() => { notices.retry(); today.retry(); secondFeed.retry(); }} colors={[colors.forest]} />}>
+      refreshControl={<RefreshControl refreshing={notices.state.type === 'loading' || today.refreshing || secondFeed.refreshing}
+        onRefresh={() => { notices.retry(); today.retry(); secondFeed.retry(); if (signed) refreshExams(); }} colors={[colors.forest]} />}>
 
       {/* Minimalist Editorial Top Header */}
       <View style={s.bar}>
@@ -132,8 +135,27 @@ export function HomeScreen({ api, campusScope, activityRevision, activityCache, 
             detail="请在完整课表中查看同步状态。" onPress={schedule} action="去查看" />
           : courses?.state === 'ready' && (courses.rows.length ? <View style={s.courseCard}>
             {courses.rows.map((row, index) => <TodayCourse key={row.id} row={row} index={index} now={now} open={courseDetail} />)}
-          </View> : <HomeState icon="sunny-outline" title="今天没有课程安排"
-            detail="自由支配的一天，适合自习或探索二课活动。" />)}
+          </View> : <HomeState icon="sunny-outline" title="今天没有课程安排" />)}
+        {upcoming.length > 0 && <>
+          <View style={s.sectionHeading}>
+            <Text accessibilityRole="header" style={styles.sectionTitle}>近期考试</Text>
+            <SectionAction label="全部考试" open={openExams} />
+          </View>
+          <View style={s.courseCard} testID="home-upcoming-exams">
+            {upcoming.map((exam, index) => <MotionPressable key={exam.id} accessibilityRole="button" onPress={openExams}
+              style={[s.course, index > 0 && s.courseDivider, { backgroundColor: colors.violetSoft }]}>
+              <View style={s.courseClock}>
+                <Text style={s.start}>{exam.day.slice(5).replace('-', '/')}</Text>
+              </View>
+              <View style={[s.courseRail, { backgroundColor: colors.violet }]} />
+              <View style={s.courseCopy}>
+                <Text style={s.courseName}>{exam.name}</Text>
+                <Text style={styles.subtitle}>{[exam.type, exam.start.slice(0, 5) + '–' + exam.end.slice(0, 5), exam.room || '地点待确认'].filter(Boolean).join(' · ')}</Text>
+              </View>
+              <Icon name="chevron-forward" size={15} color={colors.muted} />
+            </MotionPressable>)}
+          </View>
+        </>}
       </MotionSurface>
 
       {/* Compact Editorial Quick-Access Bento Dock */}
@@ -224,7 +246,7 @@ function HomeState({ icon = 'information-circle-outline', title, detail, busy, a
 const dotAccents = [colors.forest, colors.teal, colors.violet];
 
 /** Render a timed course row inside the unified Today's Agenda card. */
-function TodayCourse({ row, index, now, open }: { now: number; row: CourseOccurrence; index: number; open: (id: string) => void }) {
+function TodayCourse({ row, index, now, open }: { now: number; row: CourseOccurrence; index: number; open: (row: CourseOccurrence) => void }) {
   const { course } = row;
   const periods = coursePeriods(row);
   const tint = Array.from(course.courseName).reduce((hash, ch) => (hash * 31 + ch.charCodeAt(0)) >>> 0, 0) % dotAccents.length;
@@ -233,7 +255,7 @@ function TodayCourse({ row, index, now, open }: { now: number; row: CourseOccurr
   const end = Date.parse(`${course.date}T${course.endTime}+08:00`);
   const minutes = Math.ceil((start - now) / 60000);
   const status = now >= end ? '已结束' : now >= start ? '正在上课' : minutes <= 30 ? `${minutes}分钟后开始` : '尚未开始';
-  return <MotionPressable accessibilityRole="button" onPress={() => open(String(row.id))} testID={`home-course-${row.id}`}
+  return <MotionPressable accessibilityRole="button" onPress={() => open(row)} testID={`home-course-${row.id}`}
     style={[s.course, index > 0 && s.courseDivider, {backgroundColor: [colors.soft, colors.mint, colors.violetSoft][tint]}]} scaleTo={0.985}>
     <View style={s.courseClock}>
       <Text style={s.start}>{course.startTime.slice(0, 5)}</Text>

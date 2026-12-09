@@ -9,6 +9,7 @@ import javax.crypto.Cipher;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.CookieManager;
+import java.net.HttpCookie;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
@@ -20,6 +21,7 @@ import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.spec.X509EncodedKeySpec;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.*;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -46,8 +48,39 @@ class CpdailyClient {
     }
 
     record Session(HttpClient http, CookieManager cookies) {}
+    private record StoredCookie(String name, String value, String domain, String path, int version,
+                                boolean secure, boolean httpOnly, Long expiresAt) {}
     record QrChallenge(Session session, String qrId, String referer, String imageBase64) {}
     record QrPollResult(int status, String redirectUrl) {}
+
+    String exportCookies(Session session, Instant now) {
+        var cookies = session.cookies().getCookieStore().get(URI.create(ORIGIN)).stream()
+                .filter(cookie -> !cookie.hasExpired())
+                .map(cookie -> new StoredCookie(cookie.getName(), cookie.getValue(), cookie.getDomain(), cookie.getPath(),
+                        cookie.getVersion(), cookie.getSecure(), cookie.isHttpOnly(), cookie.getMaxAge() < 0 ? null :
+                        now.plusSeconds(Math.min(cookie.getMaxAge(), Duration.ofDays(36_500).toSeconds())).getEpochSecond()))
+                .toList();
+        return json.writeValueAsString(cookies);
+    }
+
+    Session restoreCookies(String encoded, Instant now) {
+        var manager = new CookieManager();
+        var origin = URI.create(ORIGIN);
+        for (var saved : json.readValue(encoded, StoredCookie[].class)) {
+            if (saved.expiresAt() != null && saved.expiresAt() <= now.getEpochSecond()) continue;
+            var cookie = new HttpCookie(saved.name(), saved.value());
+            cookie.setDomain(saved.domain());
+            cookie.setPath(saved.path());
+            cookie.setVersion(saved.version());
+            cookie.setSecure(saved.secure());
+            cookie.setHttpOnly(saved.httpOnly());
+            if (saved.expiresAt() != null) cookie.setMaxAge(saved.expiresAt() - now.getEpochSecond());
+            manager.getCookieStore().add(origin, cookie);
+        }
+        if (manager.getCookieStore().get(origin).stream().noneMatch(cookie -> cookie.getName().equals("MOD_AUTH_CAS"))) return null;
+        return new Session(HttpClient.newBuilder().cookieHandler(manager)
+                .connectTimeout(TIMEOUT).followRedirects(HttpClient.Redirect.NEVER).build(), manager);
+    }
 
     Session login(String studentId, String password, UUID device) {
         var cookies = new CookieManager();

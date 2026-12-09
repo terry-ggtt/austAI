@@ -233,10 +233,14 @@ def test_report_fetches_owned_leaves_and_does_not_prefill_a_position():
 def test_unauthenticated_report_and_ambiguous_time_stay_safe_without_java_writes():
     settings = Settings(_env_file=None, java_base_url="http://java.test", llm_provider="disabled")
     with TestClient(create_app(settings, java_transport=httpx.MockTransport(no_java))) as client:
-        for question, kind in (("帮我销假", "REPORT"), ("看看我的请假审批状态", "RECORDS"), ("今天有查寝吗", "CHECKIN")):
+        for question, kind in (("帮我销假", "REPORT"), ("看看我的请假审批状态", "RECORDS"),
+                               ("今天有查寝吗", "CHECKIN"), ("帮我撤销刚才的请假单", "RECORDS"),
+                               ("取消请假单", "RECORDS")):
             reply = client.post(API, json={"question": question}).json()
             assert reply["outcome"] == "ACTION"
             assert reply["leave_action"]["kind"] == kind
+            if "撤销" in question or "取消" in question:
+                assert reply["leave_action"]["pending_withdraw"] is True
         reply = client.post(API, json={"question": "帮我明天上午申请请假"}).json()
         assert reply["leave_action"]["kind"] == "DRAFT"
         assert reply["leave_action"]["start"] is None and reply["leave_action"]["end"] is None

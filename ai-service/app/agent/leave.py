@@ -25,6 +25,7 @@ from app.schemas import (
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 CANCEL_LEAVE = re.compile(r"^(?:取消|放弃|关闭|退出)(?:当前|这次)?请假(?:草稿|单)?[。！! ]*$|^不请假了[。！! ]*$")
+WITHDRAW_LEAVE = re.compile(r"(?:撤回|撤销|取消|删除).{0,18}(?:请假|假条)|(?:请假|假条).{0,18}(?:撤回|撤销|取消|删除)")
 FINISH_LEAVE = re.compile(r"^结束请假草稿 #([0-9a-f-]{36}) #([0-9a-f-]{36})$")
 RESTART_LEAVE = re.compile(r"(?:重新|再|另|新).{0,4}(?:请假|假条)|(?:新建|新开).{0,6}(?:请假|假条)")
 CHECKIN = re.compile(r"查寝|晚归签到|宿舍签到|宿管查寝")
@@ -136,6 +137,10 @@ class _JavaCheckinDays(BaseModel):
 
 def route(question: str, prior_leave: dict | None = None) -> str | None:
     text = question.strip()
+    if CANCEL_LEAVE.search(text) and ("草稿" in text or "假单" not in text and prior_leave and prior_leave.get("active")):
+        return "CANCEL"
+    if WITHDRAW_LEAVE.search(text) and "草稿" not in text:
+        return "WITHDRAW"
     if CANCEL_LEAVE.search(text):
         return "CANCEL"
     if FINISH_LEAVE.fullmatch(text):
@@ -385,6 +390,15 @@ async def action(
             [],
             None,
             "CHAT",
+        )
+
+    if kind == "WITHDRAW":
+        return (
+            LeaveRecordsAction(kind="RECORDS", pending_withdraw=True),
+            "打开待审批假条，选择要撤销的申请。请核对假条和审批状态，再点击确认撤回。",
+            [],
+            None,
+            "ACTION",
         )
 
     if kind == "CHECKIN":

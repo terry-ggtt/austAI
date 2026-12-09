@@ -130,16 +130,16 @@ Android `SecondClassPortal` 使用官方 HTTPS origin 的 HTML bootstrap，在�
 
 ## 今日校园请假与查寝
 
-Java 路由前缀 `/api/v1/cpdaily`，全部使用本人青途应用会话。今日校园 IAP 与教务、二课分别独立授权，`GET /api/v1/integrations/status` 同时返回 `cpdaily` 连接状态。Java 支持学工号统一身份认证密码登录与今日校园 App 官方扫码免密登录，校验返回学号与当前青途身份一致后按应用会话隔离复用 Cookie，两小时后重新授权。Cookie 与密码不持久化，也不返回 App。
+Java 路由前缀 `/api/v1/cpdaily`，全部使用本人青途应用会话。今日校园 IAP 与教务、二课分别独立授权，`GET /api/v1/integrations/status` 同时返回 `cpdaily` 连接状态。密码登录和官方扫码都核验学校及当前青途学号。有配置 `AUST_SECOND_CLASSROOM_TOKEN_KEY` 的实例用独立的加密上下文按用户持久化校园 Cookie，青途重新登录或 Java 重启后可以复用。今日校园会话到期、被校方拒绝或用户解除授权后需重新授权。未配置加密密钥的本地实例继续使用两小时内存会话。密码只用于当次登录，Cookie 与密码均不返回 App。
 
 |方法|后缀|行为|
 |---|---|---|
-|GET / POST / DELETE|`/session`|读取授权状态、密码授权或清除本次应用会话关联的今日校园授权|
+|GET / POST / DELETE|`/session`|读取授权状态、密码授权或清除当前用户的今日校园授权|
 |POST|`/session/qrcode`、`/session/qrcode/{qrId}`|发起今日校园官方二维码会话并轮询扫码确认，核验本人学号后绑定会话|
 |GET|`/leaves?page=1`|每页 20 条假条，继续分页以学校总数为准|
 |GET|`/leaves/unreported`|本人审批已通过待销假的假条列表和校方围栏名称|
 |GET|`/leaves/{id}`|假条状态、是否离校、目的地、抄送人、是否可撤回、销假提示和校方围栏。扩展 `reportRule`、`submittedAt`、`actualPeriod`、`approvalTimeline`、`applyLocation`、`disclaimer`、`dormitory`|
-|POST|`/leaves/{id}/withdraw`|撤回并删除本人尚在审批中的假条（需显式 `confirmed: true`）|
+|POST|`/leaves/{id}/withdraw`|撤回并删除本人尚在审批中的假条（需显式 `confirmed: true`）。成功须收到匹配假条 ID 的学校回执，结果未知时不自动重试|
 |POST|`/leaves/{id}/report`|用户确认后采集手机 WGS84 坐标，核验假条归属及校方 BD-09 围栏后提交销假|
 |GET|`/leave-types`|学校开启的假种、是否必离校、事由最少字数和附件上限|
 |GET|`/leave-form-rules?type=14`|所选假种的 `maxAttachments`、`attachmentRequired`、`chooseAttendance`、`locationRequired`、`officialReason`。学校 H5 将 `enableAttach=1` 用作附件必填标记|

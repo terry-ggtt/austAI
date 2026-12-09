@@ -15,14 +15,13 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { createApi, errorMessage, type CampusApi } from './src/api';
 import { HomeAiAssistant } from './src/HomeAiAssistant';
 import { ExamsScreen, useExams } from './src/ExamsScreen';
-import { useRemote } from './src/useRemote';
-import { ACTIVITY_REFRESH, useRetainedRead } from './src/useRetainedRead';
+import { ACTIVITY_REFRESH, DIRECTORY_REFRESH, useRetainedRead } from './src/useRetainedRead';
 import { RetainedReadCache } from './src/retainedReadCache';
 import { GradeCenter } from './src/GradeCenter';
 import { AccountScreen } from './src/AccountScreen';
 import { ActivitiesScreen, ActivityDetail } from './src/ActivitiesScreen';
 import { ChatScreen, newConversationId } from './src/ChatScreen';
-import type { CampusCard, LeaveAction, LeaveDraftAction, LeaveFormSnapshot, Login } from './src/contracts';
+import type { CampusCard, CourseOccurrence, LeaveAction, LeaveDraftAction, LeaveFormSnapshot, Login } from './src/contracts';
 import { canEnroll } from './src/activityPresentation';
 import { CampusCardDetail, CampusServices, ClassroomBrowser, ClassroomDirectory, TrainingCourse, TrainingPlan } from './src/CampusBrowse';
 import { DetailScreen } from './src/DetailScreen';
@@ -48,7 +47,8 @@ const destinations = [
 type Tab = typeof destinations[number]['id'] | 'chat';
 type Overlay = { kind: 'notices' | 'rooms' | 'services' | 'plan' | 'assistant-history' | 'second-portal' | 'second-qr-scanner' } | { kind: 'notice'; id: number }
   | { kind: 'cpdaily'; section: CpdailySection; action?: LeaveAction }
-  | { kind: 'course' | 'plan-course'; id: string } | { kind: 'activity'; id: string; allowEnrollment?: boolean }
+  | { kind: 'course'; id: string; preview?: CourseOccurrence; scope?: unknown } | { kind: 'plan-course'; id: string }
+  | { kind: 'activity'; id: string; allowEnrollment?: boolean }
   | { kind: 'campus-card'; card: CampusCard }
   | { kind: 'room-building'; building: { id: string; name: string; campus: string } };
 
@@ -136,13 +136,6 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
     if (chatId) leaveForm.current = { chatId, snapshot };
   }, [chatId]);
   const project = academicProject?.access === access ? academicProject?.id : undefined;
-  const loadSemesters = useCallback(async (signal: AbortSignal) => ({
-    access, project, data: await api.semesters(project, signal),
-  }), [api, access, project]);
-  const academicPage = tab === 'exams' || tab === 'grades' || tab === 'schedule';
-  const semesterCatalog = useRemote(!!access && academicPage && auth == null, loadSemesters);
-  const catalog = semesterCatalog.state.type === 'ready' && semesterCatalog.state.data.access === access
-    && semesterCatalog.state.data.project === project ? semesterCatalog.state.data.data : undefined;
   const chatOrigin = useRef<Exclude<Tab, 'chat'>>('home');
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [assistantDocked, setAssistantDocked] = useState(false);
@@ -159,9 +152,27 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
   const activityVisible = !credential && checked && current?.kind === 'activity';
   const detailRoute = current?.kind === 'activity' ? current : lastActivity;
   const servicesVisible = !credential && checked && current?.kind === 'services';
-  const campusScope = useMemo(() => ({ api, revision, bindingRevision }), [api, revision, bindingRevision]);
-  const activityCache = useMemo(() => new RetainedReadCache<Awaited<ReturnType<CampusApi['browseActivities']>>>(),
-    [campusScope]);
+  const campusScope = useMemo(() => ({ api, access, revision, bindingRevision }), [api, access, revision, bindingRevision]);
+  const showExams = !!access && !masked && (tab === 'home' || tab === 'exams');
+  const academicPage = showExams || (!!access && !masked && tab === 'grades');
+  const loadSemesters = useCallback((signal: AbortSignal) => api.semesters(project, signal), [api, project]);
+  const semesterCatalog = useRetainedRead(academicPage, project ?? '', loadSemesters, DIRECTORY_REFRESH, campusScope);
+  const catalog = semesterCatalog.state.type === 'ready' ? semesterCatalog.state.data : undefined;
+  const semester = catalog?.currentSemesterId;
+  const loadExams = useCallback((signal: AbortSignal, manual: boolean) =>
+    api.examSchedule(semester!, project, manual, signal), [api, project, semester]);
+  const officialExams = useRetainedRead(showExams && !!semester, JSON.stringify([project, semester]),
+    loadExams, ACTIVITY_REFRESH, campusScope);
+  const examState = officialExams.state;
+  const retryCatalog = semesterCatalog.retry;
+  useEffect(() => {
+    if (examState.type === 'error' && examState.kind === 'selection') retryCatalog();
+  }, [examState, retryCatalog]);
+  const refreshExams = () => {
+    if (!semester) retryCatalog();
+    if (semester) officialExams.retry();
+  };
+  const activityCache = useMemo(() => new RetainedReadCache<Awaited<ReturnType<CampusApi['browseActivities']>>>(), [campusScope]);
   const campusBinding = useRetainedRead(!!session && !masked && (tab === 'activities' || tab === 'account'),
     'integrations', api.integrations, ACTIVITY_REFRESH, campusScope);
 
@@ -209,9 +220,8 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
   /** Persist the current chat ID alongside its verified application token. */
   useEffect(() => {
     if (!session) return;
-    const { accessToken, chatId, user, verifiedAt } = session;
-    void SecureStore.setItemAsync(api.sessionStorageKey,
-      JSON.stringify({ accessToken, chatId, ownerId: user.id, verifiedAt })).catch(() => {});
+    const { accessToken, chatId } = session;
+    void SecureStore.setItemAsync(api.sessionStorageKey, JSON.stringify({ accessToken, chatId })).catch(() => {});
   }, [api, session]);
 
   const push = (route: Overlay) => {
@@ -220,7 +230,8 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
     setStack(previous => [...previous, route]);
   };
   const back = () => setStack(previous => previous.slice(0, -1));
-  const openCourse = useCallback((id: string) => setStack(previous => [...previous, { kind: 'course', id }]), []);
+  const openCourse = useCallback((preview: CourseOccurrence) => setStack(previous =>
+    [...previous, { kind: 'course', id: String(preview.id), preview, scope: campusScope }]), [campusScope]);
   const dockAssistant = useCallback(() => {
     setAssistantDocked(true);
     if (launcherIdle.current) clearTimeout(launcherIdle.current);
@@ -338,7 +349,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
       </StatusBox>
       <IconButton name="log-out-outline" label="退出并清除课表" onPress={clearSession} />
     </View>
-    <TimetableScreen api={api} active signed offline cache={timetableCache} owner={offlineOwner}
+    <TimetableScreen api={api} active signed offline cache={timetableCache} changed={() => {}} owner={offlineOwner}
       exams={[]} authorize={() => {}} open={() => {}} />
   </View>;
 
@@ -351,10 +362,12 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
             schedule={() => navigate('schedule')} second={() => navigate('activities')} rooms={() => push({ kind: 'rooms' })}
             services={() => push({ kind: 'services' })} plan={() => push({ kind: 'plan' })}
             leave={() => push({ kind: 'cpdaily', section: 'leave' })} checkin={() => push({ kind: 'cpdaily', section: 'checkin' })}
-            account={account} courseDetail={openCourse} activityDetail={id => push({ kind: 'activity', id })} />
+            account={account} courseDetail={openCourse} activityDetail={id => push({ kind: 'activity', id })}
+            officialExams={officialExams.state.type === 'ready' ? officialExams.state.data.tasks : undefined}
+            manualExams={exams.rows} openExams={() => navigate('exams')} refreshExams={refreshExams} />
         </MotionSurface>
         {visited.has('schedule') && <MotionSurface active={tab === 'schedule' && !masked} style={tab === 'schedule' ? styles.root : s.hidden}>
-          <TimetableScreen api={api} cache={timetableCache} owner={session?.user.id} exams={exams.rows} onEditorVisibility={setAssistantSuppressed} addedDate={courseChange?.date} refreshVersion={courseChange?.revision} active={tab === 'schedule' && !masked} signed={!!session} authorize={() => authorize('ACADEMIC')} open={openCourse} onScrollActivity={dockAssistant} />
+          <TimetableScreen api={api} cache={timetableCache} owner={session?.user.id} exams={exams.rows} onEditorVisibility={setAssistantSuppressed} addedDate={courseChange?.date} refreshVersion={courseChange?.revision} active={tab === 'schedule' && !masked} signed={!!session} authorize={() => authorize('ACADEMIC')} open={openCourse} changed={changed} onScrollActivity={dockAssistant} />
         </MotionSurface>}
         {visited.has('activities') && <MotionSurface active={tab === 'activities' && !masked} style={tab === 'activities' ? styles.root : s.hidden}>
           <ActivitiesScreen myActivitiesRequest={myActivitiesRequest} scope={campusScope} activityRevision={activityRevision} activityCache={activityCache}
@@ -384,11 +397,11 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
         </MotionSurface>}
         {visited.has('exams') && <MotionSurface active={tab === 'exams' && !masked} style={tab === 'exams' ? styles.root : s.hidden}>
           <ExamsScreen key={access ?? 'guest'} api={api} catalog={catalog} catalogState={semesterCatalog.state}
-            retryCatalog={semesterCatalog.retry} project={project}
+            official={officialExams} refreshOfficial={refreshExams} scope={campusScope} project={project}
             pickProject={id => { if (access) setAcademicProject({ access, id }); }} exams={exams} onScrollActivity={dockAssistant} onEditorVisibility={setAssistantSuppressed} signed={!!session} active={tab === 'exams' && !masked} authorize={() => authorize('ACADEMIC')} />
         </MotionSurface>}
         {visited.has('grades') && <MotionSurface active={tab === 'grades' && !masked} style={tab === 'grades' ? styles.root : s.hidden}>
-          {session ? <GradeCenter key={project ?? "default"} api={api} project={project} currentId={catalog?.currentSemesterId} onScrollActivity={dockAssistant} active={tab === 'grades' && !masked} /> : <>
+          {session ? <GradeCenter key={JSON.stringify([project, bindingRevision])} api={api} scope={campusScope} project={project} currentId={catalog?.currentSemesterId} onScrollActivity={dockAssistant} active={tab === 'grades' && !masked} /> : <>
             <Heading title="我的成绩" /><View style={styles.content}><StatusBox title="登录后查看成绩"
               action={{ title: '前往登录', run: () => authorize('ACADEMIC') }} /></View>
           </>}
@@ -439,7 +452,8 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
       onDraftFormChange={rememberLeaveForm} onDraftSubmitted={submittedLeave}
       authorize={() => authorize(session ? 'CPDAILY' : 'ACADEMIC')} back={back} />}
     {current?.kind === 'notice' && <DetailScreen key={current.id} id={current.id} api={api} back={back} />}
-    {current?.kind === 'course' && <CourseDetail key={current.id} id={current.id} api={api} back={back} />}
+    {current?.kind === 'course' && <CourseDetail key={revision + ':' + bindingRevision + ':' + current.id} id={current.id} api={api} back={back}
+      preview={current.scope === campusScope ? current.preview : undefined} changed={changed} />}
     {current?.kind === 'rooms' && <ClassroomDirectory api={api} signed={!!session} authorize={account} back={back}
       open={building => push({ kind: 'room-building', building })} />}
     {current?.kind === 'room-building' && <ClassroomBrowser api={api} building={current.building} back={back} />}

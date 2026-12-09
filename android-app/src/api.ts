@@ -492,7 +492,7 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
      */
     secondWebSession(signal?: AbortSignal) {
       return request(addresses.java + '/api/v1/second-classroom/auth/web-session', wire.secondWebSession,
-        25_000, signal, { confirmed: true }, true);
+        12_000, signal, { confirmed: true }, true);
     },
     disconnectSecond() { return request(addresses.java + '/api/v1/second-classroom/auth/session', z.null(), timeouts.java, undefined, undefined, true, 'DELETE'); },
     activities(filters: { keyword?: string; category?: string; date?: string; page: number }, signal?: AbortSignal) {

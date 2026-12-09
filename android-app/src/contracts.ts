@@ -196,7 +196,7 @@ const leaveReportAction = z.object({
 const leaveAction = z.discriminatedUnion('kind', [
   leaveDraftAction,
   leaveReportAction,
-  z.object({ kind: z.enum(['RECORDS', 'CHECKIN']) }),
+  z.object({ kind: z.enum(['RECORDS', 'CHECKIN']), pending_withdraw: z.boolean().nullish() }),
 ]);
 export type LeaveAction = z.infer<typeof leaveAction>;
 export type LeaveDraftAction = z.infer<typeof leaveDraftAction>;
@@ -268,6 +268,7 @@ export const examTask = z.object({
 });
 export const examSchedule = z.object({ semesterId: z.string(), tasks: z.array(examTask) });
 export type ExamTask = z.infer<typeof examTask>;
+export type ExamSchedule = z.infer<typeof examSchedule>;
 export type AcademicSemesters = z.infer<typeof semesters>;
 export const syncState = z.object({ status: z.enum(['NOT_SYNCED', 'WAITING', 'RUNNING', 'SUCCESS', 'FAILED']),
   errorCode: optionalText, lastSyncedAt: optionalText, term: z.object({ id: z.string(), name: z.string(),

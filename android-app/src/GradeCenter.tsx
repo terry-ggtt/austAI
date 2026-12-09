@@ -1,13 +1,14 @@
 import { Fragment, useCallback, useMemo, useState } from 'react';
-import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Line, Path } from 'react-native-svg';
 import type { CampusApi } from './api';
 import type { GradeOverview, GradeRow } from './contracts';
 import { Chip, Field, InfoRow, LinkCard, Panel, ReadError, c, sourceTime } from './campusUi';
 import { colors, IconButton, StatusBox, styles } from './ui';
-import { useRemote } from './useRemote';
+import { DIRECTORY_REFRESH, useRetainedRead } from './useRetainedRead';
 
 type Decimal = GradeOverview['totalGp'];
+const GRADE_REFRESH = 24 * 60 * 60_000;
 
 /** Displays an official decimal or the reason the UI has no numeric value to display. */
 function metric(value: Decimal) {
@@ -75,21 +76,23 @@ function GradeTrend({ years, onSelect }: { years: GradeOverview['years']; onSele
 }
 
 /** Opens the official cumulative overview, then loads the student's selected semester. */
-export function GradeCenter({ api, currentId, project, active = true, onScrollActivity }: {
-  api: CampusApi; currentId?: string | null; project?: string; active?: boolean; onScrollActivity?: () => void;
+export function GradeCenter({ api, scope, currentId, project, active = true, onScrollActivity }: {
+  api: CampusApi; scope: unknown; currentId?: string | null; project?: string; active?: boolean; onScrollActivity?: () => void;
 }) {
   const [semester, setSemester] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<'default' | 'score' | 'gp'>('default');
-  const [selected, setSelected] = useState<GradeRow | null>(null);
+  const [selectedGrade, setSelected] = useState<GradeRow | null>(null);
   const loadOverview = useCallback((signal: AbortSignal) => api.gradeOverview(signal, project), [api, project]);
-  const overview = useRemote(active, loadOverview);
+  const overview = useRetainedRead(active, 'overview', loadOverview, GRADE_REFRESH, scope, undefined, DIRECTORY_REFRESH);
   const load = useCallback((signal: AbortSignal) => api.semesterGrades(semester!, signal, project), [api, semester, project]);
-  const term = useRemote(active && semester != null, load);
+  const term = useRetainedRead(active && semester != null, semester ?? '', load, GRADE_REFRESH, scope, undefined, DIRECTORY_REFRESH);
+  const selected = selectedGrade && term.state.type === 'ready' ? term.state.data.courses.find(row =>
+    row.ordinal === selectedGrade.ordinal && row.code === selectedGrade.code && row.name === selectedGrade.name) : undefined;
   const data = overview.state.type === 'ready' ? overview.state.data : null;
   const [visibleRows, setVisibleRows] = useState(20);
   const currentGrade = currentId ? data?.years.flatMap(year => year.semesters).find(item => item.id === currentId) : undefined;
-  const chooseTerm = (id: string) => { setVisibleRows(20); setSemester(id); };
+  const chooseTerm = (id: string) => { setVisibleRows(20); setSelected(null); setSemester(id); };
   const rows = useMemo(() => term.state.type === 'ready' && term.state.data.summary.id === semester
     ? presentGrades(term.state.data.courses, search, sort) : [], [term.state, semester, search, sort]);
   const close = () => {
@@ -97,11 +100,9 @@ export function GradeCenter({ api, currentId, project, active = true, onScrollAc
     else if (semester) { setSemester(null); setSearch(''); setSort('default'); }
   };
   return <ScrollView style={styles.root} testID="grade-center" onScrollBeginDrag={onScrollActivity} contentContainerStyle={[styles.content, { paddingBottom: 80 }]} keyboardShouldPersistTaps="handled"
-    showsVerticalScrollIndicator={false}
-    refreshControl={!semester ? <RefreshControl refreshing={overview.state.type === 'loading'} onRefresh={overview.retry} colors={[colors.forest]} /> : undefined}>
+    showsVerticalScrollIndicator={false}>
     <View style={[c.row, { paddingTop: 8 }]}>{semester && <IconButton label="返回成绩总览" name="arrow-back" onPress={close} />}
       <Text style={[styles.sectionTitle, c.grow]}>{selected ? '课程成绩' : semester ? '学期成绩' : '我的成绩'}</Text>
-      {!semester && <IconButton label="刷新成绩" name="refresh" onPress={overview.retry} />}
     </View>
     {!semester && <>
       {overview.state.type === 'loading' && <StatusBox title="正在读取教务成绩" busy />}
@@ -143,7 +144,7 @@ export function GradeCenter({ api, currentId, project, active = true, onScrollAc
         </Panel>)}
       </>}
     </>}
-    {semester && selected && <Panel>
+    {semester && selected && term.state.type === 'ready' && <Panel>
       <Text style={styles.sectionTitle}>{selected.name ?? '课程名称未提供'}</Text>
       <InfoRow label="总评成绩" value={selected.score ?? '未提供'} />
       <InfoRow label="课程绩点" value={metric(selected.gp)} />
@@ -151,10 +152,10 @@ export function GradeCenter({ api, currentId, project, active = true, onScrollAc
       {selected.code ? <InfoRow label="课程代码" value={selected.code} /> : null}
       {selected.courseType ? <InfoRow label="课程类别" value={selected.courseType} /> : null}
     </Panel>}
-    {semester && !selected && <>
+    {semester && <>
       {term.state.type === 'loading' && <StatusBox title="正在读取学期成绩" busy />}
       {term.state.type === 'error' && <ReadError error={term.state.message} retry={term.retry} />}
-      {term.state.type === 'ready' && <Panel>
+      {term.state.type === 'ready' && !selected && <Panel>
         <Field value={search} onChangeText={setSearch} maxLength={120} placeholder="搜索课程名称" accessibilityLabel="搜索课程名称" />
         <View style={c.row}>
           <Chip text="教务顺序" selected={sort === 'default'} onPress={() => setSort('default')} />

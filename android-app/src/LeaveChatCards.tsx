@@ -35,6 +35,10 @@ export function LeaveAssistantCard({
       title="查看查寝任务与月度出勤" meta="辅导员签到 · 专用查寝 · 宿管查寝"
       onPress={() => openLeave(action)} />;
   }
+  if (action.kind === 'RECORDS' && action.pending_withdraw) {
+    return <LinkCard icon="arrow-undo-outline" testID="assistant-leave-withdraw"
+      title="选择待审批假条" meta="查看进度并确认撤回" onPress={() => openLeave(action)} />;
+  }
   return <LinkCard icon="clipboard-outline" testID="assistant-leave-action"
     title="查看请假记录与审批进度" meta="可查看审批意见或撤回待审假条"
     onPress={() => openLeave(action)} />;

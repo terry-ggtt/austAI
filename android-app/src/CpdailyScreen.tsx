@@ -17,6 +17,7 @@ import {
   CpdailyCcPickerModal,
   CpdailyTimePickerModal,
   openCpdailyApp,
+  openCpdailyLeaveHome,
 } from './CpdailyWidgets';
 import { AppError } from './network';
 import { ccPersonLabel, formatLeaveDuration, leaveApproverId, leaveReasonShortcuts, selectLeaveType } from './cpdailyPresentation';
@@ -132,11 +133,11 @@ export function CpdailyScreen({ api, section, entry, signed, studentId, authoriz
         : route.kind === 'task' ? <CheckinDetail api={api} channel={route.channel} task={route.task} reconnect={reconnect} />
         : section === 'leave' ? <Leaves api={api} reconnect={reconnect}
           report={() => setRoute({ kind: 'report' })}
-          open={id => setRoute({ kind: 'detail', id })} />
+          open={id => setRoute({ kind: 'detail', id })} initialPending={entry?.kind === 'RECORDS' && entry.pending_withdraw === true} />
         : <Checkins api={api} reconnect={reconnect} open={(channel, task) => setRoute({ kind: 'task', channel, task })} />}
       {signed && !login && route.kind === 'main' && <>
         {disconnect.problem ? <StatusBox title="解除授权未完成">{disconnect.problem}</StatusBox> : null}
-        <Button title="退出今日校园会话" quiet busy={disconnect.busy} disabled={disconnect.busy}
+        <Button title="解除今日校园授权" quiet busy={disconnect.busy} disabled={disconnect.busy}
           onPress={() => void disconnect.run(async signal => {
             await api.cpdailyDisconnect(signal);
             if (!signal.aborted) setRevision(value => value + 1);
@@ -169,15 +170,19 @@ function useOperation() {
   return { busy, problem, setProblem, run };
 }
 
-function Leaves({ api, reconnect, report, open }: PageProps & {
-  report: () => void; open: (id: string) => void;
+function Leaves({ api, reconnect, report, open, initialPending }: PageProps & {
+  report: () => void; open: (id: string) => void; initialPending?: boolean;
 }) {
   const [page, setPage] = useState(1);
+  const [filter, setFilter] = useState<'all' | 'pending'>(initialPending ? 'pending' : 'all');
   const load = useCallback((signal: AbortSignal) => api.cpdailyLeaves(page, signal), [api, page]);
   const resource = useCampusRead(true, load);
   useRefreshOnReturn(resource.retry);
-  return <Result resource={resource} reconnect={reconnect}>{data => {
-    const rows = data.rows;
+  return <>
+    <Button title="打开今日校园请假主页" icon="open-outline" quiet
+      testID="cpdaily-open-official-leave-home" onPress={() => void openCpdailyLeaveHome()} />
+    <Result resource={resource} reconnect={reconnect}>{data => {
+    const rows = filter === 'pending' ? data.rows.filter(row => row.status === '1') : data.rows;
     const activeReportCount = data.rows.filter(r => r.status === '3').length;
     return <>
       <Panel>
@@ -187,7 +192,8 @@ function Leaves({ api, reconnect, report, open }: PageProps & {
         </View>
       </Panel>
       <Panel>
-        <Text accessibilityRole="header" style={c.label}>请假记录</Text>
+        <SegmentedTabs items={[{ id: 'all', label: '全部记录' }, { id: 'pending', label: '待审批' }]}
+          value={filter} onChange={value => { setFilter(value); setPage(1); }} />
         {rows.length ? rows.map(row => <Pressable key={row.id} accessibilityRole="button"
           style={s.recordRow} onPress={() => open(row.id)}>
           <View style={s.rowBetween}>
@@ -197,7 +203,9 @@ function Leaves({ api, reconnect, report, open }: PageProps & {
           <Text style={styles.subtitle}>请假时间 {row.start} 至 {row.end}</Text>
           {!!row.actualPeriod && <Text style={styles.subtitle}>实际休假时间 {row.actualPeriod}</Text>}
           <Text style={styles.subtitle}>{leaveStatus(row.status)}</Text>
-        </Pressable>) : <Text style={styles.subtitle}>暂无请假记录</Text>}
+          <Text style={styles.subtitle}>查看审批进度</Text>
+        </Pressable>) : <Text style={styles.subtitle}>{filter === 'pending'
+          ? (data.more || page > 1 ? '本页暂无待审批假条' : '暂无待审批假条') : '暂无请假记录'}</Text>}
       </Panel>
       {(page > 1 || data.more) && <View style={c.row}>
         <Button title="上一页" quiet disabled={page === 1} onPress={() => setPage(value => value - 1)} />
@@ -205,7 +213,7 @@ function Leaves({ api, reconnect, report, open }: PageProps & {
         <Button title="下一页" quiet disabled={!data.more || page >= 500} onPress={() => setPage(value => value + 1)} />
       </View>}
     </>;
-  }}</Result>;
+  }}</Result></>;
 }
 
 function ReportCenter({ api, reconnect, openDetail, backToList }: PageProps & {
@@ -300,6 +308,8 @@ function LeaveDetail({ api, id, receipt, reconnect, onWithdrawn }: PageProps & {
       {data.leave.status === '4' && <Text style={s.leaveStatusText}>审批已通过</Text>}
       <Text accessibilityRole="header" style={s.leaveStatusText}>{leaveStatus(data.leave.status)}</Text>
     </View>
+    {data.leave.status === '1' && <Button title="前往今日校园请假主页" icon="open-outline" quiet
+      onPress={() => void openCpdailyLeaveHome()} />}
     <Panel>
       <InfoRow label="假条编号" value={data.leave.id} />
       <InfoRow label="请假类型" value={data.leave.type || '学校未提供'} />
@@ -354,6 +364,9 @@ function LeaveDetail({ api, id, receipt, reconnect, onWithdrawn }: PageProps & {
                 Alert.alert('已撤回请假单');
                 onWithdrawn();
               }
+            }, err => {
+              if (err instanceof AppError && err.kind === 'binding') reconnect();
+              return errorMessage(err);
             }),
           },
         ])}

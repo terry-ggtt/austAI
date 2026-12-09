@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { z } from 'zod';
@@ -6,8 +6,9 @@ import { Chip, Field, InfoRow, Panel, c, validDay } from './campusUi';
 import { Button, colors, Heading, Icon, IconButton, radius, StatusBox, styles } from './ui';
 import { examStatus, officialExamStatus, type Exam } from './examPresentation';
 import type { CampusApi } from './api';
-import type { AcademicSemesters } from './contracts';
-import { useRemote, type Remote } from './useRemote';
+import type { AcademicSemesters, ExamSchedule } from './contracts';
+import { DIRECTORY_REFRESH, useRetainedRead, type RetainedRead } from './useRetainedRead';
+import type { Remote } from './useRemote';
 
 const examRows = z.array(z.object({ id: z.string(), name: z.string(), type: z.string(), day: z.string(),
   start: z.string(), end: z.string(), room: z.string() }));
@@ -58,8 +59,9 @@ export function useExams(namespace: string, owner?: string) {
 
 /** Shows the school's schedule and the device's existing personal reminders. */
 export function ExamsScreen({ exams, signed, active, authorize, onScrollActivity, onEditorVisibility,
-  api, catalog, catalogState, retryCatalog, project, pickProject }: {
-  api: CampusApi; catalog?: AcademicSemesters; catalogState: Remote<unknown>; retryCatalog: () => void;
+  api, catalog, catalogState, official, refreshOfficial, scope, project, pickProject }: {
+  api: CampusApi; catalog?: AcademicSemesters; catalogState: Remote<unknown>;
+  official: RetainedRead<ExamSchedule>; refreshOfficial: () => void; scope: unknown;
   project?: string; pickProject: (id: string) => void;
   exams: ReturnType<typeof useExams>; signed: boolean; active: boolean; authorize: () => void; onScrollActivity?: () => void; onEditorVisibility?: (visible: boolean) => void;
 }) {
@@ -73,24 +75,9 @@ export function ExamsScreen({ exams, signed, active, authorize, onScrollActivity
   const termNumber = term?.name?.match(/^0?([12])$/)?.[1];
   const termName = termNumber ? '第' + termNumber + '学期' : term?.name;
   const termLabel = [term?.year, termName].filter(Boolean).join(' · ') || '本学期';
-  const forceRefresh = useRef(false);
-  const load = useCallback((signal: AbortSignal) => {
-    const refresh = forceRefresh.current;
-    forceRefresh.current = false;
-    return api.examSchedule(semester!, project, refresh, signal).then(data => ({ project, data }));
-  }, [api, semester, project]);
-  const official = useRemote(signed && active && !!semester, load);
-  const projects = useRemote(signed && active && (!!project || catalogState.type === 'error' && catalogState.kind === 'selection'), api.projects);
-  const refreshOfficial = () => {
-    forceRefresh.current = true;
-    if (!semester || official.state.type === 'error' && official.state.kind === 'selection') {
-      retryCatalog();
-    } else {
-      official.retry();
-    }
-  };
-  const ready = official.state.type === 'ready' && official.state.data.data.semesterId === semester &&
-    official.state.data.project === project ? official.state.data.data : undefined;
+  const projects = useRetainedRead(signed && active && (!!project || catalogState.type === 'error' && catalogState.kind === 'selection'),
+    'academic-projects', api.projects, DIRECTORY_REFRESH, scope);
+  const ready = official.state.type === 'ready' ? official.state.data : undefined;
   const officialError = !catalog && catalogState.type === 'error' ? catalogState :
     semester && official.state.type === 'error' ? official.state : undefined;
   const editing = draft != null;
@@ -147,7 +134,7 @@ export function ExamsScreen({ exams, signed, active, authorize, onScrollActivity
     <FlatList contentContainerStyle={[styles.content, { paddingBottom: 80 }]} onScrollBeginDrag={onScrollActivity} keyboardShouldPersistTaps="handled"
       data={draft || selected || !signed ? [] : [...exams.rows].sort((a, b) => (a.day + a.start).localeCompare(b.day + b.start))}
       keyExtractor={row => row.id} onRefresh={signed && !draft && !selected ? refreshOfficial : undefined}
-      refreshing={signed && !draft && !selected && !officialError && !ready}
+      refreshing={signed && !draft && !selected && official.refreshing}
       ListHeaderComponent={<View style={{ gap: 12 }}>
         {signed && !draft && !selected && <>
           <View style={layout.toolbar}>
@@ -161,6 +148,7 @@ export function ExamsScreen({ exams, signed, active, authorize, onScrollActivity
             {projects.state.data.map(id => <Chip key={id} text={'教学项目 ' + id}
               onPress={() => pickProject(id)} />)}
           </View>}
+          {!!official.refreshError && <Text style={styles.subtitle}>{official.refreshError}</Text>}
           {officialError ? <StatusBox title={officialError.kind === 'expired' || officialError.kind === 'authentication' || officialError.kind === 'binding'
             ? '请重新登录教务' : '无法读取教务考试'} action={officialError.kind === 'expired' || officialError.kind === 'authentication' || officialError.kind === 'binding'
             ? { title: '前往登录', run: authorize } : { title: '重试', run: refreshOfficial }}>{officialError.message}</StatusBox>

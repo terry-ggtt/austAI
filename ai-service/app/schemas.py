@@ -574,6 +574,7 @@ class LeaveReportAction(BaseModel):
 class LeaveRecordsAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kind: Literal["RECORDS", "CHECKIN"]
+    pending_withdraw: bool | None = None
 
 
 LeaveAction = Annotated[LeaveDraftAction | LeaveReportAction | LeaveRecordsAction, Field(discriminator="kind")]

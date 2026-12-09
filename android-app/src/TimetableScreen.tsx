@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, PanResponder, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { errorMessage, type CampusApi } from './api';
-import { c, campusDay, Chip, InfoRow, monday, Panel, ReadError, shiftDay, sourceTime, StatusBadge, useCampusDetail, useCampusRead } from './campusUi';
+import { c, campusDay, Chip, InfoRow, monday, Panel, ReadError, shiftDay, sourceTime, StatusBadge, useCampusRead } from './campusUi';
 import type { CourseOccurrence } from './contracts';
 import { Button, colors, Heading, IconButton, StatusBox, styles } from './ui';
 import { ManualCourseEditor } from './ManualCourse';
@@ -14,7 +14,7 @@ import type { TimetableCache } from './timetableCache';
  * @returns A viewport-width seven-day grid with fixed section labels and tappable courses.
  */
 export const TimetableGrid = memo(function TimetableGrid({ start, rows, exams, open, now }: {
-  start: string; rows: CourseOccurrence[]; exams: Exam[]; open: (id: string) => void; now: number;
+  start: string; rows: CourseOccurrence[]; exams: Exam[]; open: (row: CourseOccurrence) => void; now: number;
 }) {
   const days = useMemo(() => Array.from({ length: 7 }, (_, index) => shiftDay(start, index)), [start]);
   const slots = useMemo(() => timetableRows(days, rows, exams), [days, rows, exams]);
@@ -57,7 +57,7 @@ export const TimetableGrid = memo(function TimetableGrid({ start, rows, exams, o
           const manual = item.source !== 'ACADEMIC';
           const primarySlot = !seenCourseIds.has(item.id);
           seenCourseIds.add(item.id);
-          return <Pressable key={item.id} accessibilityRole="button" onPress={() => open(String(item.id))}
+          return <Pressable key={item.id} accessibilityRole="button" onPress={() => open(item)}
             accessibilityLabel={[course.courseName, course.classroom, course.teacher, item.source === 'ACADEMIC' ? '教务课' : item.source === 'MANUAL' ? '手动课程' : 'AI 添加',
               `${course.startTime.slice(0, 5)} 至 ${course.endTime.slice(0, 5)}`, item.conflict && '时间冲突'].filter(Boolean).join('，')}
             style={({ pressed }) => [s.course, manual ? s.manualCourse : accents[accentIdx], pressed && styles.dim]}
@@ -77,9 +77,9 @@ export const TimetableGrid = memo(function TimetableGrid({ start, rows, exams, o
 });
 
 /** Reads the current term locally and queues school refresh only after the sync button is pressed. */
-export function TimetableScreen({ api, signed, active, authorize, open, addedDate, refreshVersion, exams, onScrollActivity, onEditorVisibility,
+export function TimetableScreen({ api, signed, active, authorize, open, changed, addedDate, refreshVersion, exams, onScrollActivity, onEditorVisibility,
   cache: deviceCache, owner, offline = false }: {
-  api: CampusApi; signed: boolean; active: boolean; authorize: () => void; open: (id: string) => void; addedDate?: string; refreshVersion?: number;
+  api: CampusApi; signed: boolean; active: boolean; authorize: () => void; open: (row: CourseOccurrence) => void; changed: () => void; addedDate?: string; refreshVersion?: number;
   exams: Exam[]; onScrollActivity?: () => void; onEditorVisibility?: (visible: boolean) => void;
   cache: TimetableCache; owner?: string; offline?: boolean;
 }) {
@@ -109,8 +109,10 @@ export function TimetableScreen({ api, signed, active, authorize, open, addedDat
   }, [active, deviceCache, offline, owner]);
   const [lastSnapshot, setLastSnapshot] = useState<Awaited<ReturnType<CampusApi['syncState']>>>();
   useEffect(() => {
-    if (sync.state.type === 'ready') setLastSnapshot(sync.state.data);
-  }, [sync.state]);
+    if (sync.state.type !== 'ready') return;
+    if (lastSnapshot && sync.state.data.lastSyncedAt && sync.state.data.lastSyncedAt !== lastSnapshot.lastSyncedAt) changed();
+    setLastSnapshot(sync.state.data);
+  }, [sync.state, lastSnapshot, changed]);
   const live = sync.state.type === 'ready' ? sync.state.data : lastSnapshot;
   const snapshot = live ?? (cached?.owner === owner ? cached?.sync : undefined);
   const term = snapshot?.term;
@@ -213,7 +215,7 @@ export function TimetableScreen({ api, signed, active, authorize, open, addedDat
 
   if (adding && signed && term) return <View style={styles.root} testID="manual-course-screen">
     <ScrollView contentContainerStyle={[styles.content, { paddingTop: 14 }]} keyboardShouldPersistTaps="handled">
-      <ManualCourseEditor api={api} term={term} standalone done={() => { setAdding(false); retry(); }} cancel={() => setAdding(false)} />
+      <ManualCourseEditor api={api} term={term} standalone done={() => { setAdding(false); changed(); }} cancel={() => setAdding(false)} />
     </ScrollView>
   </View>;
 
@@ -284,9 +286,13 @@ export function syncMessage(code: string) {
   return '同步未完成。请检查教务连接，成功同步前继续显示已有快照。';
 }
 
-/** Shows a verified course occurrence, refetching by its owner-scoped Java ID. */
-export function CourseDetail({ api, id, back }: { api: CampusApi; id: string; back: () => void }) {
-  const { state, retry } = useCampusDetail(id, api.course);
+/** Opens from an existing occurrence or looks up an ID received from navigation. */
+export function CourseDetail({ api, id, preview, back, changed }: {
+  api: CampusApi; id: string; preview?: CourseOccurrence; back: () => void; changed: () => void;
+}) {
+  const read = useCallback((signal: AbortSignal) => api.course(id, signal), [api, id]);
+  const { state: remote, retry } = useCampusRead(!preview, read);
+  const state = preview ? { type: 'ready' as const, data: preview } : remote;
   const [remove, setRemove] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [busy, setBusy] = useState(false);
@@ -298,6 +304,7 @@ export function CourseDetail({ api, id, back }: { api: CampusApi; id: string; ba
     try {
       if (state.type === 'ready' && state.data.source.startsWith('AI_')) await api.revokeAssistant(manual, [state.data.course.date]);
       else await api.deleteManualCourse(manual);
+      changed();
       back();
     }
     catch (err) { setFeedback(errorMessage(err)); }

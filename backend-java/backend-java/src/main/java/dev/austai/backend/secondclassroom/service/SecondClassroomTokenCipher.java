@@ -43,6 +43,10 @@ public class SecondClassroomTokenCipher {
         if (key == null) throw new SecondClassroomFailure(KEY_UNAVAILABLE);
     }
 
+    public boolean configured() {
+        return key != null;
+    }
+
     /**
      * @param owner internal identity
      * @param token secret
