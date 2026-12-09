@@ -247,3 +247,7 @@ Java 和 Agent 从提交 `f2c5610` 构建并于 12 月 8 日切换。Java 镜像
 Java、Agent 和网关健康检查通过。Agent 的草稿必填项、JSON 与 SSE 烟测通过。公网学院接口返回 200，匿名访问请假表单规则和审批流返回 401。真机安装、图片问答、今日校园重新授权以及真实请假提交待验收。
 
 Android Beta 14（2.1.0-beta.14，versionCode 17）已发布。备案 v2 签名、包名 `dev.austai.campus`、APK 大小 104,893,076 字节和 SHA-256 `d8a44c98ec66a014cbb9ba250364c5631f931dc6cfcee0fce76e42ef8ce0d553` 均已核对。Beta 13 可发现新版，Beta 14 无待安装更新，新旧 APK 的公网分段请求均返回 206。已通过服务器 HTTPS 网关完整下载并校验摘要。上版清单保存在 `/opt/aust-ai/backups/ota-beta14-2OISHZT8`。[Beta 14 公网安装包](https://43.143.94.32/updates/beta/qingtu-17-d8a44c98ec66a014cbb9ba250364c5631f931dc6cfcee0fce76e42ef8ce0d553.apk)
+
+## 2026-12-09 Beta 15 首页日程与今日校园授权
+
+生产 Java 和 Agent 从 `5dc22b1` 构建。Java 镜像为 `sha256:f30297878c8276ea2aba3d746a3c965b97e0e7d594b863d4e553f51ab426983d`，Agent 镜像为 `sha256:84b51ae2bd019409e944a08a48d92aa13c42ae44510cc72192d93a53b90b4273`。Java、Agent 和网关健康，已核对 Flyway V23 与授权表。公网学院接口返回 200，匿名撤回和扫码授权返回 401，内部撤回意图的 JSON 与 SSE 验证通过。数据库备份为 `/opt/aust-ai/backups/aust-ai-20261209T092343Z-dzRSMudB`，生产应用回滚快照为 `/opt/aust-ai/backups/cutover-beta15-HSgzZ3Ko`。
