@@ -46,10 +46,10 @@ export function useRetainedRead<T>(
       update();
       void (async () => {
         try {
-          const data = await load(attempt.signal, manual);
+          const data = await cache.read(key, signal => load(signal, manual), attempt.signal);
           if (!attempt.signal.aborted) cache.succeed(key, data, Date.now());
         } catch (error) {
-          if (!attempt.signal.aborted) cache.fail(key, {
+          if (!attempt.signal.aborted && !(error instanceof AppError && error.kind === 'cancelled')) cache.fail(key, {
             type: 'error', message: errorMessage(error), kind: error instanceof AppError ? error.kind : undefined,
           }, Date.now());
         }
