@@ -7,17 +7,20 @@ from app.agent.telemetry import event
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 
+from app.agent import academic_dates
 from app.agent.building_directory import resolve_buildings
 from app.agent.campus_domains import Campuses, DailyRooms, RoomSearch, Slot, TeachingPeriods
-from app.agent.services import PrivateCampus, SHANGHAI, ToolError, window
+from app.agent.services import PrivateCampus, SHANGHAI, ToolError
 from app.schemas import CampusCard, ClassroomCard, ClassroomPeriod, ClassroomQuery, ClassroomRun
 
 NUMBER = r"[0-9零一二两三四五六七八九十]+"
 NOW = re.compile(r"现在|此刻|当前|这会儿|目前|眼下")
-ROOM_REQUEST = re.compile(r"空教室|空着的教室|(?:教室|哪间).{0,12}(?:空闲|没课|没人|占用|排课)|(?:去|哪里|哪儿).{0,8}自习")
+ROOM_REQUEST = re.compile(r"空教室|空闲教室|空着的教室|找(?:个|间)?(?:地方|教室|座位)自习|(?:楼|中心).{0,8}(?:哪间空|能自习|有空房间)|(?:教室|哪间).{0,12}(?:空闲|空着|没课|没人|占用|排课)|(?:去|哪里|哪儿).{0,8}自习")
 CLOCK = re.compile(rf"(凌晨|早上|上午|中午|下午|晚上)?\s*({NUMBER})(?:[:：](\d{{2}})|\s*点(?:(\d{{1,2}})分|(半))?)")
 FLOOR = re.compile(rf"((?:地下|负|-)?{NUMBER})\s*(?:层|楼(?!栋)|[Ff](?![A-Za-z0-9]))")
 CAPACITY = re.compile(rf"(?:容纳|至少|不少于|容量)\s*({NUMBER})\s*(?:人|个座位?)")
+UNITS = re.compile(rf"(?:第\s*)?({NUMBER})\s*节?\s*(?:到|至|[-~～—])\s*第?\s*({NUMBER})\s*节|第\s*({NUMBER})\s*节")
+SHORT_UNITS = re.compile(r"(?<![第\d一二三四五六七八九十])([一二三四五六七八九])([一二三四五六七八九])节")
 
 
 def explicit_now(question: str) -> bool:
@@ -43,16 +46,23 @@ def continued_room(question, references):
                "所有楼栋": "building", "不限校区": "campus", "不限容量": "min_capacity"}
     if text in cleared:
         return RoomSearch.model_validate(previous).model_copy(update={cleared[text]: None})
-    if not re.fullmatch(r"(?:换成|换到|只看|改成|那|不要|排除)?(?:[一-龥A-Za-z]{1,10}(?:楼|中心)|天工[南北]?|明理[南北]?|[一二三四五六七八九0-9]+[楼层]|(?:今天|明天|后天)?(?:上午|下午|晚上)|明天|后天)(?:呢|有没有|呢吗)?", text):
+    # Accept only an edit made entirely of room filters, never a new question about another service.
+    rest = re.sub(r"^(?:那|换成|换到|换|只看|改成|改为|看看|看|查一下|查|不要|排除)+|(?:呢|有没有|呢吗|还有吗)$", "", text)
+    if not rest:
         return None
+    for pattern in (academic_dates.DAY, UNITS, SHORT_UNITS, CLOCK, CAPACITY, FLOOR, NOW):
+        rest = pattern.sub("", rest)
+    rest = re.sub(r"上午|下午|早上|晚上|晚间|全天|一整天|空教室|[的，,至到~～—\s-]", "", rest)
     args = RoomSearch.model_validate(previous)
-    if not FLOOR.search(text) and not re.search(r"今天|明天|后天|上午|下午|晚上", text):
+    if rest:
+        if not re.fullmatch(r"[一-龥A-Za-z]{1,10}(?:楼|中心)|天工[南北]?|明理[南北]?", rest):
+            return None
         if text.startswith(("不要", "排除")):
             return args.model_copy(update={"building": None})
-        name = re.sub(r"^(?:换成|换到)|呢$", "", text)
-        if name == "创新楼" and args.building == "大创中心":
-            name = args.building
+        name = "大创中心" if rest == "创新楼" and args.building == "大创中心" else rest
         args = args.model_copy(update={"building": name})
+    elif text == "空教室":
+        return None
     return args
 
 
@@ -101,33 +111,18 @@ def resolve_intent(args: RoomSearch, question: str, now: datetime, *, inherit=Fa
     text = unicodedata.normalize("NFKC", question)
     today = now.astimezone(SHANGHAI).date()
     day = args.date or today
-    date_match = re.search(r"\d{4}-\d{2}-\d{2}|(?:\d{4}年)?\d{1,2}月\d{1,2}日|今天|明天|后天|昨天|(?:下|这|本)?(?:周|星期)[一二三四五六日天]", text)
+    date_match = academic_dates.DAY.search(text)
     if date_match:
-        token = date_match[0]
-        if "月" in token:
-            try:
-                calendar_text = token if "年" in token else f"{today.year}年{token}"
-                day = datetime.strptime(calendar_text, "%Y年%m月%d日").date()
-            except ValueError:
-                raise ToolError("CLASSROOM_TIME_INVALID") from None
-        elif token[0].isdigit():
-            try:
-                day = date.fromisoformat(token)
-            except ValueError:
-                raise ToolError("CLASSROOM_TIME_INVALID") from None
-        elif token in {"后天", "昨天"}:
-            day = today + timedelta(days=2 if token == "后天" else -1)
-        else:
-            try:
-                day = window(token, today)[0]
-            except ValueError:
-                raise ToolError("CLASSROOM_TIME_INVALID") from None
+        try:
+            day = academic_dates.dates(date_match[0], today)[0]
+        except (ValueError, OverflowError):
+            raise ToolError("CLASSROOM_TIME_INVALID") from None
     floor = FLOOR.search(text)
     capacity = CAPACITY.search(text)
     # Keep the explicit basement sign. Java room metadata remains the only floor evidence.
     values = {"date": day, "floor": floor_code(floor[1] if floor else args.floor),
               "min_capacity": number(capacity[1]) if capacity else args.min_capacity, "current": args.current if inherit and not date_match else False}
-    units = re.search(rf"第\s*({NUMBER})(?:\s*节?\s*(?:到|至|[-~～—])\s*第?\s*({NUMBER}))?\s*节", text)
+    units = UNITS.search(text) or SHORT_UNITS.search(text)
     clocks = list(CLOCK.finditer(text))
     period = next((key for words, key in ((("上午", "早上"), "morning"), (("下午",), "afternoon"),
                    (("晚上", "晚间"), "evening")) if any(word in text for word in words)), None)
@@ -137,7 +132,7 @@ def resolve_intent(args: RoomSearch, question: str, now: datetime, *, inherit=Fa
             raise ToolError("CLASSROOM_TIME_INVALID")
         values.update(reset, date=today, current=True)
     elif units:
-        values.update(reset, start_unit=number(units[1]), end_unit=number(units[2]) if units[2] else None)
+        values.update(reset, start_unit=number(units[1] or units[3]), end_unit=number(units[2]) if units[2] else None)
     elif clocks:
         start = clock_time(clocks[0])
         values.update(reset, at_time=start)
@@ -145,9 +140,11 @@ def resolve_intent(args: RoomSearch, question: str, now: datetime, *, inherit=Fa
             values.update(at_time=None, from_time=start, to_time=clock_time(clocks[1], clocks[0][1]))
     elif period:
         values.update(reset, period=period)
+    elif "全天" in text or "一整天" in text:
+        values.update(reset, current=False)
     elif date_match and not inherit:
         values.update(reset)
-    if units or clocks or period:
+    if not explicit_now(text) and (units or clocks or period):
         values["current"] = False
     try:
         return RoomSearch.model_validate(args.model_dump() | values)
@@ -225,7 +222,9 @@ async def search_classrooms(campus: PrivateCampus, args: RoomSearch, question: s
     if args.from_time:
         slots = slots or await teaching_periods(campus)
         range_slots = [slot for slot in slots if slot.start < args.to_time and args.from_time < slot.end]
-        if not range_slots or range_slots[0].start > args.from_time or range_slots[-1].end < args.to_time:
+        if (not range_slots or range_slots[0].start > args.from_time or range_slots[-1].end < args.to_time
+                or any(datetime.combine(date.min, right.start) - datetime.combine(date.min, left.end) > timedelta(minutes=15)
+                       for left, right in zip(range_slots, range_slots[1:]))):
             return ClassroomResult(view, [], "这段时间超出了可核实的上课节次，无法确认整个时段的教室状态。")
     started = perf_counter()
     directory = await campus.read("classrooms/campuses", Campuses)
@@ -237,6 +236,10 @@ async def search_classrooms(campus: PrivateCampus, args: RoomSearch, question: s
     lookup = args.building if args.building == "大创中心" and question.strip(" 呢？?") == "创新楼" else question
     if question.strip(" ？?。") in {"不限楼栋", "所有楼栋", "不限楼层", "所有楼层", "楼层不限", "不限容量", "不限校区"}:
         lookup = args.building or ""
+    # Strip date/time qualifiers before interpreting a prefix adjacent to a floor as a building.
+    lookup = academic_dates.DAY.sub("", lookup)
+    lookup = re.sub(r"^(?:那|换成|换到|只看|改成|改为|看看|查一下|查|换)+", "", lookup)
+    lookup = CAPACITY.sub("", UNITS.sub("", CLOCK.sub("", lookup)))
     buildings, specific = resolve_buildings(sites, lookup, FLOOR, args.building)
     event("agent.entity", stage="room_directory", result="RESOLVED" if len(buildings) == 1 else "CANDIDATES",
           started=started, specific=specific, candidates=len(buildings), campus_filter=bool(args.campus))
@@ -269,7 +272,8 @@ async def search_classrooms(campus: PrivateCampus, args: RoomSearch, question: s
                 or not batch.semanticsVerified or ((point is not None or args.from_time or args.period) and not batch.timeMappingVerified)):
             failed += 1
             continue
-        if any((room.buildingName and room.buildingName != building.name)
+        if any((room.campusName and room.campusName != site)
+               or (room.buildingName and room.buildingName != building.name)
                or (room.buildingId and room.buildingId != building.id)
                or (room.buildingCode and building.code and room.buildingCode != building.code)
                or not (room.buildingName or room.buildingId or room.buildingCode and building.code)
@@ -297,7 +301,7 @@ async def search_classrooms(campus: PrivateCampus, args: RoomSearch, question: s
                 continue
             periods = row.units or [ClassroomPeriod(**item.model_dump(), status="AVAILABLE") for item in row.freeUnits]
             periods = sorted(periods, key=lambda item: item.unit)
-            if args.current and (len(periods) != 12 or [slot.unit for slot in periods] != list(range(1, 13))
+            if (args.current or point is not None or args.from_time) and (len(periods) != 12 or [slot.unit for slot in periods] != list(range(1, 13))
                                  or any((slot.start, slot.end) != (official.start, official.end)
                                         for slot, official in zip(periods, slots))):
                 view.unknown_count += 1
@@ -372,6 +376,7 @@ async def search_classrooms(campus: PrivateCampus, args: RoomSearch, question: s
             f"有{len(cards)}间教室未排课。" if cards else "未找到第" + str(selected.unit) + "节未排课的教室。")
     elif cards:
         summary = (f"{place}有{len(cards)}间教室在当天有未排课节次。" if mode == "DAY"
+                   else f"{place}{focus}有{len(cards)}间教室有空闲节次。" if args.period
                    else f"{place}{focus}有{len(cards)}间教室未排课。")
         if re.search(r"什么时候|哪些时段|哪些时间", question):
             top = cards[0]

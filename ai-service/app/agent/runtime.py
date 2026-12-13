@@ -40,7 +40,7 @@ from app.schemas import PublicSource
 from app.tools.public_info import PublicInfo, WEATHER_FOLLOW_UP, plan_public, summarize_public
 
 LOG = logging.getLogger("uvicorn.error.aust_agent")
-PRIVATE_CONTEXT = {"COURSE_WINDOW", "ACTIVITY_PAGE", "ROOM_FILTERS", "AI_COURSE_LIST", "PENDING_COURSE", "HISTORY", "COMPRESSED_HISTORY", "COURSE_TASK", "COURSE", "ACTIVITY", "PLAN"}
+PRIVATE_CONTEXT = {"DISPLAYED_COURSES", "COURSE_WINDOW", "ACTIVITY_PAGE", "ROOM_FILTERS", "AI_COURSE_LIST", "PENDING_COURSE", "HISTORY", "COMPRESSED_HISTORY", "COURSE_TASK", "COURSE", "ACTIVITY", "PLAN"}
 LEAVE_READ_UNAVAILABLE = "当前请假任务暂时无法读取，请稍后重试。为避免丢失已填写的信息，本次没有修改或提交请假内容。"
 WRITE_UNCONFIRMED = "这次操作的结果暂时无法确认。请先到对应页面查看当前状态。"
 
@@ -249,6 +249,10 @@ class AgentRuntime:
         edit = course_workflow.draft_follow_up(body.question) if consider_leave and active_course.get("active") else None
         editing_course_name = bool(edit and edit.course_name is not None)
         leave_kind = leave.route(body.question, prior_leave) if consider_leave and not editing_course_name else None
+        course_refs = references.get("DISPLAYED_COURSES", []) if private_for_leave.bearer else []
+        if (consider_leave and not leave_kind and not editing_course_name and prior_leave and course_refs
+                and leave.COURSE_CHOICE.fullmatch(body.question.strip(" 。！!"))):
+            leave_kind = "DRAFT"
         if (consider_leave and private_for_leave.bearer and leave_key and turn.storage_degraded
                 and (leave_kind in {"DRAFT", "CANCEL", "COMPLETE"} or leave_kind is None and leave.looks_like_follow_up(body.question))):
             turn.route = "campus_leave"
@@ -276,6 +280,7 @@ class AgentRuntime:
                 request_id,
                 private=private_for_leave,
                 prior_leave=prior_leave,
+                course_refs=course_refs,
             )
             result = ChatResponse(
                 request_id=request_id,

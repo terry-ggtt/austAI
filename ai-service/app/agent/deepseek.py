@@ -21,7 +21,7 @@ from app.agent.activity_results import activity_campus, activity_card, recommend
 from app.agent.classroom_search import continued_room, direct_room_query, resolve_intent, search_classrooms, teaching_periods
 from app.agent.query import chinese_number, declared_registration_deadline, upcoming_registrations
 from app.agent.notice_departments import department_scope
-from app.agent.services import SHANGHAI, Activity, Occurrence, Timetable, PrivateCampus, ToolError, activity_span, window
+from app.agent.services import SHANGHAI, Activity, Occurrence, Timetable, PrivateCampus, ToolError, activity_span, verified_course, window
 from app.clients.model import CompatibleComposer, ModelError, ModelRejected
 from app.schemas import CampusCard, ChatRequest, ChatResponse, ClarificationOption, CourseTask, Coverage, EditOption, NoticeFilters, ReplyOption, Warning
 from app.tools.campus import ToolBudgetExceeded
@@ -260,7 +260,7 @@ async def route(state: State, runtime: Runtime[Context]) -> dict:
     try:
         if SECRET.search(question) or re.search(r"(?:密码|token|api.?key)\s*[:：=]\s*\S+", question, re.I):
             return {"result": reply(state, "请勿在对话中发送密码或密钥；平台授权请使用「我的」。", outcome="CLARIFY")}
-        if direct := direct_read(question, state.get("references", {}), today):
+        if not direct_room_query(question) and (direct := direct_read(question, state.get("references", {}), today)):
             return {"calls": validate_plan([(direct[1], direct[2])])}
         if context.model is None and academic_reads.is_exam_query(question) and not academic_reads.COMPOUND.search(question):
             return {"result": reply(state, "请告诉我要查的课程名称，或直接问本学期有哪些考试。",
@@ -270,6 +270,7 @@ async def route(state: State, runtime: Runtime[Context]) -> dict:
         inherited = continued_room(question, state.get("references", {}))
         if state["intent_result"].intent == Intent.classroom_query and (direct_room_query(question) or inherited):
             conditional = re.search(r"(?:没(?:有)?课|没排课|无课).{0,16}(?:找|查|空教室)", question)
+            conditional = conditional or (inherited and state.get("references", {}).get("ROOM_IF_FREE"))
             name = "find_classrooms_if_no_courses" if conditional else "find_available_classrooms"
             return {"calls": validate_plan([(name, inherited or domains.RoomSearch())])}
         clauses, fixed, complete = activity_calls(question, today)
@@ -340,7 +341,7 @@ async def route(state: State, runtime: Runtime[Context]) -> dict:
                 "工具只在有实际需要时使用，有卡片时只讲重点。"
             )}, {"role": "user", "content": "前文可引用的已验证实体（按各类展示顺序）：" +
                 json.dumps({k: v for k, v in state.get("references", {}).items()
-                            if k not in {"COURSE_TASK", "PENDING_COURSE", "AI_COURSE_LIST", "HISTORY", "COMPRESSED_HISTORY"}}, ensure_ascii=False)
+                            if k not in {"DISPLAYED_COURSES", "COURSE_TASK", "PENDING_COURSE", "AI_COURSE_LIST", "HISTORY", "COMPRESSED_HISTORY"}}, ensure_ascii=False)
                 if state.get("references") else "本对话暂没有可引用的实体。"},
             {"role": "user", "content": '已识别意图（仅用于计划，不能作为事实）：' + state['intent_result'].model_dump_json()
                 + '；回复语言和风格可参考已保存偏好，当前消息优先：' + json.dumps(state.get('reply_preferences', []), ensure_ascii=False)
@@ -464,6 +465,17 @@ async def execute_domain(name: str, args: domains.Arguments, state: State, conte
         question = state["request"].question
         now = context.clock().astimezone(SHANGHAI)
         args = resolve_intent(args, question, now, inherit=bool(continued_room(question, state.get("references", {}))))
+        if re.search(r"这节课(?:的时间|期间|同时段)?|这门课的时间|这个时[间段]|同一时段|同一时间", question):
+            refs = state.get("references", {}).get("DISPLAYED_COURSES", [])
+            if len(refs) != 1:
+                return reply(state, "请先选定一节课，或给出找空教室的日期和时段。", outcome="CLARIFY")
+            course, notice = await verified_course(campus, refs[0])
+            if not course:
+                return reply(state, notice, outcome="CLARIFY")
+            if DATE.search(question) and args.date != course.date:
+                return reply(state, "所说日期和课次不一致，请核对查询时间。", outcome="CLARIFY")
+            args = domains.RoomSearch(date=course.date, from_time=course.startTime, to_time=course.endTime,
+                floor=args.floor, building=args.building, campus=args.campus, min_capacity=args.min_capacity)
         slots = None
         conditional = name == "find_classrooms_if_no_courses"
         if conditional:
@@ -479,15 +491,16 @@ async def execute_domain(name: str, args: domains.Arguments, state: State, conte
                 point = now.time() if args.current else args.at_time
                 selected = ([slot for slot in slots if slot.start <= point < slot.end] if point is not None else
                             [slot for slot in slots if args.start_unit <= slot.unit <= (args.end_unit or args.start_unit)])
-                if selected:
-                    lower = datetime.combine(args.date, selected[0].start, SHANGHAI)
-                    upper = datetime.combine(args.date, selected[-1].end, SHANGHAI)
+                if not selected:
+                    return reply(state, "该时间不在可核验的上课节次内，请换个时间。", outcome="CLARIFY")
+                lower = datetime.combine(args.date, selected[0].start, SHANGHAI)
+                upper = datetime.combine(args.date, selected[-1].end, SHANGHAI)
             overlaps = [row for row in schedule.courses
                         if datetime.combine(args.date, row.course.startTime, SHANGHAI) < upper
                         and lower < datetime.combine(args.date, row.course.endTime, SHANGHAI)]
             if overlaps:
                 return reply(state, "这段时间有课。", campus_cards=[course_card(row) for row in overlaps[:8]],
-                             composition="DATA_ONLY")
+                             composition="DATA_ONLY", tool_status="READY", outcome="MATCHES")
         alternate = re.fullmatch(r"(?:这个楼|这栋楼|这里)?(?:没有的话|没有就)(?:看|查|换成)?([^，,。？?]{1,20})[？?。]?", question)
         prior_filter = state.get("references", {}).get("ROOM_FILTERS") or {}
         if alternate and prior_filter.get("building"):
@@ -500,6 +513,7 @@ async def execute_domain(name: str, args: domains.Arguments, state: State, conte
             result = await search_classrooms(campus, args, question, context.clock, slots)
         lead = "这段时间课表上没有安排。" if conditional else ""
         return reply(state, lead + result.answer, campus_cards=result.cards, classroom_query=result.query,
+                     room_if_free=conditional,
                      results_truncated=result.truncated, outcome="CLARIFY" if result.clarification else "MATCHES" if result.cards else "LIMITED_NO_MATCH",
                      composition="DATA_ONLY")
     elif name == "get_academic_plan":
@@ -1005,7 +1019,8 @@ async def tools(state: State, runtime: Runtime[Context]) -> dict:
 def after_tools(state: State) -> str:
     """Avoid a generation step and checkpoint for results that are already final."""
     result = state["result"]
-    if (state.get("fast_schedule") or result.outcome in {"ACTION", "CHAT", "CLARIFY", "ERROR"}
+    if (state.get("fast_schedule") or len(state["calls"]) == 1 and state["calls"][0][0] == "find_classrooms_if_no_courses"
+            or result.outcome in {"ACTION", "CHAT", "CLARIFY", "ERROR"}
             or result.activity_queries or result.authorization_required or result.public_sources or result.tool_status == "CONFIRM_IN_APP"
             or any(name in {"search_competitions", "get_academic_grades", "get_assistant_course_history", "get_exam_schedule", "get_semesters", "get_unscheduled_lessons"} for name, _ in state["calls"])):
         return END
@@ -1200,7 +1215,7 @@ async def recognize_intent(state: State, runtime: Runtime[Context]) -> dict:
             return {"intent_result": IntentResult(intent=Intent.schedule_query, confidence=1),
                     "calls": validate_plan([("get_course_detail", detail)]), "fast_schedule": True}
         today = now.astimezone(SHANGHAI).date()
-        if direct := direct_read(question, state.get("references", {}), today):
+        if not direct_room_query(question) and (direct := direct_read(question, state.get("references", {}), today)):
             result = {"intent_result": IntentResult(intent=direct[0], confidence=1)}
             if direct[1] == "get_courses_by_date":
                 return result | {"calls": validate_plan([(direct[1], direct[2])]), "fast_schedule": True}

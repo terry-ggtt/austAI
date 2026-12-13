@@ -58,14 +58,14 @@ export function newConversationId() {
  * @returns The chat screen with composer and latest course task.
  */
 export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, viewSchedule, authorize, resume, openPortal,
-  chatId, canRestoreDraft, onNewChat, active, close, leaveCompletion, retryLeaveCompletion, onLeaveCancelled }: {
+  chatId, restoredChat, onNewChat, active, close, leaveCompletion, retryLeaveCompletion, onLeaveCancelled }: {
   active: boolean; close: () => void;
   api: CampusApi; open: (id: number) => void; openCampus: (card: CampusCard) => void;
   openLeave: (action: LeaveAction) => void;
   onCourseSaved: (date: string) => void; viewSchedule: () => void;
   authorize: (platform: Platform, question?: string) => void;
   resume?: { question: string; sequence: number }; openPortal: () => void;
-  chatId?: string; canRestoreDraft: boolean; onNewChat: () => void;
+  chatId?: string; restoredChat: boolean; onNewChat: () => void;
   leaveCompletion?: { taskId: string; revision: string; error?: string };
   retryLeaveCompletion?: () => void;
   onLeaveCancelled?: () => void;
@@ -299,12 +299,13 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
         <Icon name="color-palette-outline" size={14} color={persona.accent} />
 
       </MotionPressable>
-      {(turns.length > 0 || canRestoreDraft) && !pending && (
+      {(turns.length > 0 || restoredChat) && !pending && (
         <IconButton
-          label="开启新对话"
+          label={restoredChat ? "对话选项" : "开启新对话"}
           name="create-outline"
           tone="subtle"
-          onPress={() => Alert.alert('开启新对话？', '当前消息和未发送的内容将从本页清除。', [
+          onPress={() => Alert.alert(restoredChat ? '对话选项' : '开启新对话？', '开启新对话会清除本页消息和未发送的内容。', [
+            ...(restoredChat ? [{ text: '查找加课草稿', onPress: () => { void send('继续加课草稿'); } }] : []),
             { text: '取消', style: 'cancel' },
             { text: '新对话', onPress: () => {
               if (request.current) return;
@@ -336,8 +337,6 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
       onContentSizeChange={() => { if (turns.length && followTail.current) history.current?.scrollToEnd({ animated: false }); }}>
 
       {turns.length === 0 && <>
-        {canRestoreDraft && <LinkCard title="继续加课草稿" icon="calendar-outline"
-          onPress={() => { void send('继续加课草稿'); }} testID="resume-course-draft" />}
         <MotionSurface style={s.stageCard}>
           <View style={s.stageTop}>
             <MotionPressable accessibilityRole="button" accessibilityLabel="轻触学伴切换提示" onPress={pokeCompanion} scaleTo={0.94}>
@@ -608,12 +607,13 @@ function classroomPreview(card: CampusCard) {
   const detail = card.classroom;
   if (!detail) return undefined;
   const active = detail.periods.find(slot => slot.unit === detail.current_period);
-  const free = detail.periods.filter(slot => slot.status === 'AVAILABLE');
+  const matched = new Set(detail.free_runs.flatMap(run => run.periods));
+  const free = detail.periods.filter(slot => slot.status === 'AVAILABLE' && matched.has(slot.unit));
   const preview = free.slice(0, 3).map(slot => `第${slot.unit}节 ${periodTime(slot)}`).join('、');
   return [
-    [detail.building, detail.floor ? (/^-\d+$/.test(detail.floor) ? '地下' + detail.floor.slice(1) + '层'
+    [card.when, detail.building, detail.floor ? (/^-\d+$/.test(detail.floor) ? '地下' + detail.floor.slice(1) + '层'
       : /^\d+$/.test(detail.floor) ? detail.floor + '楼' : detail.floor) : null].filter(Boolean).join(' · '),
-    [active && detail.is_occupied_now === false ? `第${active.unit}节 ${periodTime(active)} 未排课` : null,
+    [active?.status === 'AVAILABLE' && detail.is_occupied_now === false ? `第${active.unit}节 ${periodTime(active)} 未排课` : null,
       `全天${detail.total_free_periods}节未排课`].filter(Boolean).join(' · '),
     preview ? preview + (free.length > 3 ? ' 等' : '') : '',
   ].filter(Boolean).join('\n');

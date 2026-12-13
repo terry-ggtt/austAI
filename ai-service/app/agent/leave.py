@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from app.agent.app_guidance import NO_LEAVE
 
-from app.agent.services import PrivateCampus, ToolError
+from app.agent.services import PrivateCampus, ToolError, verified_course
 from app.clients.model import ModelError
 from app.schemas import (
     ClarificationOption,
@@ -52,6 +52,8 @@ FULL_RANGE = re.compile(
 DATE_ISO = re.compile(r"(?<!\d)(\d{4})[-/]([01]?\d)[-/]([0-3]?\d)(?!\d)")
 DATE_CN = re.compile(r"(?<!\d)([01]?\d)月([0-3]?\d)[日号]?")
 COURSE_MENTION = re.compile(r"(?:的)?课(?:程)?|上课|早八|晚自习|第?[一二三四五六七八九十\d]+(?:[-—~至到]?[一二三四五六七八九十\d]*)节")
+POINTED_COURSE = re.compile(r"(?:这|那)(?:个|节|门|堂|次)?课|刚才(?:查到)?的课|刚刚的课|这节|那节")
+COURSE_CHOICE = re.compile(r"(?:选|就|改成)?(?:第([一二两三四五六七八九十\d]+)(?:门|节|个|堂)|最后一(?:门|节|个|堂))课?")
 SECTION_RANGE = re.compile(r"第?\s*([一二三四五六七八九十\d]{1,2})\s*(?:[-—~至到、,，]?\s*([一二三四五六七八九十\d]{1,2}))?\s*节")
 COLLOQUIAL_ILLNESS = re.compile(
     r"(?:我|今天|昨晚|突然|有点|身体)?(生病了?|发烧了?|感冒了?|头疼|头痛|肚子疼|胃疼|胃痛|牙疼|牙痛|身体不适|不舒服|去(?:校)?医院[^\s，,。；;]{0,10})"
@@ -101,15 +103,6 @@ UNIT_TIMES: dict[int, tuple[str, str]] = {
     10: ("19:20", "20:05"),
     11: ("20:15", "21:00"),
     12: ("21:10", "21:55"),
-}
-
-PERIOD_WINDOWS: dict[str, tuple[str, str]] = {
-    "上午": ("08:00", "11:40"),
-    "下午": ("14:00", "17:40"),
-    "晚上": ("19:20", "21:55"),
-    "晚间": ("19:20", "21:55"),
-    "全天": ("08:00", "21:55"),
-    "一整天": ("08:00", "21:55"),
 }
 
 CN_NUMBERS = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10, "十一": 11, "十二": 12}
@@ -179,7 +172,7 @@ def route(question: str, prior_leave: dict | None = None) -> str | None:
         return None
     if RESTART_LEAVE.search(text):
         return "DRAFT"
-    if APPLY.search(text) and (TRAVEL.search(text) or APPLY_CUE.search(text) or re.fullmatch(r"(?:我要|我想|帮我)?请假[。！!？? ]*", text)):
+    if APPLY.search(text) and (TRAVEL.search(text) or APPLY_CUE.search(text) or POINTED_COURSE.search(text) or COURSE_CHOICE.search(text) or re.fullmatch(r"(?:我要|我想|帮我)?请假[。！!？? ]*", text)):
         return "DRAFT"
     if prior_leave and prior_leave.get("active"):
         if _is_leave_follow_up(text, prior_leave):
@@ -383,12 +376,27 @@ def fallback(question: str, now: datetime, prior_step: str | None = None, prior_
     )
 
 
+async def _displayed_course(question: str, refs: list, private: PrivateCampus | None):
+    """Re-read an owned occurrence. A stale card must never silently change the leave window."""
+    if not refs or not private or not private.bearer:
+        return None, "没有可核对的课次，请先查课表或直接告诉我日期和时间。"
+    if choice := COURSE_CHOICE.search(question):
+        index = _parse_cn_int(choice[1]) if choice[1] else len(refs)
+        candidates = refs[index - 1:index] if index else []
+    else:
+        named = [ref for ref in refs if ref[1] in question]
+        candidates = named or refs
+    if len(candidates) != 1:
+        return None, f"上次展示了 {len(refs)} 个课次，请按卡片顺序选择，例如「第1门」。"
+    return await verified_course(private, candidates[0])
+
+
 async def _resolve_course_window(
     question: str,
     day: date,
     private: PrivateCampus | None,
 ) -> tuple[str | None, str | None, list[str]]:
-    """When user asks to take leave for classes (e.g. '明天下午的课'), match their timetable or AUST period defaults."""
+    """When user asks to take leave for classes (e.g. '明天下午的课'), match only verified timetable data."""
     period = next((p for p in ("上午", "下午", "晚上", "晚间", "全天", "一整天") if p in question), None)
     if not COURSE_MENTION.search(question):
         return None, None, []
@@ -397,6 +405,8 @@ async def _resolve_course_window(
     if private and private.bearer:
         try:
             timetable = await private.get_my_schedule(day, day)
+            if timetable.status != "READY":
+                return None, None, []
             day_courses = [occ.course for occ in timetable.courses if occ.course.date == day]
             if period == "上午":
                 day_courses = [c for c in day_courses if c.startTime.strftime("%H:%M") < "12:30"]
@@ -416,8 +426,7 @@ async def _resolve_course_window(
         except ToolError:
             return None, None, []
 
-    slot = PERIOD_WINDOWS.get(period or "全天", ("08:00", "21:55"))
-    return f"{day.isoformat()} {slot[0]}", f"{day.isoformat()} {slot[1]}", []
+    return None, None, []
 
 
 async def action(
@@ -429,6 +438,7 @@ async def action(
     *,
     private: PrivateCampus | None = None,
     prior_leave: dict | None = None,
+    course_refs: list | None = None,
 ) -> tuple[LeaveAction | None, str, list[ClarificationOption], Literal["ACADEMIC", "SECOND_CLASSROOM", "CPDAILY"] | None, str]:
     """Execute leave/report/records/checkin orchestration without sending unconfirmed campus writes."""
     if kind in {"CANCEL", "COMPLETE"}:
@@ -597,7 +607,10 @@ async def action(
                          or TIME_EXPLICIT_PREFIX.search(question) or SECTION_RANGE.search(question))
     known_follow_up = bool(clear or looks_like_follow_up(question))
     explicit_range = bool(FULL_RANGE.search(question) or clock_range(clock_numbers(question)))
-    needs_model = not clear and (explicit_time and not explicit_range and not {"start", "end"} <= patch.keys()
+    target_day = _extract_target_date(question, now)
+    referring = bool(POINTED_COURSE.search(question) or (not target_day and (
+        COURSE_CHOICE.search(question) or any(ref[1] and ref[1] in question for ref in course_refs or []))))
+    needs_model = not referring and not clear and (explicit_time and not explicit_range and not {"start", "end"} <= patch.keys()
                                 or not known_follow_up and not prior and not patch and len(question.strip("。！!？? ")) > 8)
 
     if needs_model and callable(getattr(model, "complete", None)):
@@ -633,7 +646,6 @@ async def action(
             pass
 
     matched_courses: list[str] = list(prior.matched_courses) if prior else []
-    target_day = _extract_target_date(question, now)
     if explicit_time and (target_day or prior and prior.start) and extracted.start and extracted.end:
         for field in ("start", "end"):
             if value := validated_time(getattr(extracted, field)):
@@ -643,10 +655,25 @@ async def action(
     if extracted.destination and extracted.destination in question and "/" in extracted.destination:
         patch.setdefault("destination", extracted.destination)
     courses = []
-    if not clear.intersection({"start", "end"}) and not {"start", "end"} <= patch.keys() and target_day and COURSE_MENTION.search(question):
-        start, end, courses = await _resolve_course_window(question, target_day, private)
-        if start and end:
+    course_notice = ""
+    if not clear.intersection({"start", "end"}) and not (explicit_range and {"start", "end"} <= patch.keys()):
+        if referring:
+            course, course_notice = await _displayed_course(question, course_refs or [], private)
+            if course and (not target_day or target_day == course.date):
+                if explicit_range:
+                    timed = fallback(question, now, prior_start=course.date.isoformat())
+                    patch.update(start=timed.start, end=timed.end)
+                else:
+                    patch.update(start=f"{course.date} {course.startTime:%H:%M}", end=f"{course.date} {course.endTime:%H:%M}")
+                    courses = [f"{course.courseName}（{course.startTime:%H:%M}–{course.endTime:%H:%M}）"]
+            else:
+                patch.update(start=None, end=None)
+                course_notice = course_notice or "所说日期和课次不一致，请重新核对。"
+        elif not {"start", "end"} <= patch.keys() and target_day and COURSE_MENTION.search(question):
+            start, end, courses = await _resolve_course_window(question, target_day, private)
             patch.update(start=start, end=end)
+            if not courses:
+                course_notice = "未能核实该时段的课次，请核对课表或直接填写时间。"
     old = prior.model_dump(include=set(LeaveDraftFields.model_fields)) if prior else {}
     if "reason" not in clear and (reason := patch.get("reason", old.get("reason"))) and len(reason.strip()) < 10:
         patch["reason"] = complete_leave_reason(reason, old.get("reason"))
@@ -681,6 +708,10 @@ async def action(
         step = "CONFIRM"
     labels = {"leave_type": "请假类型", "start": "起止时间", "end": "起止时间", "reason": "请假原因", "destination": "离校目的地"}
     answer = ("还需补充或核对" + "、".join(dict.fromkeys(labels[field] for field in missing)) + "。") if missing else "请在正式请假表单核对已识别的信息。"
+    if course_notice:
+        answer = course_notice + answer
+    elif courses:
+        answer = f"已按{fields.start[:10]}的{'、'.join(courses)}预填请假时间。" + answer
     if invalid_time:
         answer = "结束时间须晚于开始时间。现有请假时间已保留，请重新补充。"
     draft = LeaveDraftAction(**fields.model_dump(), task_id=prior.task_id if prior else None,

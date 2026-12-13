@@ -1,12 +1,13 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, PanResponder, Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Alert, Animated, PanResponder, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { errorMessage, type CampusApi } from './api';
 import { c, campusDay, Chip, InfoRow, monday, Panel, ReadError, shiftDay, sourceTime, StatusBadge, useCampusRead, useScreenBack } from './campusUi';
 import type { CourseOccurrence } from './contracts';
 import { Button, colors, Heading, Icon, IconButton, StatusBox, styles } from './ui';
 import { ManualCourseEditor } from './ManualCourse';
 import { examStatus, type Exam } from './examPresentation';
-import { courseAccent, swipeWeek, timetableRows } from './timetableGrid';
+import { courseAccent, swipeWeek, timetableLayout, timetableRows } from './timetableGrid';
+import { useMotionDisabled } from './motion';
 import type { TimetableCache } from './timetableCache';
 
 /**
@@ -18,6 +19,8 @@ export const TimetableGrid = memo(function TimetableGrid({ start, rows, exams, o
 }) {
   const days = useMemo(() => Array.from({ length: 7 }, (_, index) => shiftDay(start, index)), [start]);
   const slots = useMemo(() => timetableRows(days, rows, exams), [days, rows, exams]);
+  const [height, setHeight] = useState(0);
+  const layout = timetableLayout(slots, height);
   const today = campusDay();
   const accents = [s.blueCourse, s.tealCourse, s.violetCourse];
   const bars = [colors.forest, colors.teal, colors.violet];
@@ -30,49 +33,56 @@ export const TimetableGrid = memo(function TimetableGrid({ start, rows, exams, o
         const isToday = day === today;
         return <View key={day} style={[s.day, isToday && s.currentDayHeader]}>
           <View style={[s.weekdayBadge, isToday && s.weekdayBadgeToday]}>
-            <Text style={[s.weekday, isToday && s.currentText]}>周{'一二三四五六日'[index]}</Text>
+            <Text maxFontSizeMultiplier={1.1} style={[s.weekday, isToday && s.currentText]}>周{'一二三四五六日'[index]}</Text>
           </View>
-          <Text style={[s.date, isToday && s.currentDateText]}>{day.slice(5).replace('-', '.')}</Text>
+          <Text maxFontSizeMultiplier={1.1} style={[s.date, isToday && s.currentDateText]}>{day.slice(5).replace('-', '.')}</Text>
+          </View>;
+      })}
+    </View>
+    <View style={s.body} onLayout={event => setHeight(event.nativeEvent.layout.height)}>
+      {slots.map((slot, index) => {
+        const row = layout[index];
+        return <View key={slot.key} style={[s.gridRow, { flex: row.weight }]}>
+          <View style={s.clock}>
+            <Text maxFontSizeMultiplier={1.15} style={s.section}>{slot.label}</Text>
+            {row.height >= 30 && <Text maxFontSizeMultiplier={1.1} style={s.clockTime}>{slot.start}</Text>}
+            {row.height >= 42 && <Text maxFontSizeMultiplier={1.1} style={s.clockTime}>{slot.end}</Text>}
+          </View>
+          {slot.cells.map((items, dayIndex) => {
+            const tileHeight = (row.height - 4) / Math.max(1, items.length + slot.examCells[dayIndex].length);
+            const lines = tileHeight >= 85 ? 3 : tileHeight >= 50 ? 2 : 1;
+            return <View key={days[dayIndex]} style={[s.cell, days[dayIndex] === today && s.todayCell]}>
+              {slot.examCells[dayIndex].map(exam => <Pressable key={exam.id} accessibilityRole="button"
+                accessibilityLabel={exam.name + '，' + examStatus(exam, now)} onPress={() => Alert.alert(exam.name,
+                  [exam.type, exam.day + ' ' + exam.start + '–' + exam.end, exam.room, examStatus(exam, now)].filter(Boolean).join('\n'))}
+                style={s.examTile}>
+                <Text style={s.courseName} maxFontSizeMultiplier={1.1} numberOfLines={lines}>{exam.name}</Text>
+                <Text style={s.manualLabel}>{examStatus(exam, now) === '已考完' ? '已考完' : '考试'}</Text>
+              </Pressable>)}
+              {items.map(item => {
+                const { course } = item;
+                const accentIdx = courseAccent(course);
+                const manual = item.source !== 'ACADEMIC';
+                const primarySlot = !seenCourseIds.has(item.id);
+                seenCourseIds.add(item.id);
+                return <Pressable key={item.id} accessibilityRole="button" onPress={() => open(item)}
+                  accessibilityLabel={[course.courseName, course.classroom, course.teacher, item.source === 'ACADEMIC' ? '教务课' : item.source === 'MANUAL' ? '手动课程' : 'AI 添加',
+                    `${course.startTime.slice(0, 5)} 至 ${course.endTime.slice(0, 5)}`, item.conflict && '时间冲突'].filter(Boolean).join('，')}
+                  style={({ pressed }) => [s.course, manual ? s.manualCourse : accents[accentIdx], item.conflict && s.conflictTile, pressed && styles.dim]}
+                  testID={primarySlot ? `course-${item.id}` : `course-${item.id}-${slot.key}`}>
+                  <View style={[s.courseBar, { backgroundColor: manual ? colors.amber : bars[accentIdx] }]} />
+                  <Text numberOfLines={lines} maxFontSizeMultiplier={1.1} style={s.courseName}>{course.courseName}</Text>
+                  {!!course.classroom && tileHeight >= 38 && <Text maxFontSizeMultiplier={1.1} numberOfLines={tileHeight >= 68 ? 2 : 1} style={s.courseMeta}>{course.classroom}</Text>}
+                  {!!course.teacher && !manual && !item.conflict && tileHeight >= 94 && <Text numberOfLines={1} style={s.courseMeta}>{course.teacher}</Text>}
+                  {manual && !item.conflict && <Text style={s.manualLabel}>{item.source === 'MANUAL' ? '手动' : 'AI'}</Text>}
+                  {item.conflict && <Text style={s.conflict}>冲突</Text>}
+                </Pressable>;
+              })}
+            </View>;
+          })}
         </View>;
       })}
     </View>
-    {slots.map(slot => <View key={slot.key}
-      style={[s.gridRow, s.slot, slot.compact && !slot.cells.some(items => items.length) && s.compactSlot]}>
-      <View style={s.clock}>
-        <Text style={s.section}>{slot.label}</Text>
-        <Text style={s.clockTime}>{slot.start}</Text>
-        <Text style={s.clockTime}>{slot.end}</Text>
-      </View>
-      {slot.cells.map((items, dayIndex) => <View key={days[dayIndex]} style={[s.cell, days[dayIndex] === today && s.todayCell]}>
-        {slot.examCells[dayIndex].map(exam => <Pressable key={exam.id} accessibilityRole="button"
-          accessibilityLabel={exam.name + '，' + examStatus(exam, now)} onPress={() => Alert.alert(exam.name,
-            [exam.type, exam.day + ' ' + exam.start + '–' + exam.end, exam.room, examStatus(exam, now)].filter(Boolean).join('\n'))}
-          style={s.examTile}>
-          <Text style={s.courseName} numberOfLines={3}>{exam.name}</Text>
-          <Text style={s.manualLabel}>{examStatus(exam, now) === '已考完' ? '已考完' : '考试'}</Text>
-        </Pressable>)}
-        {items.map(item => {
-          const { course } = item;
-          const accentIdx = courseAccent(course);
-          const manual = item.source !== 'ACADEMIC';
-          const primarySlot = !seenCourseIds.has(item.id);
-          seenCourseIds.add(item.id);
-          return <Pressable key={item.id} accessibilityRole="button" onPress={() => open(item)}
-            accessibilityLabel={[course.courseName, course.classroom, course.teacher, item.source === 'ACADEMIC' ? '教务课' : item.source === 'MANUAL' ? '手动课程' : 'AI 添加',
-              `${course.startTime.slice(0, 5)} 至 ${course.endTime.slice(0, 5)}`, item.conflict && '时间冲突'].filter(Boolean).join('，')}
-            style={({ pressed }) => [s.course, manual ? s.manualCourse : accents[accentIdx], pressed && styles.dim]}
-            testID={primarySlot ? `course-${item.id}` : `course-${item.id}-${slot.key}`}>
-            <View style={[s.courseBar, { backgroundColor: manual ? colors.amber : bars[accentIdx] }]} />
-            <Text numberOfLines={3} style={s.courseName}>{course.courseName}</Text>
-            {!!course.classroom && <Text numberOfLines={2} style={s.courseMeta}>{course.classroom}</Text>}
-            {!!course.teacher && <Text numberOfLines={1} style={s.courseMeta}>{course.teacher}</Text>}
-            {course.startUnit == null && <Text numberOfLines={1} style={s.courseMeta}>{course.startTime.slice(0, 5)}-{course.endTime.slice(0, 5)}</Text>}
-            {manual && <Text style={s.manualLabel}>{item.source === 'MANUAL' ? '手动' : 'AI'}</Text>}
-            {item.conflict && <Text style={s.conflict}>冲突</Text>}
-          </Pressable>;
-        })}
-      </View>)}
-    </View>)}
   </View>;
 });
 
@@ -113,16 +123,17 @@ const WeekAgenda = memo(function WeekAgenda({ start, rows, exams, open, now }: {
 });
 
 /** Reads the current term locally and queues school refresh only after the sync button is pressed. */
-export function TimetableScreen({ api, signed, active, authorize, open, changed, addedDate, refreshVersion, exams, onScrollActivity, onEditorVisibility,
+export function TimetableScreen({ api, signed, active, authorize, ask, open, changed, addedDate, refreshVersion, exams, onScrollActivity, onEditorVisibility,
   cache: deviceCache, owner, offline = false }: {
   api: CampusApi; signed: boolean; active: boolean; authorize: () => void; open: (row: CourseOccurrence) => void; changed: () => void; addedDate?: string; refreshVersion?: number;
-  exams: Exam[]; onScrollActivity?: () => void; onEditorVisibility?: (visible: boolean) => void;
+  exams: Exam[]; ask?: () => void; onScrollActivity?: () => void; onEditorVisibility?: (visible: boolean) => void;
   cache: TimetableCache; owner?: string; offline?: boolean;
 }) {
   const [start, setStart] = useState(monday);
-  const { width, fontScale } = useWindowDimensions();
-  const [listPreference, setListPreference] = useState<boolean>();
-  const listMode = listPreference ?? (width < 350 || fontScale >= 1.3);
+  const { width } = useWindowDimensions();
+  const [listMode, setListMode] = useState(false);
+  const reduced = useMotionDisabled();
+  const offset = useRef(new Animated.Value(0)).current;
   const [adding, setAdding] = useState(false);
   useEffect(() => {
     if (!active || !adding) return;
@@ -244,18 +255,38 @@ export function TimetableScreen({ api, signed, active, authorize, open, changed,
     });
   }, [firstWeek, lastDay]);
 
-  const gesture = useMemo(() => PanResponder.create({
-    onMoveShouldSetPanResponderCapture: (_, motion) => swipeWeek(motion.dx, motion.dy, 16) !== 0,
-    onPanResponderGrant: onScrollActivity,
-    onPanResponderRelease: (_, motion) => { moveWeek(swipeWeek(motion.dx, motion.dy)); },
-  }), [moveWeek, onScrollActivity]);
+  const gesture = useMemo(() => {
+    function settle() {
+      Animated.spring(offset, { toValue: 0, stiffness: 310, damping: 31, mass: 0.85, useNativeDriver: true }).start();
+    }
+    return PanResponder.create({
+      onMoveShouldSetPanResponderCapture: (_, motion) => swipeWeek(motion.dx, motion.dy, 12) !== 0,
+      onPanResponderGrant: () => { offset.stopAnimation(); onScrollActivity?.(); },
+      onPanResponderMove: (_, { dx }) => {
+        if (reduced) return;
+        const edge = dx > 0 ? start <= firstWeek : shiftDay(start, 7) > lastDay;
+        const limit = Math.max(1, width * (edge ? 0.09 : 0.34));
+        offset.setValue(limit * Math.tanh(dx / limit));
+      },
+      onPanResponderRelease: (_, motion) => {
+        const direction = swipeWeek(motion.dx, motion.dy, Math.min(60, width * 0.15));
+        const next = shiftDay(start, direction * 7);
+        if (direction && next >= firstWeek && next <= lastDay) {
+          moveWeek(direction);
+          if (!reduced) offset.setValue(direction * width * 0.24);
+        }
+        settle();
+      },
+      onPanResponderTerminate: settle,
+    });
+  }, [moveWeek, onScrollActivity, reduced, offset, width, firstWeek, lastDay, start]);
 
   /** Queues current-term sync, then tracks it via local status reads. */
   async function refreshSchool() {
     if (syncing) return;
     setSyncing(true); setFeedback('');
     try {
-      await api.synchronize(); retryStatus(); setFeedback('已请求同步课表。');
+      await api.synchronize(); retryStatus();
     } catch (error) { setFeedback(errorMessage(error)); }
     finally { setSyncing(false); }
   }
@@ -266,63 +297,63 @@ export function TimetableScreen({ api, signed, active, authorize, open, changed,
     </ScrollView>
   </View>;
 
-  return <View style={styles.root} testID="timetable-screen">
-    <ScrollView contentContainerStyle={signed ? s.scheduleContent : styles.content} keyboardShouldPersistTaps="handled"
-      showsVerticalScrollIndicator={false} onScrollBeginDrag={onScrollActivity}
-      refreshControl={signed && !offline ? <RefreshControl refreshing={sync.state.type === 'loading'} onRefresh={() => { retryStatus(); retry(); }} colors={[colors.forest]} /> : undefined}>
-      {!signed ? <>
-        <Heading title="我的课表" subtitle="教务平台 · 以实际排课日期为准" />
-        <StatusBox title="连接教务后查看课表" testID="timetable-auth" action={{ title: '登录与授权', run: authorize }}>课表仅对本人开放。</StatusBox>
-      </> : <>
-        <View style={s.toolbar}>
-          <View style={s.toolbarTitle}>
-            <Text accessibilityRole="header" style={styles.title}>{week ? `第 ${week} 周` : '我的课表'}</Text>
-            <Text style={s.termName} numberOfLines={1}>
-              {`${start.slice(5)} – ${end.slice(5)}${week != null && week === term?.currentWeek ? ' · 本周' : ''}${term?.name ? ' · ' + term.name : ''}`}
-            </Text>
-          </View>
-          {!offline && <IconButton label="同步课表" name="refresh" testID="sync-current-schedule" disabled={syncing || inProgress} onPress={() => { void refreshSchool(); }} />}
-          {!offline && <IconButton label="添加课程" name="add" testID="add-course" disabled={!term || denied} onPress={() => setAdding(true)} />}
-          <IconButton label="选择教学周" name="calendar-outline" testID="choose-week" disabled={!weeks.length} onPress={() => setShowWeeks(!showWeeks)} />
-        </View>
+  if (!signed) return <ScrollView contentContainerStyle={styles.content} testID="timetable-screen">
+    <Heading title="我的课表" subtitle="教务平台 · 以实际排课日期为准" />
+    <StatusBox title="连接教务后查看课表" testID="timetable-auth" action={{ title: '登录与授权', run: authorize }}>课表仅对本人开放。</StatusBox>
+  </ScrollView>;
 
-        <View style={s.weekSwitcher}>
-          <IconButton label="上一周" name="chevron-back" testID="week-prev" disabled={!canMove || start <= firstWeek} onPress={() => moveWeek(-1)} />
-          <Chip text={start === monday() ? '本周' : '回本周'} selected={start === monday()} onPress={() => { setStart(monday()); setShowWeeks(false); }} />
-          <IconButton label="下一周" name="chevron-forward" testID="week-next" disabled={!canMove || shiftDay(start, 7) > lastDay} onPress={() => moveWeek(1)} />
-          <View style={{ flex: 1 }} />
-          <Chip text={listMode ? '看周表' : '看列表'} testID="toggle-week-layout" onPress={() => setListPreference(!listMode)} />
-        </View>
-        {showWeeks && weeks.length > 0 && <Panel>
-          <Text style={c.label}>跳转教学周</Text>
-          <View style={c.row}>{weeks.map((day, i) =>
-            <Chip key={day} selected={day === start} text={`第 ${i + 1} 周`}
-              onPress={() => { setStart(day); setShowWeeks(false); }} />)}</View>
-        </Panel>}
-        <View style={s.statusLine}>
-          <StatusBadge text={snapshot ? syncMessage(snapshot.errorCode ?? snapshot.status) : sync.state.type === 'error' ? '未获取同步状态' : '读取中'}
-            warning={snapshot?.status === 'FAILED'} />
-          <Text style={s.syncTime}>{sourceTime(snapshot?.lastSyncedAt) ? '最近同步 ' + sourceTime(snapshot?.lastSyncedAt) : '暂无同步记录'}</Text>
-        </View>
-        {!!feedback && <Text accessibilityLiveRegion="polite" style={[styles.subtitle, { paddingHorizontal: 8 }]}>{feedback}</Text>}
-        {sync.state.type === 'error' && <ReadError error={sync.state.message} retry={retryStatus} />}
-        {!offline && term && !currentWeek && read.state.type !== 'error' && <StatusBox title={inProgress ? '正在逐周同步课表' : '读取教务课表'} busy />}
-        {read.state.type === 'error' && <ReadError error={read.state.message} retry={retry} />}
-        {(currentWeek || exams.length > 0) && <>
-          {currentWeek?.status === 'SYNC_STALE' && <StatusBadge text="数据尚未核验或已过期，不能确认无课" warning />}
-          {!inProgress && currentWeek?.status === 'NO_DATA' && <Text style={[styles.subtitle, { paddingHorizontal: 8 }]}>
-            {showCached ? '上次同步时，该周没有课程记录。' : '该周已同步，教务平台暂无课程记录'}
-          </Text>}
-          <View {...gesture.panHandlers}>
-            {listMode ? <>
+  const syncTime = sourceTime(snapshot?.lastSyncedAt);
+  const updated = snapshot?.status === 'FAILED' ? '同步失败' : offline || showCached ? '本机缓存' : syncing ? '正在同步' : snapshot ? syncMessage(snapshot.errorCode ?? snapshot.status) : '读取中';
+  const range = start.slice(5) + ' – ' + end.slice(5);
+  return <View style={[styles.root, s.scheduleContent]} testID="timetable-screen">
+    <View style={s.toolbar}>
+      <View style={s.toolbarTitle}>
+        <Text accessibilityRole="header" style={s.weekTitle} numberOfLines={1}>{week ? `第 ${week} 周` : '我的课表'}</Text>
+        <Text style={s.termName} numberOfLines={1} accessibilityLiveRegion="polite">
+          {updated}{syncTime && !inProgress && !syncing ? ' · ' + syncTime : ''}
+        </Text>
+      </View>
+      {!offline && <IconButton label="同步课表" name="refresh" testID="sync-current-schedule" disabled={syncing || inProgress} onPress={() => { void refreshSchool(); }} />}
+      {!offline && <IconButton label="添加课程" name="add" testID="add-course" disabled={!term || denied} onPress={() => setAdding(true)} />}
+      <IconButton label="选择教学周" name="calendar-outline" testID="choose-week" disabled={!weeks.length} onPress={() => setShowWeeks(!showWeeks)} />
+      {ask && <IconButton label="打开 AI 助手" name="sparkles-outline" tone="subtle" onPress={ask} />}
+    </View>
+
+    <View style={s.weekSwitcher}>
+      <IconButton label="上一周" name="chevron-back" testID="week-prev" disabled={!canMove || start <= firstWeek} onPress={() => moveWeek(-1)} />
+      <Chip text={start === monday() ? '本周' : '回本周'} selected={start === monday()} onPress={() => { setStart(monday()); setShowWeeks(false); }} />
+      <IconButton label="下一周" name="chevron-forward" testID="week-next" disabled={!canMove || shiftDay(start, 7) > lastDay} onPress={() => moveWeek(1)} />
+      <Text numberOfLines={1} style={s.range}>{range}</Text>
+      <Chip text={listMode ? '看周表' : '看列表'} testID="toggle-week-layout" onPress={() => { setShowWeeks(false); setListMode(!listMode); }} />
+    </View>
+    {showWeeks && weeks.length > 0 ? <ScrollView><Panel>
+      <Text style={c.label}>{term?.name || '跳转教学周'}</Text>
+      <View style={c.row}>{weeks.map((day, i) =>
+        <Chip key={day} selected={day === start} text={`第 ${i + 1} 周`}
+          onPress={() => { setStart(day); setShowWeeks(false); }} />)}</View>
+    </Panel></ScrollView> : <>
+      {snapshot && (snapshot.status === 'FAILED' || snapshot.errorCode) && <Text style={s.warning}>{syncMessage(snapshot.errorCode ?? snapshot.status)}</Text>}
+      {!!feedback && <Text accessibilityLiveRegion="polite" style={[styles.subtitle, { paddingHorizontal: 8 }]}>{feedback}</Text>}
+      {sync.state.type === 'error' && <ReadError error={sync.state.message} retry={retryStatus} />}
+      {!offline && term && !currentWeek && read.state.type !== 'error' && <StatusBox title={inProgress ? '正在逐周同步课表' : '读取教务课表'} busy />}
+      {read.state.type === 'error' && <ReadError error={read.state.message} retry={retry} />}
+      {(currentWeek || exams.length > 0) && <>
+        {currentWeek?.status === 'SYNC_STALE' && <StatusBadge text="数据尚未核验或已过期，不能确认无课" warning />}
+        {!inProgress && currentWeek?.status === 'NO_DATA' && <Text style={[styles.subtitle, { paddingHorizontal: 8 }]}>
+          {showCached ? '上次同步时，该周没有课程记录。' : '该周已同步，教务平台暂无课程记录'}
+        </Text>}
+        <View style={s.body} {...gesture.panHandlers}>
+          <Animated.View style={[s.body, { transform: [{ translateX: offset }],
+            opacity: offset.interpolate({ inputRange: [-width * 0.33, 0, width * 0.33], outputRange: [0.55, 1, 0.55], extrapolate: 'clamp' }) }]}>
+            {listMode ? <ScrollView onScrollBeginDrag={onScrollActivity} contentContainerStyle={{ paddingBottom: 12 }}>
               {currentWeek?.status === 'READY' && !currentWeek.courses.length && !exams.some(item => item.day >= start && item.day <= end) &&
                 <StatusBox title="这周没有课程或手动考试提醒" />}
               <WeekAgenda start={start} rows={currentWeek?.courses ?? emptyCourses} exams={exams} open={open} now={now} />
-            </> : <TimetableGrid start={start} rows={currentWeek?.courses ?? emptyCourses} exams={exams} open={open} now={now} />}
-          </View>
-        </>}
+            </ScrollView> : <TimetableGrid start={start} rows={currentWeek?.courses ?? emptyCourses} exams={exams} open={open} now={now} />}
+          </Animated.View>
+        </View>
       </>}
-    </ScrollView>
+    </>}
   </View>;
 }
 
@@ -390,33 +421,33 @@ export function CourseDetail({ api, id, preview, back, changed }: {
 
 const s = StyleSheet.create({
   examTile: { backgroundColor: colors.violetSoft, borderLeftWidth: 2, borderColor: colors.violet,
-    borderRadius: 6, paddingHorizontal: 3, paddingVertical: 5, minHeight: 48, gap: 3 },
-  scheduleContent: { paddingHorizontal: 12, paddingTop: 12, paddingBottom: 80, gap: 10 },
-  toolbar: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 6 },
-  toolbarTitle: { flex: 1, minWidth: 0, gap: 2 },
-  statusLine: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', paddingHorizontal: 6 },
-  termName: { color: colors.muted, fontSize: 12 },
-  syncTime: { color: colors.muted, fontSize: 12 },
-  weekSwitcher: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+    borderRadius: 6, paddingHorizontal: 2, paddingVertical: 3, flex: 1, overflow: 'hidden' },
+  scheduleContent: { paddingHorizontal: 6, paddingTop: 5, paddingBottom: 3, gap: 4 },
+  toolbar: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 5 },
+  toolbarTitle: { flex: 1, minWidth: 0 },
+  weekTitle: { fontSize: 20, fontWeight: '800', color: colors.ink },
+  termName: { color: colors.muted, fontSize: 11 },
+  range: { flex: 1, textAlign: 'center', fontSize: 12, fontWeight: '600', color: colors.muted },
+  warning: { color: colors.warn, paddingHorizontal: 6, fontSize: 12 },
+  weekSwitcher: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  body: { flex: 1, overflow: 'hidden' },
   agendaDay: { backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line, borderRadius: 16, overflow: 'hidden' },
   agendaDate: { backgroundColor: colors.soft, color: colors.forestDeep, fontSize: 14, paddingHorizontal: 16, paddingVertical: 10, fontWeight: '700' },
   agendaRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
   grid: {
-    borderWidth: 1, borderColor: colors.line, borderRadius: 18, overflow: 'hidden', backgroundColor: colors.white,
+    flex: 1, borderWidth: 1, borderColor: colors.line, borderRadius: 18, overflow: 'hidden', backgroundColor: colors.white,
     boxShadow: '0 2px 12px rgba(24,24,27,0.035)',
   },
   headerGridRow: { flexDirection: 'row', alignItems: 'stretch', borderBottomWidth: 1, borderColor: colors.line },
-  gridRow: { flexDirection: 'row', alignItems: 'stretch' },
-  slot: { minHeight: 96, borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
-  compactSlot: { minHeight: 46 },
-  clock: { width: 38, paddingVertical: 4, backgroundColor: '#FAF9F6', alignItems: 'center', justifyContent: 'center', borderRightWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
+  gridRow: { flexDirection: 'row', alignItems: 'stretch', overflow: 'hidden', borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
+  clock: { width: 35, backgroundColor: '#FAF9F6', alignItems: 'center', justifyContent: 'center', borderRightWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
   clockHeader: { backgroundColor: '#FAF9F6' },
   sectionHeader: { color: colors.muted, fontSize: 10.5, fontWeight: '700' },
   section: { color: colors.ink, fontSize: 10.5, fontWeight: '700' },
   clockTime: { color: colors.muted, fontSize: 8.5, fontVariant: ['tabular-nums'] },
-  day: { flex: 1, minWidth: 0, minHeight: 50, backgroundColor: '#FAF9F6', alignItems: 'center', justifyContent: 'center', gap: 2 },
+  day: { flex: 1, minWidth: 0, minHeight: 40, backgroundColor: '#FAF9F6', alignItems: 'center', justifyContent: 'center', gap: 2 },
   currentDayHeader: { backgroundColor: colors.soft },
-  weekdayBadge: { paddingHorizontal: 5, paddingVertical: 1.5, borderRadius: 6 },
+  weekdayBadge: { paddingHorizontal: 3, paddingVertical: 1.5, borderRadius: 6 },
   weekdayBadgeToday: { backgroundColor: colors.forest },
   weekday: { color: colors.ink, fontSize: 11, fontWeight: '700' },
   date: { color: colors.muted, fontSize: 9.5, fontVariant: ['tabular-nums'] },
@@ -424,7 +455,8 @@ const s = StyleSheet.create({
   currentDateText: { color: colors.forest, fontWeight: '700' },
   cell: { flex: 1, minWidth: 0, borderLeftWidth: StyleSheet.hairlineWidth, borderColor: colors.line, padding: 2, gap: 2 },
   todayCell: { backgroundColor: '#F7F9FF' },
-  course: { flexGrow: 1, borderRadius: 8, paddingHorizontal: 3, paddingTop: 6, paddingBottom: 5, justifyContent: 'flex-start', gap: 2, overflow: 'hidden' },
+  conflictTile: { borderColor: colors.danger, borderWidth: 1 },
+  course: { flex: 1, borderRadius: 6, paddingHorizontal: 2, paddingTop: 4, justifyContent: 'flex-start', gap: 1, overflow: 'hidden' },
   courseBar: { position: 'absolute', top: 0, left: 0, right: 0, height: 2.5 },
   blueCourse: { backgroundColor: colors.soft },
   tealCourse: { backgroundColor: colors.mint },

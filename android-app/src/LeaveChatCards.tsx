@@ -49,6 +49,7 @@ function AiLeaveDraftCard({ draft, openLeave, cancelDraft }: {
 }) {
   return <View testID="assistant-leave-action"><Panel>
     {draft.leave_type && <InfoRow label="请假类型" value={draft.leave_type === 'OUT_OF_CITY' ? '离开本市' : '校内请假'} />}
+    {!!draft.matched_courses.length && <InfoRow label="关联课程" value={draft.matched_courses.join('、')} />}
     {draft.start && <InfoRow label="开始时间" value={draft.start} />}
     {draft.end && <InfoRow label="结束时间" value={draft.end} />}
     {draft.reason && <InfoRow label="请假原因" value={draft.reason} />}

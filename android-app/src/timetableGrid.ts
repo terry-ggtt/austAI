@@ -80,3 +80,13 @@ export function swipeWeek(horizontal: number, vertical: number, minimum = 60) {
   return Math.abs(horizontal) >= minimum && Math.abs(horizontal) > Math.abs(vertical) * 1.5
     ? (horizontal < 0 ? 1 : -1) : 0;
 }
+
+/** Reserve more space for occupied rows without making extra classes or exams extend the grid. */
+export function timetableLayout(rows: ReturnType<typeof timetableRows>, height: number) {
+  const weights = rows.map(row => {
+    const count = Math.max(...row.cells.map((items, i) => items.length + row.examCells[i].length));
+    return count > 1 ? 1.35 : count ? 1 : row.compact ? 0.55 : 0.8;
+  });
+  const unit = height / weights.reduce((sum, value) => sum + value, 0);
+  return weights.map(weight => ({ weight, height: weight * unit }));
+}

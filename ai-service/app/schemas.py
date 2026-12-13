@@ -588,6 +588,7 @@ class ChatResponse(BaseModel):
     second_class_portal: Literal["https://win.9xueqi.com/"] | None = None
     leave_action: LeaveAction | None = None
     # Local follow-up context only. Never part of the response body.
+    room_if_free: bool = Field(default=False, exclude=True)
     course_window: tuple[date, date] | None = Field(default=None, exclude=True)
     reference_updates: dict[str, Literal["LIST", "DETAIL"]] = Field(default_factory=dict, exclude=True)
     weather_context: WeatherContext | None = None

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { answerNarrative, createApi, initialNotices, mergeNotices } from '../src/api';
 import { AppError, connectionUrls, externalUrl, gatewayAuthorization } from '../src/network';
-import { courseAccent, swipeWeek, timetableRows } from '../src/timetableGrid';
+import { courseAccent, swipeWeek, timetableLayout, timetableRows } from '../src/timetableGrid';
 import { COURSE_TIME_PRESETS, matchTimePreset, termMaxWeeks } from '../src/coursePresets';
 import type { BatchDraft, CourseOccurrence } from '../src/contracts';
 
@@ -35,6 +35,11 @@ test('weekly grid has seven fixed day columns, stable empty sections and custom 
   assert.deepEqual(rows[0].cells.flat(), []);
   assert.deepEqual(rows[1].cells.map(cell => cell.map(item => item.id)), [[11], [], [], [], [], [], [12]]);
   assert.equal(rows[2].cells[0][0].id, 13);
+  for (const available of [350, 510, 740]) {
+    const layout = timetableLayout(rows, available);
+    assert.equal(Math.round(layout.reduce((sum, row) => sum + row.height, 0)), available);
+    assert.ok(layout[1].height > layout[0].height && layout[2].height > layout.at(-1)!.height);
+  }
   assert.equal(courseAccent(items[0].course), courseAccent(items[1].course));
 });
 

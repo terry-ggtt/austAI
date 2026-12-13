@@ -232,9 +232,22 @@ class Conversations:
             groups["COURSE_WINDOW"] = [day.isoformat() for day in result.course_window]
         elif result.reference_updates.get("COURSE") != "DETAIL":
             groups.pop("COURSE_WINDOW", None)
+        # Only the last displayed, verified schedule can be referenced by a leave request.
+        # Keep the card text solely for change detection, never as the source of draft times.
+        if not (isinstance(result.leave_action, LeaveDraftAction) and result.leave_action.active
+                and not result.leave_action.start and not result.leave_action.end):
+            groups.pop("DISPLAYED_COURSES", None)
+        if (not public and result.outcome == "MATCHES" and not result.error_code and not result.authorization_required
+                and (result.tool_status == "READY" or result.reference_updates.get("COURSE") == "DETAIL")
+                and result.campus_cards and all(card.kind == "COURSE" for card in result.campus_cards)):
+            groups["DISPLAYED_COURSES"] = [[card.id, card.title, card.when] for card in result.campus_cards[:10]
+                                        if re.fullmatch(r"[1-9][0-9]{0,18}", card.id)]
         groups.pop("ROOM_FILTERS", None)
+        groups.pop("ROOM_IF_FREE", None)
         query = result.classroom_query
         if query and not public and result.outcome not in {"ERROR", "CLARIFY"}:
+            if result.room_if_free:
+                groups["ROOM_IF_FREE"] = True
             groups["ROOM_FILTERS"] = dict(date=query.query_date.isoformat(), campus=query.campus, building=query.building,
                 period=query.filter_period, floor=query.floor, start_unit=query.start_unit, end_unit=query.end_unit,
                 at_time=query.at_time.isoformat() if query.at_time else None, current=query.intent=="CURRENT",

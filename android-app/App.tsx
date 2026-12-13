@@ -112,7 +112,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
   const [restoreAttempt, setRestoreAttempt] = useState(0);
   const timetableCache = useMemo(() => new TimetableCache(SecureStore, api.sessionStorageKey + '.timetable'), [api]);
   const exams = useExams(api.sessionStorageKey, session?.user.id);
-  const [canRestoreDraft, setCanRestoreDraft] = useState(false);
+  const [restoredChat, setRestoredChat] = useState(false);
   const leaveForm = useRef<{ chatId: string; snapshot: LeaveFormSnapshot } | undefined>(undefined);
   const leaveCompletionRequest = useRef<AbortController | null>(null);
   const [leaveCompletion, setLeaveCompletion] = useState<LeaveCompletion>();
@@ -188,7 +188,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
         if (controller.signal.aborted) return;
         timetableCache.activate(owner.id);
         setOfflineOwner(undefined);
-        setCanRestoreDraft(Boolean(cached.chatId));
+        setRestoredChat(Boolean(cached.chatId));
         setSession({ ...cached, chatId: cached.chatId ?? newConversationId(), user: owner, verifiedAt: Date.now() });
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -274,7 +274,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
         leaveForm.current = undefined;
         setLeaveCompletion(undefined);
         setStack(previous => previous.filter(route => route.kind !== 'cpdaily' || route.action?.kind !== 'DRAFT'));
-        setCanRestoreDraft(false); setCourseChange(undefined); setResume(undefined); setRevision(value => value + 1);
+        setRestoredChat(false); setCourseChange(undefined); setResume(undefined); setRevision(value => value + 1);
       }
     }
     if (auth?.question && (!auth.owner || auth.owner === (next?.user.id ?? session?.user.id))) {
@@ -292,13 +292,13 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
     setLastActivity(undefined);
     leaveForm.current = undefined;
     setLeaveCompletion(undefined);
-    setGuest(false); setCanRestoreDraft(false); setCourseChange(undefined); setMyActivitiesRequest(0); rawNavigate('home'); setRevision(value => value + 1);
+    setGuest(false); setRestoredChat(false); setCourseChange(undefined); setMyActivitiesRequest(0); rawNavigate('home'); setRevision(value => value + 1);
     void SecureStore.deleteItemAsync(api.sessionStorageKey).catch(() => {});
   }
 
   /** Start a fresh chat for the current app session and hide the old task shortcut. */
   function startNewChat() {
-    setCanRestoreDraft(false);
+    setRestoredChat(false);
     setResume(undefined);
     leaveForm.current = undefined;
     setLeaveCompletion(undefined);
@@ -370,7 +370,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
             manualExams={exams.rows} openExams={() => navigate('exams')} refreshExams={refreshExams} />
         </MotionSurface>
         {visited.has('schedule') && <MotionSurface active={tab === 'schedule' && !masked} style={tab === 'schedule' ? styles.root : s.hidden}>
-          <TimetableScreen key={bindingRevision} api={api} cache={timetableCache} owner={session?.user.id} exams={exams.rows} onEditorVisibility={setAssistantSuppressed} addedDate={courseChange?.date} refreshVersion={courseChange?.revision} active={tab === 'schedule' && !masked} signed={!!session} authorize={() => authorize('ACADEMIC')} open={openCourse} changed={changed} />
+          <TimetableScreen key={bindingRevision} api={api} ask={() => navigate('chat')} cache={timetableCache} owner={session?.user.id} exams={exams.rows} onEditorVisibility={setAssistantSuppressed} addedDate={courseChange?.date} refreshVersion={courseChange?.revision} active={tab === 'schedule' && !masked} signed={!!session} authorize={() => authorize('ACADEMIC')} open={openCourse} changed={changed} />
         </MotionSurface>}
         {visited.has('activities') && <MotionSurface active={tab === 'activities' && !masked} style={tab === 'activities' ? styles.root : s.hidden}>
           <ActivitiesScreen myActivitiesRequest={myActivitiesRequest} scope={campusScope} activityRevision={activityRevision} activityCache={activityCache}
@@ -381,7 +381,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
         </MotionSurface>}
         {visited.has('chat') && <MotionSurface active={tab === 'chat' && !masked} style={tab === 'chat' ? styles.root : s.hidden}>
           <ChatScreen key={chatId ?? 'guest'} close={() => rawNavigate(chatOrigin.current)} openPortal={() => push({ kind: 'second-portal' })} api={api} resume={resume} authorize={authorize} onCourseSaved={changed} viewSchedule={() => navigate('schedule')} open={id => push({ kind: 'notice', id })}
-            active={tab === 'chat' && !masked} chatId={session?.chatId} canRestoreDraft={canRestoreDraft} onNewChat={startNewChat}
+            active={tab === 'chat' && !masked} chatId={session?.chatId} restoredChat={restoredChat} onNewChat={startNewChat}
             leaveCompletion={currentCompletion} retryLeaveCompletion={() => { if (currentCompletion) void endLeaveDraft(currentCompletion); }}
             onLeaveCancelled={() => { leaveForm.current = undefined; }}
             openLeave={action => push({ kind: 'cpdaily', section: action.kind === 'CHECKIN' ? 'checkin' : 'leave', action })}
@@ -415,7 +415,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
             onLogout={clearSession} openGrades={() => navigate('grades')} openExams={() => navigate('exams')} openTimetable={() => navigate('schedule')}
             openSecond={() => { setMyActivitiesRequest(value => value + 1); navigate('activities'); }} openLeave={() => push({ kind: 'cpdaily', section: 'leave' })} openCheckin={() => push({ kind: 'cpdaily', section: 'checkin' })} openAssistant={() => push({ kind: 'assistant-history' })} />
         </MotionSurface>}
-        {!masked && !keyboardVisible && !assistantSuppressed && tab !== 'home' && tab !== 'chat' && <HomeAiAssistant
+        {!masked && !keyboardVisible && !assistantSuppressed && tab !== 'home' && tab !== 'chat' && tab !== 'schedule' && <HomeAiAssistant
           state="DOCKED" open={() => navigate('chat')} />}
       </View>
       {tab !== 'chat' && !keyboardVisible && <View style={s.navigationWrap}>

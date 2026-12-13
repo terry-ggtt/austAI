@@ -275,6 +275,22 @@ def is_private_service(question: str) -> bool:
     return bool(ACTIVITIES.search(question) or COURSES.search(question) or re.search(r"我.*(?:有|要)课", question))
 
 
+async def verified_course(private: PrivateCampus, reference: list[str]) -> tuple[Course | None, str]:
+    """Use the signed-in user's current course record only while it agrees with the displayed card."""
+    identifier, title, stamp = reference
+    if not re.fullmatch(r"[1-9][0-9]{0,18}", identifier):
+        return None, "请重新查课表后再选择。"
+    try:
+        row = await private.read(f"academic/timetable/{identifier}", Occurrence)
+    except ToolError:
+        return None, "暂时无法核验这节课，请重新查课表。"
+    course = row.course
+    if (str(row.id) != identifier or course.courseName != title or course.startTime >= course.endTime
+            or f"{course.date} {course.startTime:%H:%M}–{course.endTime:%H:%M}" != stamp):
+        return None, "课次信息已变化，请重新查课表后再选择。"
+    return course, ""
+
+
 def window(question: str, today: date) -> tuple[date, date]:
     """Resolve explicit or relative date text against today, without inventing semester week numbers."""
     if match := re.search(r"\b\d{4}-\d{2}-\d{2}\b", question):
