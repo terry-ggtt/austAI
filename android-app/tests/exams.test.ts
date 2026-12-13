@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { examStatus, officialExamStatus, upcomingExams } from '../src/examPresentation';
+import { endAfter, nextExamTick, examStatus, officialExamStatus, upcomingExams } from '../src/examPresentation';
 import { createApi } from '../src/api';
 import { timetableRows } from '../src/timetableGrid';
 
@@ -96,4 +96,20 @@ test('a matched exam chat with verified evidence passes the Android SSE response
     undefined, undefined, { receive: () => {} });
   assert.deepEqual(response.campus_cards, [card]);
   assert.equal(response.answer, payload.answer);
+});
+
+test('exam timers stop when idle and only tick by second for imminent official exams', () => {
+  const start = Date.parse(exam.day + 'T10:00:00+08:00');
+  const task = { courseCode: 'C-1', courseName: exam.name, date: exam.day,
+    examTaskId: '11', examType: 2, examTypeName: '期末', finished: false, lessonId: '21',
+    lessonNo: 'L-1', placeName: '教务考场', timeStart: '10:00:00', timeEnd: '11:20' };
+  assert.equal(nextExamTick([task], [], start - 3600000), 60000);
+  assert.equal(nextExamTick([task], [], start - 50000), 1000);
+  assert.equal(nextExamTick([], [exam], start - 50000), 50000);
+  assert.equal(nextExamTick([{ ...task, finished: true }], [], start - 10000), null);
+  assert.equal(nextExamTick([task], [exam], start), 80 * 60000);
+  assert.equal(nextExamTick([task], [exam], start + 80 * 60000), null);
+  assert.equal(endAfter('09:45', 90), '11:15');
+  assert.equal(endAfter('23:00', 60), null);
+  assert.equal(endAfter('09:6', 90), null);
 });

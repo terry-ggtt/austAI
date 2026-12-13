@@ -1,4 +1,5 @@
 """Canonical tool contracts and atomic plan validation for the campus workflow."""
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, time
 from types import MappingProxyType
@@ -114,6 +115,7 @@ MAX_ARGUMENT_CHARS = 4000
 
 ALIASES = MappingProxyType(_ALIASES)
 TOOL_NAMES = frozenset(REGISTRY) | frozenset(ALIASES)
+_SCHEMAS = {spec.schema: spec.schema.model_json_schema() for spec in REGISTRY.values()}
 COLLEGE_SOURCES_DESCRIPTION = "查询学院公告来源接入与最近采集状态；question 保留用户的学院名称和覆盖问题。"
 
 if not (set(ALIASES.values()) | set().union(*ALLOWED.values())) <= set(REGISTRY):
@@ -136,7 +138,7 @@ def advertise(allowed: set[str], *, forced: str | None = None,
         spec = REGISTRY[canonical]
         advertised.append({"type": "function", "function": {
             "name": name, "description": COLLEGE_SOURCES_DESCRIPTION if name == "get_college_sources" else spec.description,
-            "parameters": spec.schema.model_json_schema(),
+            "parameters": deepcopy(_SCHEMAS[spec.schema]),
         }})
     return advertised
 

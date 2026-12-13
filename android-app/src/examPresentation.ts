@@ -8,6 +8,31 @@ function campusTime(day: string, time: string) {
   return Date.parse(day + 'T' + (time.length === 5 ? time + ':00' : time) + '+08:00');
 }
 
+/** Schedule the next visible countdown change. Only the final minute of official exams shows seconds. */
+export function nextExamTick(official: ExamTask[], manual: Exam[], now: number) {
+  let next = Infinity;
+  function consider(day: string, from: string, until: string, seconds: boolean) {
+    const start = campusTime(day, from);
+    const end = campusTime(day, until);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || end <= now) return;
+    if (start <= now) { next = Math.min(next, end - now); return; }
+    const remaining = start - now;
+    const unit = seconds && remaining < 60000 ? 1000 : 60000;
+    next = Math.min(next, remaining % unit || unit);
+    if (seconds && remaining >= 60000) next = Math.min(next, remaining - 60000 + 1);
+  }
+  for (const task of official) if (!task.finished) consider(task.date, task.timeStart, task.timeEnd, true);
+  for (const row of manual) consider(row.day, row.start, row.end, false);
+  return Number.isFinite(next) ? Math.max(16, next) : null;
+}
+
+export function endAfter(start: string, minutes: number) {
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(start) || !Number.isInteger(minutes) || minutes <= 0) return null;
+  const total = Number(start.slice(0, 2)) * 60 + Number(start.slice(3)) + minutes;
+  if (total >= 1440) return null;
+  return String(Math.floor(total / 60)).padStart(2, '0') + ':' + String(total % 60).padStart(2, '0');
+}
+
 /** The home agenda shows exams starting in less than 72 hours, ordered by campus time. */
 export function upcomingExams(official: ExamTask[], manual: Exam[], now: number): Exam[] {
   const school: Exam[] = official.filter(task => !task.finished).map(task => ({

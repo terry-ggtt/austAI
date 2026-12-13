@@ -160,18 +160,13 @@ class IntentResult(IntentTask):
         return self
 
 
-async def recognize(model, question, references, tools, request_id):
-    """Classify question with model and verified references, using tools as a name whitelist.
-
-    request_id correlates budgeted model calls. Returns IntentResult without executing anything.
-    Raises ModelError/ModelRejected on unavailable providers, invalid JSON or unknown tool names.
-    """
+def _classifier_prompt() -> str:
     schema = IntentResult.model_json_schema()
     for definition in [schema, schema["$defs"]["IntentTask"]]:
         for field in ("domain", "action", "verb", "scope", "context_mode"):
             definition["properties"].pop(field, None)
-    payload = {'response_format': {'type': 'json_object'}, 'messages': [
-        {'role': 'system', 'content': 'AUST_INTENT_V1。你是独立意图识别器，不调用工具、不回答业务结果。'
+    return (
+         'AUST_INTENT_V1。你是独立意图识别器，不调用工具、不回答业务结果。'
          'domain、action、verb、scope、context_mode由服务端派生，请省略。返回符合以下 schema 的 JSON。拆分最多四个独立任务；组合请求 intent=multi_intent。单意图的tasks必须为空数组或省略。'
          '打招呼寒暄、日常闲聊、情绪倾诉、通用学习/编程/考研/备考问题、写作润色、无需查询本人教务或二课后台即可解答的校园生活经验与通用规则咨询（如绩点怎么算、转专业怎么准备、大一怎么规划）以及对前文的开放追问，一律归为 general_chat，设 confidence=1 且 clarification_required=false。'
          '口语化的校园业务表达应直接归入对应业务意图并保持高置信度（如「待会上啥课/下午有安排没」->schedule_query，「找个地方自习/哪间教室空着」->classroom_query，「最近有啥能混学时的活动」->eligible_activity_query，「把课记进课表」->course_create）。'
@@ -192,7 +187,16 @@ async def recognize(model, question, references, tools, request_id):
          'enrollment_query 查询本人记录；second_class_enroll 只引导确认。'
          '常用只读工具：get_courses_by_date(start,end)，get_today_courses()，get_next_course()，'
          'get_academic_plan(keyword)，get_exam_schedule(course)，get_campus_services()。'
-         + '\nJSON schema: ' + json.dumps(schema, ensure_ascii=False)},
+         + '\nJSON schema: ' + json.dumps(schema, ensure_ascii=False, separators=(",", ":")))
+
+
+CLASSIFIER_PROMPT = _classifier_prompt()
+
+
+async def recognize(model, question, references, tools, request_id):
+    """Keep all user messages and intent repair attempts request-local."""
+    payload = {'response_format': {'type': 'json_object'}, 'messages': [
+        {'role': 'system', 'content': CLASSIFIER_PROMPT},
         {'role': 'user', 'content': json.dumps({'question': question, 'references': {
             **{key: value for key, value in references.items() if key not in {'HISTORY', 'COMPRESSED_HISTORY'}},
             'HISTORY': [{key: value[:400] for key, value in row.items() if key in {'user', 'assistant'}}

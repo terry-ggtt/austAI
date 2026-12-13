@@ -1,4 +1,4 @@
-import { MotionPressable, MotionSurface } from './src/motion';
+import { MotionPressable, MotionProvider, MotionSurface } from './src/motion';
 import { SecondClassPortal } from './src/SecondClassPortal';
 import { SecondClassQrScanner } from './src/SecondClassQrScanner';
 import { CpdailyScreen, type CpdailySection } from './src/CpdailyScreen';
@@ -81,7 +81,7 @@ export default function App() {
   const currentVersion = Constants.expoConfig?.android?.versionCode;
   const api = 'api' in connection ? connection.api : signedIn;
   return <SafeAreaProvider>
-    <PersonaProvider>
+    <MotionProvider><PersonaProvider>
     <StatusBar style="dark" />
     <KeyboardAvoidingView style={styles.root} behavior="padding">
     <SafeAreaView style={styles.root}>
@@ -95,7 +95,7 @@ export default function App() {
       <PersonaPickerModal />
     </SafeAreaView>
     </KeyboardAvoidingView>
-    </PersonaProvider>
+    </PersonaProvider></MotionProvider>
   </SafeAreaProvider>;
 }
 
@@ -138,9 +138,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
   const project = academicProject?.access === access ? academicProject?.id : undefined;
   const chatOrigin = useRef<Exclude<Tab, 'chat'>>('home');
   const [keyboardVisible, setKeyboardVisible] = useState(false);
-  const [assistantDocked, setAssistantDocked] = useState(false);
   const [assistantSuppressed, setAssistantSuppressed] = useState(false);
-  const launcherIdle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [stack, setStack] = useState<Overlay[]>([]);
   const [visited, setVisited] = useState<Set<Tab>>(new Set(['home']));
   const [myActivitiesRequest, setMyActivitiesRequest] = useState(0);
@@ -232,18 +230,18 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
   const back = () => setStack(previous => previous.slice(0, -1));
   const openCourse = useCallback((preview: CourseOccurrence) => setStack(previous =>
     [...previous, { kind: 'course', id: String(preview.id), preview, scope: campusScope }]), [campusScope]);
-  const dockAssistant = useCallback(() => {
-    setAssistantDocked(true);
-    if (launcherIdle.current) clearTimeout(launcherIdle.current);
-    launcherIdle.current = setTimeout(() => setAssistantDocked(false), 1600);
-  }, []);
   useEffect(() => {
     const shown = Keyboard.addListener('keyboardDidShow', () => setKeyboardVisible(true));
     const hidden = Keyboard.addListener('keyboardDidHide', () => setKeyboardVisible(false));
-    return () => { shown.remove(); hidden.remove(); if (launcherIdle.current) clearTimeout(launcherIdle.current); };
+    return () => { shown.remove(); hidden.remove(); };
   }, []);
   const changed = (date?: string) => setCourseChange(old => ({ date, revision: (old?.revision ?? 0) + 1 }));
-  const rawNavigate = (next: Tab) => { setTab(next); setStack([]); setVisited(previous => new Set([...previous, next])); };
+  const rawNavigate = (next: Tab) => {
+    Keyboard.dismiss();
+    setTab(next);
+    setStack(previous => previous.length ? [] : previous);
+    setVisited(previous => previous.has(next) ? previous : new Set([...previous, next]));
+  };
 
   /** Opens the required platform and retains only the typed original read and its current owner. */
   function authorize(platform: Platform, question?: string) {
@@ -331,16 +329,21 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
 
   const account = () => navigate('account');
   const authorizeSecond = () => authorize('SECOND_CLASSROOM');
+  const shellBack = useRef<() => boolean>(() => false);
+  // Keep one base listener. Visible panels can handle Back first, even after a tab change.
   useEffect(() => {
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+    shellBack.current = () => {
       if (auth) { setAuth(null); return true; }
       if (current) { back(); return true; }
       if (tab === 'chat') { rawNavigate(chatOrigin.current); return true; }
       if (tab !== 'home') { navigate('home'); return true; }
       return false;
-    });
+    };
+  });
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => shellBack.current());
     return () => sub.remove();
-  }, [auth, current, tab, session]);
+  }, []);
 
   if (checked && offlineOwner && !session) return <View style={styles.root}>
     <View style={{ padding: 12 }}>
@@ -349,7 +352,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
       </StatusBox>
       <IconButton name="log-out-outline" label="退出并清除课表" onPress={clearSession} />
     </View>
-    <TimetableScreen api={api} active signed offline cache={timetableCache} changed={() => {}} owner={offlineOwner}
+    <TimetableScreen key={bindingRevision} api={api} active signed offline cache={timetableCache} changed={() => {}} owner={offlineOwner}
       exams={[]} authorize={() => {}} open={() => {}} />
   </View>;
 
@@ -357,7 +360,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
     <View style={masked ? s.hidden : styles.root} importantForAccessibility={masked ? 'no-hide-descendants' : 'auto'}>
       <View key={revision} style={styles.root}>
         <MotionSurface active={tab === 'home' && !masked} style={tab === 'home' ? styles.root : s.hidden}>
-          <HomeScreen api={api} campusScope={campusScope} activityRevision={activityRevision} activityCache={activityCache} refreshVersion={courseChange?.revision} signed={!!session} active={tab === 'home' && !masked}
+          <HomeScreen keyboard={keyboardVisible} api={api} campusScope={campusScope} activityRevision={activityRevision} activityCache={activityCache} refreshVersion={courseChange?.revision} signed={!!session} active={tab === 'home' && !masked}
             ask={() => navigate('chat')} list={() => push({ kind: 'notices' })} open={id => push({ kind: 'notice', id })}
             schedule={() => navigate('schedule')} second={() => navigate('activities')} rooms={() => push({ kind: 'rooms' })}
             services={() => push({ kind: 'services' })} plan={() => push({ kind: 'plan' })}
@@ -367,11 +370,11 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
             manualExams={exams.rows} openExams={() => navigate('exams')} refreshExams={refreshExams} />
         </MotionSurface>
         {visited.has('schedule') && <MotionSurface active={tab === 'schedule' && !masked} style={tab === 'schedule' ? styles.root : s.hidden}>
-          <TimetableScreen api={api} cache={timetableCache} owner={session?.user.id} exams={exams.rows} onEditorVisibility={setAssistantSuppressed} addedDate={courseChange?.date} refreshVersion={courseChange?.revision} active={tab === 'schedule' && !masked} signed={!!session} authorize={() => authorize('ACADEMIC')} open={openCourse} changed={changed} onScrollActivity={dockAssistant} />
+          <TimetableScreen key={bindingRevision} api={api} cache={timetableCache} owner={session?.user.id} exams={exams.rows} onEditorVisibility={setAssistantSuppressed} addedDate={courseChange?.date} refreshVersion={courseChange?.revision} active={tab === 'schedule' && !masked} signed={!!session} authorize={() => authorize('ACADEMIC')} open={openCourse} changed={changed} />
         </MotionSurface>}
         {visited.has('activities') && <MotionSurface active={tab === 'activities' && !masked} style={tab === 'activities' ? styles.root : s.hidden}>
           <ActivitiesScreen myActivitiesRequest={myActivitiesRequest} scope={campusScope} activityRevision={activityRevision} activityCache={activityCache}
-            bound={campusBinding} onScrollActivity={dockAssistant} openPortal={() => push({ kind: 'second-portal' })} api={api}
+            bound={campusBinding} openPortal={() => push({ kind: 'second-portal' })} api={api}
             openScanner={() => push({ kind: 'second-qr-scanner' })}
             active={tab === 'activities' && !masked} signed={!!session} authorize={authorizeSecond}
             open={(id, allowEnrollment) => push({ kind: 'activity', id, allowEnrollment })} />
@@ -398,24 +401,24 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
         {visited.has('exams') && <MotionSurface active={tab === 'exams' && !masked} style={tab === 'exams' ? styles.root : s.hidden}>
           <ExamsScreen key={access ?? 'guest'} api={api} catalog={catalog} catalogState={semesterCatalog.state}
             official={officialExams} refreshOfficial={refreshExams} scope={campusScope} project={project}
-            pickProject={id => { if (access) setAcademicProject({ access, id }); }} exams={exams} onScrollActivity={dockAssistant} onEditorVisibility={setAssistantSuppressed} signed={!!session} active={tab === 'exams' && !masked} authorize={() => authorize('ACADEMIC')} />
+            pickProject={id => { if (access) setAcademicProject({ access, id }); }} exams={exams} onEditorVisibility={setAssistantSuppressed} signed={!!session} active={tab === 'exams' && !masked} authorize={() => authorize('ACADEMIC')} />
         </MotionSurface>}
         {visited.has('grades') && <MotionSurface active={tab === 'grades' && !masked} style={tab === 'grades' ? styles.root : s.hidden}>
-          {session ? <GradeCenter key={JSON.stringify([project, bindingRevision])} api={api} scope={campusScope} project={project} currentId={catalog?.currentSemesterId} onScrollActivity={dockAssistant} active={tab === 'grades' && !masked} /> : <>
+          {session ? <GradeCenter key={JSON.stringify([project, bindingRevision])} api={api} scope={campusScope} project={project} currentId={catalog?.currentSemesterId} active={tab === 'grades' && !masked} /> : <>
             <Heading title="我的成绩" /><View style={styles.content}><StatusBox title="登录后查看成绩"
               action={{ title: '前往登录', run: () => authorize('ACADEMIC') }} /></View>
           </>}
         </MotionSurface>}
         {visited.has('account') && <MotionSurface active={tab === 'account' && !masked} style={tab === 'account' ? styles.root : s.hidden}>
           <AccountScreen api={api} scope={campusScope} binding={campusBinding} onAuthorizationChanged={() => setBindingRevision(value => value + 1)}
-            checkForUpdate={checkForUpdate} onScrollActivity={dockAssistant} session={session} active={tab === 'account' && !masked} authorize={authorize}
+            checkForUpdate={checkForUpdate} session={session} active={tab === 'account' && !masked} authorize={authorize}
             onLogout={clearSession} openGrades={() => navigate('grades')} openExams={() => navigate('exams')} openTimetable={() => navigate('schedule')}
             openSecond={() => { setMyActivitiesRequest(value => value + 1); navigate('activities'); }} openLeave={() => push({ kind: 'cpdaily', section: 'leave' })} openCheckin={() => push({ kind: 'cpdaily', section: 'checkin' })} openAssistant={() => push({ kind: 'assistant-history' })} />
         </MotionSurface>}
         {!masked && !keyboardVisible && !assistantSuppressed && tab !== 'home' && tab !== 'chat' && <HomeAiAssistant
-          state={assistantDocked ? 'DOCKED' : 'EXPANDED'} open={() => navigate('chat')} />}
+          state="DOCKED" open={() => navigate('chat')} />}
       </View>
-      {tab !== 'chat' && <View style={s.navigationWrap}>
+      {tab !== 'chat' && !keyboardVisible && <View style={s.navigationWrap}>
         <View style={s.navigation}>
           {destinations.map(dest => {
             const active = tab === dest.id;
@@ -425,7 +428,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
                 <Icon
                   name={active ? dest.activeIcon : dest.icon}
                   color={active ? colors.forest : colors.muted}
-                  size={19}
+                  size={21}
                 />
               </View>
               <Text style={[s.tabTitle, active && s.titleActive]} numberOfLines={1}>{dest.label}</Text>
@@ -503,7 +506,7 @@ const s = StyleSheet.create({
     justifyContent: 'center',
   },
   tabPillActive: { backgroundColor: colors.soft },
-  tabTitle: { color: colors.muted, fontSize: 10.5, fontWeight: '600', letterSpacing: 0.1 },
-  titleActive: { color: colors.ink, fontWeight: '800' },
+  tabTitle: { color: colors.muted, fontSize: 12, fontWeight: '600', letterSpacing: 0.1 },
+  titleActive: { color: colors.forestDeep, fontWeight: '800' },
   overlayHeader: { paddingHorizontal: 20, paddingTop: 8 },
 });

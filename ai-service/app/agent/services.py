@@ -27,6 +27,8 @@ class Course(BaseModel):
     startTime: time
     endTime: time
     classroom: str | None = None
+    startUnit: int | None = None
+    endUnit: int | None = None
 
 
 class Occurrence(BaseModel):

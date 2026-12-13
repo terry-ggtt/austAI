@@ -22,3 +22,8 @@
 | Android 学伴、浮窗、原生动效 | [AiCharacter](../android-app/src/AiCharacter.tsx)、[PersonaPickerModal](../android-app/src/PersonaPickerModal.tsx)、[HomeAiAssistant](../android-app/src/HomeAiAssistant.tsx) | `personas.test.ts` |
 | 公告采集、调度、去重、来源证据 | [crawler.collect](../notice_crawler/crawler.py) → [scheduler](../notice_crawler/scheduler.py) / [import_client](../notice_crawler/import_client.py)，[verify_sources](../notice_crawler/verify_sources.py) 核验规则 | `notice_crawler/tests` |
 | 本地、USB、热点、部署、Beta 发布 | [启动说明](../AUST-AI-启动与真机测试.md) · [网关与 Compose](../deployment) · [生产部署](DEPLOYMENT_RUNBOOK.md) · [Beta 记录](BETA_RELEASE.md) | `test_phone_test.py`、`test_hotspot_test.py` |
+
+## 发布与专项验证
+
+- [常规 Beta 发布](RELEASE_WORKFLOW.md) · [PowerShell 入口](../Release-Beta.ps1) · [发布控制脚本](../deployment/release_beta.py) · [服务器切换](../deployment/scripts/release-beta.sh)
+- [Agent 性能实战](AGENT_LATENCY_CASE_STUDY.md) · [学生对话回归](../ai-service/tests/test_student_dialogues.py) · [Android 体验实战](ANDROID_UX_CASE_STUDY.md)

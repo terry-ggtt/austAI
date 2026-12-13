@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useState } from 'react';
 import { Animated, Easing, Image, StyleSheet, View } from 'react-native';
 import Svg, { Circle, G, Path, Rect } from 'react-native-svg';
 import { useMotionDisabled } from './motion';
@@ -17,9 +17,9 @@ export function AiCharacter({ size = 64, mood = 'idle', halo = true, personaOver
   const { persona: activePersona } = usePersona();
   const target = personaOverride ?? activePersona;
   const reduceMotion = useMotionDisabled();
-  const bob = useRef(new Animated.Value(0)).current;
-  const tilt = useRef(new Animated.Value(0)).current;
-  const scale = useRef(new Animated.Value(1)).current;
+  const bob = useState(() => new Animated.Value(0))[0];
+  const tilt = useState(() => new Animated.Value(0))[0];
+  const scale = useState(() => new Animated.Value(1))[0];
 
   useEffect(() => {
     bob.stopAnimation();

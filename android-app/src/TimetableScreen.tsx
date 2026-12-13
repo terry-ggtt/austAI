@@ -1,9 +1,9 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, PanResponder, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, PanResponder, Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { errorMessage, type CampusApi } from './api';
-import { c, campusDay, Chip, InfoRow, monday, Panel, ReadError, shiftDay, sourceTime, StatusBadge, useCampusRead } from './campusUi';
+import { c, campusDay, Chip, InfoRow, monday, Panel, ReadError, shiftDay, sourceTime, StatusBadge, useCampusRead, useScreenBack } from './campusUi';
 import type { CourseOccurrence } from './contracts';
-import { Button, colors, Heading, IconButton, StatusBox, styles } from './ui';
+import { Button, colors, Heading, Icon, IconButton, StatusBox, styles } from './ui';
 import { ManualCourseEditor } from './ManualCourse';
 import { examStatus, type Exam } from './examPresentation';
 import { courseAccent, swipeWeek, timetableRows } from './timetableGrid';
@@ -76,6 +76,42 @@ export const TimetableGrid = memo(function TimetableGrid({ start, rows, exams, o
   </View>;
 });
 
+const WeekAgenda = memo(function WeekAgenda({ start, rows, exams, open, now }: {
+  start: string; rows: CourseOccurrence[]; exams: Exam[]; open: (row: CourseOccurrence) => void; now: number;
+}) {
+  return <View style={{ gap: 12 }} testID="week-agenda">
+    {Array.from({ length: 7 }, (_, index) => {
+      const day = shiftDay(start, index);
+      const events = [
+        ...rows.filter(row => row.course.date === day).map(row => ({
+          key: 'course-' + row.id, title: row.course.courseName, start: row.course.startTime, end: row.course.endTime,
+          detail: [row.course.classroom, row.course.teacher, row.conflict && '时间冲突'].filter(Boolean).join(' · '),
+          color: row.conflict ? colors.danger : colors.forest, press: () => open(row),
+        })),
+        ...exams.filter(exam => exam.day === day).map(exam => ({
+          key: 'exam-' + exam.id, title: '考试 · ' + exam.name, start: exam.start, end: exam.end,
+          detail: [exam.room, examStatus(exam, now)].filter(Boolean).join(' · '), color: colors.violet,
+          press: () => Alert.alert(exam.name, [exam.day, exam.start + '–' + exam.end, exam.room, exam.type].filter(Boolean).join(' · ')),
+        })),
+      ].sort((a, b) => a.start.localeCompare(b.start));
+      if (!events.length) return null;
+      return <View key={day} style={s.agendaDay}>
+        <Text style={s.agendaDate}>{day === campusDay() ? '今天 · ' : ''}周{'一二三四五六日'[index]}  {day.slice(5)}</Text>
+        {events.map(entry => <Pressable key={entry.key} testID={'agenda-' + entry.key} accessibilityRole="button"
+          onPress={entry.press} style={({ pressed }) => [s.agendaRow, pressed && styles.dim]}>
+          <View><Text style={[c.label, { color: entry.color }]}>{entry.start.slice(0, 5)}</Text>
+            <Text style={styles.subtitle}>{entry.end.slice(0, 5)}</Text></View>
+          <View style={[c.grow, { borderLeftWidth: 3, borderColor: entry.color, paddingLeft: 12 }]}>
+            <Text style={c.label}>{entry.title}</Text>
+            {!!entry.detail && <Text style={styles.subtitle}>{entry.detail}</Text>}
+          </View>
+          <Icon name="chevron-forward" color={colors.muted} size={16} />
+        </Pressable>)}
+      </View>;
+    })}
+  </View>;
+});
+
 /** Reads the current term locally and queues school refresh only after the sync button is pressed. */
 export function TimetableScreen({ api, signed, active, authorize, open, changed, addedDate, refreshVersion, exams, onScrollActivity, onEditorVisibility,
   cache: deviceCache, owner, offline = false }: {
@@ -84,6 +120,9 @@ export function TimetableScreen({ api, signed, active, authorize, open, changed,
   cache: TimetableCache; owner?: string; offline?: boolean;
 }) {
   const [start, setStart] = useState(monday);
+  const { width, fontScale } = useWindowDimensions();
+  const [listPreference, setListPreference] = useState<boolean>();
+  const listMode = listPreference ?? (width < 350 || fontScale >= 1.3);
   const [adding, setAdding] = useState(false);
   useEffect(() => {
     if (!active || !adding) return;
@@ -93,6 +132,7 @@ export function TimetableScreen({ api, signed, active, authorize, open, changed,
   const [syncing, setSyncing] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [showWeeks, setShowWeeks] = useState(false);
+  useScreenBack(active && showWeeks && !adding, () => setShowWeeks(false));
   const end = shiftDay(start, 6);
   const sync = useCampusRead(signed && active && !offline, api.syncState);
   const [cached, setCached] = useState<Awaited<ReturnType<TimetableCache['read']>>>();
@@ -160,7 +200,7 @@ export function TimetableScreen({ api, signed, active, authorize, open, changed,
     for (const key of cache.current.keys()) if (!key.startsWith(revision + '/')) cache.current.delete(key);
     for (const day of [shiftDay(start, -7), shiftDay(start, 7)]) {
       const key = `${revision}/${day}`;
-      if (day < term.startsOn || day > term.endsOn || cache.current.has(key)) continue;
+      if (day < monday(term.startsOn) || day > term.endsOn || cache.current.has(key)) continue;
       void api.timetable(day, shiftDay(day, 6), semester ?? undefined, controller.signal).then(data => {
         if (!controller.signal.aborted && data.status !== 'SYNC_STALE') cache.current.set(key, data);
       }).catch(() => {});
@@ -182,11 +222,18 @@ export function TimetableScreen({ api, signed, active, authorize, open, changed,
     return () => clearTimeout(timer);
   }, [active, inProgress, retryStatus, snapshot]);
 
-  const week = term && start >= term.startsOn && start <= term.endsOn
-    ? Math.floor((Date.parse(start) - Date.parse(term.startsOn)) / 604800000) + 1 : null;
-  const firstWeek = [term?.startsOn ?? monday(), examWeeks[0] ?? monday()].sort()[0];
+  const termMonday = monday(term?.startsOn);
+  const week = term && start >= termMonday && start <= term.endsOn
+    ? Math.floor((Date.parse(start) - Date.parse(termMonday)) / 604800000) + 1 : null;
+  const firstWeek = [termMonday, examWeeks[0] ?? monday()].sort()[0];
   const lastDay = [term?.endsOn ?? monday(), examWeeks.at(-1) ?? monday()].sort().at(-1)!;
   const canMove = firstWeek < lastDay;
+  const weeks = useMemo(() => {
+    if (!term) return [];
+    const first = monday(term.startsOn);
+    const length = Math.min(54, 1 + Math.floor((Date.parse(term.endsOn) - Date.parse(first)) / 604800000));
+    return Array.from({ length }, (_, i) => shiftDay(first, i * 7));
+  }, [term?.startsOn, term?.endsOn]);
 
   /** Moves once within the current term; the existing local read runs for the new date range. */
   const moveWeek = useCallback((direction: number) => {
@@ -215,7 +262,7 @@ export function TimetableScreen({ api, signed, active, authorize, open, changed,
 
   if (adding && signed && term) return <View style={styles.root} testID="manual-course-screen">
     <ScrollView contentContainerStyle={[styles.content, { paddingTop: 14 }]} keyboardShouldPersistTaps="handled">
-      <ManualCourseEditor api={api} term={term} standalone done={() => { setAdding(false); changed(); }} cancel={() => setAdding(false)} />
+      <ManualCourseEditor api={api} term={term} standalone active={active} done={() => { setAdding(false); changed(); }} cancel={() => setAdding(false)} />
     </ScrollView>
   </View>;
 
@@ -236,25 +283,28 @@ export function TimetableScreen({ api, signed, active, authorize, open, changed,
           </View>
           {!offline && <IconButton label="同步课表" name="refresh" testID="sync-current-schedule" disabled={syncing || inProgress} onPress={() => { void refreshSchool(); }} />}
           {!offline && <IconButton label="添加课程" name="add" testID="add-course" disabled={!term || denied} onPress={() => setAdding(true)} />}
-          <IconButton label="选择教学周" name="calendar-outline" testID="choose-week" disabled={!canMove} onPress={() => setShowWeeks(!showWeeks)} />
+          <IconButton label="选择教学周" name="calendar-outline" testID="choose-week" disabled={!weeks.length} onPress={() => setShowWeeks(!showWeeks)} />
         </View>
 
+        <View style={s.weekSwitcher}>
+          <IconButton label="上一周" name="chevron-back" testID="week-prev" disabled={!canMove || start <= firstWeek} onPress={() => moveWeek(-1)} />
+          <Chip text={start === monday() ? '本周' : '回本周'} selected={start === monday()} onPress={() => { setStart(monday()); setShowWeeks(false); }} />
+          <IconButton label="下一周" name="chevron-forward" testID="week-next" disabled={!canMove || shiftDay(start, 7) > lastDay} onPress={() => moveWeek(1)} />
+          <View style={{ flex: 1 }} />
+          <Chip text={listMode ? '看周表' : '看列表'} testID="toggle-week-layout" onPress={() => setListPreference(!listMode)} />
+        </View>
+        {showWeeks && weeks.length > 0 && <Panel>
+          <Text style={c.label}>跳转教学周</Text>
+          <View style={c.row}>{weeks.map((day, i) =>
+            <Chip key={day} selected={day === start} text={`第 ${i + 1} 周`}
+              onPress={() => { setStart(day); setShowWeeks(false); }} />)}</View>
+        </Panel>}
         <View style={s.statusLine}>
-          <StatusBadge text={showCached ? '设备缓存 · ' + new Date(diskWeek.cachedAt).toLocaleString()
-            : offline ? '该周暂无设备缓存' : syncMessage(snapshot?.errorCode ?? snapshot?.status ?? 'WAITING')}
-            warning={showCached || snapshot?.status === 'FAILED'} />
-          <Text style={s.syncTime}>左右滑动切换教学周 · 最近同步 {sourceTime(snapshot?.lastSyncedAt) || '尚无记录'}</Text>
+          <StatusBadge text={snapshot ? syncMessage(snapshot.errorCode ?? snapshot.status) : sync.state.type === 'error' ? '未获取同步状态' : '读取中'}
+            warning={snapshot?.status === 'FAILED'} />
+          <Text style={s.syncTime}>{sourceTime(snapshot?.lastSyncedAt) ? '最近同步 ' + sourceTime(snapshot?.lastSyncedAt) : '暂无同步记录'}</Text>
         </View>
-
         {!!feedback && <Text accessibilityLiveRegion="polite" style={[styles.subtitle, { paddingHorizontal: 8 }]}>{feedback}</Text>}
-        {canMove && showWeeks && <View style={{ paddingHorizontal: 4 }}><Panel>
-          <View style={s.weekSwitcher}>
-            <IconButton label="上一周" name="chevron-back" testID="week-prev" disabled={start <= firstWeek} onPress={() => moveWeek(-1)} />
-            <Text style={c.label}>{week ? `第 ${week} 周` : start.slice(5)}</Text>
-            <IconButton label="下一周" name="chevron-forward" testID="week-next" disabled={shiftDay(start, 7) > lastDay} onPress={() => moveWeek(1)} />
-            <Chip text="返回本周" onPress={() => { setStart(monday()); setShowWeeks(false); }} />
-          </View>
-        </Panel></View>}
         {sync.state.type === 'error' && <ReadError error={sync.state.message} retry={retryStatus} />}
         {!offline && term && !currentWeek && read.state.type !== 'error' && <StatusBox title={inProgress ? '正在逐周同步课表' : '读取教务课表'} busy />}
         {read.state.type === 'error' && <ReadError error={read.state.message} retry={retry} />}
@@ -264,7 +314,11 @@ export function TimetableScreen({ api, signed, active, authorize, open, changed,
             {showCached ? '上次同步时，该周没有课程记录。' : '该周已同步，教务平台暂无课程记录'}
           </Text>}
           <View {...gesture.panHandlers}>
-            <TimetableGrid start={start} rows={currentWeek?.courses ?? emptyCourses} exams={exams} open={open} now={now} />
+            {listMode ? <>
+              {currentWeek?.status === 'READY' && !currentWeek.courses.length && !exams.some(item => item.day >= start && item.day <= end) &&
+                <StatusBox title="这周没有课程或手动考试提醒" />}
+              <WeekAgenda start={start} rows={currentWeek?.courses ?? emptyCourses} exams={exams} open={open} now={now} />
+            </> : <TimetableGrid start={start} rows={currentWeek?.courses ?? emptyCourses} exams={exams} open={open} now={now} />}
           </View>
         </>}
       </>}
@@ -342,8 +396,11 @@ const s = StyleSheet.create({
   toolbarTitle: { flex: 1, minWidth: 0, gap: 2 },
   statusLine: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', paddingHorizontal: 6 },
   termName: { color: colors.muted, fontSize: 12 },
-  syncTime: { color: colors.muted, fontSize: 11 },
-  weekSwitcher: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  syncTime: { color: colors.muted, fontSize: 12 },
+  weekSwitcher: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+  agendaDay: { backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line, borderRadius: 16, overflow: 'hidden' },
+  agendaDate: { backgroundColor: colors.soft, color: colors.forestDeep, fontSize: 14, paddingHorizontal: 16, paddingVertical: 10, fontWeight: '700' },
+  agendaRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
   grid: {
     borderWidth: 1, borderColor: colors.line, borderRadius: 18, overflow: 'hidden', backgroundColor: colors.white,
     boxShadow: '0 2px 12px rgba(24,24,27,0.035)',

@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
-import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, AppState, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { z } from 'zod';
-import { Chip, Field, InfoRow, Panel, c, validDay } from './campusUi';
+import { Chip, Field, InfoRow, Panel, c, campusDay, shiftDay, useScreenBack, validDay } from './campusUi';
 import { Button, colors, Heading, Icon, IconButton, radius, StatusBox, styles } from './ui';
-import { examStatus, officialExamStatus, type Exam } from './examPresentation';
+import { CalendarField } from './CalendarField';
+import { endAfter, nextExamTick, examStatus, officialExamStatus, type Exam } from './examPresentation';
 import type { CampusApi } from './api';
 import type { AcademicSemesters, ExamSchedule } from './contracts';
 import { DIRECTORY_REFRESH, useRetainedRead, type RetainedRead } from './useRetainedRead';
@@ -86,13 +87,42 @@ export function ExamsScreen({ exams, signed, active, authorize, onScrollActivity
     onEditorVisibility?.(true);
     return () => onEditorVisibility?.(false);
   }, [active, editing, onEditorVisibility]);
-  useEffect(() => {
-    if (!active || draft) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [active, draft]);
   const selected = exams.rows.find(row => row.id === selection);
+  const sorted = useMemo(() => [...exams.rows].sort((a, b) => (a.day + a.start).localeCompare(b.day + b.start)), [exams.rows]);
+  const list = useRef<FlatList<Exam>>(null);
+  const today = campusDay();
+  useEffect(() => {
+    if (!active || editing) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function tick() {
+      clearTimeout(timer);
+      if (AppState.currentState && AppState.currentState !== 'active') return;
+      const instant = Date.now();
+      setNow(instant);
+      const delay = nextExamTick(ready?.tasks ?? [], sorted, instant);
+      if (delay != null) timer = setTimeout(tick, delay);
+    }
+    const sub = AppState.addEventListener('change', tick);
+    tick();
+    return () => { clearTimeout(timer); sub.remove(); };
+  }, [active, editing, ready, sorted]);
+  function cancelEdit() {
+    if (busy) return;
+    const original = selected ?? blank;
+    const close = () => { setDraft(null); setFeedback(''); };
+    if (draft && Object.keys(blank).some(key => draft[key as keyof Exam] !== original[key as keyof Exam])) {
+      Alert.alert('放弃未保存的修改？', undefined, [
+        { text: '继续编辑', style: 'cancel' }, { text: '放弃', style: 'destructive', onPress: close },
+      ]);
+    } else close();
+  }
+  useScreenBack(active && !!(draft || selected), () => {
+    if (draft) cancelEdit();
+    else setSelection(undefined);
+  });
+  useEffect(() => {
+    if (editing || selection) list.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [editing, selection]);
   const clock = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
   const valid = draft && draft.name.trim() && validDay(draft.day) &&
     clock.test(draft.start) && clock.test(draft.end) && draft.start < draft.end;
@@ -130,9 +160,12 @@ export function ExamsScreen({ exams, signed, active, authorize, onScrollActivity
   }
 
   return <View style={styles.root} testID="exams-screen">
-    <Heading title="我的考试安排" />
-    <FlatList contentContainerStyle={[styles.content, { paddingBottom: 80 }]} onScrollBeginDrag={onScrollActivity} keyboardShouldPersistTaps="handled"
-      data={draft || selected || !signed ? [] : [...exams.rows].sort((a, b) => (a.day + a.start).localeCompare(b.day + b.start))}
+    <View style={[layout.toolbar, { paddingRight: 16 }]}>
+      <View style={layout.main}><Heading title={draft ? '考试提醒' : '我的考试'} /></View>
+      {signed && exams.ready && !draft && !selected && <Chip text="＋ 添加提醒" onPress={() => { setDraft(blank); setFeedback(''); }} />}
+    </View>
+    <FlatList ref={list} contentContainerStyle={[styles.content, { paddingBottom: 80 }]} onScrollBeginDrag={onScrollActivity} keyboardShouldPersistTaps="handled"
+      data={draft || selected || !signed ? [] : sorted}
       keyExtractor={row => row.id} onRefresh={signed && !draft && !selected ? refreshOfficial : undefined}
       refreshing={signed && !draft && !selected && official.refreshing}
       ListHeaderComponent={<View style={{ gap: 12 }}>
@@ -165,20 +198,36 @@ export function ExamsScreen({ exams, signed, active, authorize, onScrollActivity
               </View>;
             })}
           <Text style={styles.sectionTitle}>手动考试提醒</Text>
-          {exams.ready && <Button title="添加考试" icon="add" onPress={() => { setDraft(blank); setFeedback(''); }} />}
+          <Text style={styles.subtitle}>提醒保存在这台设备上，不会修改教务记录。</Text>
         </>}
         {feedback ? <Text accessibilityLiveRegion="polite" style={styles.subtitle}>{feedback}</Text> : null}
         {draft && <Panel>
           <Text style={styles.sectionTitle}>{draft.id ? '编辑考试' : '添加考试'}</Text>
-          {([
-            ['name', '课程名称', 80], ['type', '考试类型', 32], ['day', '考试日期 YYYY-MM-DD', 10],
-            ['start', '开始时间 HH:mm', 5], ['end', '结束时间 HH:mm', 5], ['room', '考试地点', 80],
-          ] as const).map(([field, label, limit]) => <Field key={field} testID={`exam-field-${field}`} value={draft[field]} placeholder={label}
-            accessibilityLabel={label} maxLength={limit} editable={!busy}
-            onChangeText={value => setDraft(previous => previous ? { ...previous, [field]: value } : previous)} />)}
+          <Field testID="exam-field-name" value={draft.name} placeholder="课程名称（必填）" accessibilityLabel="课程名称"
+            maxLength={80} editable={!busy} onChangeText={name => setDraft({ ...draft, name })} />
+          <Text style={c.label}>考试日期</Text>
+          <View style={c.row}>{['今天', '明天', '后天'].map((label, offset) =>
+            <Chip key={label} text={label} selected={draft.day === shiftDay(today, offset)}
+              onPress={() => { if (!busy) setDraft({ ...draft, day: shiftDay(today, offset) }); }} />)}</View>
+          <CalendarField label="日期 YYYY-MM-DD" testID="exam-field-day" disabled={busy} value={draft.day}
+            onChange={day => setDraft({ ...draft, day })} />
+          <Text style={c.label}>考试时间</Text>
+          <CalendarField label="开始时间 HH:mm" kind="clock" testID="exam-field-start" disabled={busy} value={draft.start}
+            onChange={start => setDraft({ ...draft, start })} />
+          <CalendarField label="结束时间 HH:mm" kind="clock" testID="exam-field-end" disabled={busy} value={draft.end}
+            fallback={endAfter(draft.start, 120) ?? draft.start} onChange={end => setDraft({ ...draft, end })} />
+          <View style={c.row}>{[60, 90, 120].map(minutes => {
+            const end = endAfter(draft.start, minutes);
+            return end && <Chip key={minutes} text={minutes + ' 分钟'} selected={draft.end === end}
+              onPress={() => { if (!busy) setDraft({ ...draft, end }); }} />;
+          })}</View>
+          <Field testID="exam-field-room" value={draft.room} placeholder="考试地点（选填）" accessibilityLabel="考试地点"
+            maxLength={80} editable={!busy} onChangeText={room => setDraft({ ...draft, room })} />
+          <Field testID="exam-field-type" value={draft.type} placeholder="考试类型（选填）" accessibilityLabel="考试类型"
+            maxLength={32} editable={!busy} onChangeText={type => setDraft({ ...draft, type })} />
           {!valid && <Text style={styles.subtitle}>填写课程和有效日期，结束时间须晚于开始时间。</Text>}
           <Button title="保存考试" testID="exam-save" disabled={!valid || busy} onPress={submit} />
-          <Button title="取消" quiet disabled={busy} onPress={() => { setDraft(null); setFeedback(''); }} />
+          <Button title="取消" quiet disabled={busy} onPress={cancelEdit} />
         </Panel>}
         {!draft && selected && <Panel>
           <Text style={styles.sectionTitle}>{selected.name}</Text>

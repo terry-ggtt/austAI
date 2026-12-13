@@ -9,19 +9,19 @@ export const spacing = { xs: 4, sm: 8, md: 12, lg: 16, page: 20, xl: 24 } as con
 export const radius = { control: 12, card: 16, pill: 24 } as const;
 export const touchTarget = 48;
 export const colors = {
-  paper: '#F6F8F5',
+  paper: '#F5F7FB',
   white: '#FFFFFF',
   surface: '#FFFFFF',
-  stone: '#F0F0EC',
+  stone: '#EAF0F6',
   stoneDeep: '#E5E5DF',
   ink: '#20252B',
   inkSoft: '#3F3F46',
-  muted: '#646F7B',
+  muted: '#58677B',
   forest: '#2867BE',
   forestDeep: '#1E3F9E',
   soft: '#EEF3FF',
   mint: '#E8F6F1',
-  line: '#E9ECE8',
+  line: '#E2E8F0',
   lineStrong: '#D5D5CE',
   gold: '#C4EDE0',
   warn: '#8A5616',
@@ -54,7 +54,7 @@ export function IconButton({ label, name, onPress, testID, strong = false, disab
   tone?: 'surface' | 'subtle' | 'ghost';
 }) {
   return (
-    <MotionPressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }}
+    <MotionPressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} hitSlop={3}
       onPress={onPress} testID={testID} disabled={disabled}
       style={[
         styles.iconButton,
@@ -160,7 +160,7 @@ export const styles = StyleSheet.create({
     boxShadow: '0 2px 8px rgba(24,24,27,0.10)',
   },
   quiet: { backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line, boxShadow: '0 1px 3px rgba(24,24,27,0.03)' },
-  buttonText: { fontSize: 14, lineHeight: 20, fontWeight: '700', color: colors.white },
+  buttonText: { flexShrink: 1, textAlign: 'center', fontSize: 14, lineHeight: 20, fontWeight: '700', color: colors.white },
   quietText: { color: colors.ink },
   status: {
     gap: spacing.md, flexDirection: 'row', alignItems: 'flex-start', borderRadius: radius.card, padding: spacing.lg,

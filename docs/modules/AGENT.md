@@ -65,3 +65,11 @@ flowchart LR
 专项测试见 tests/test_academic_sprint.py，跨服务隔离验证由 Java AcademicLoginIT.assistantCrossServiceBridge 启动。测试只用合成样本配合显式选择的在线模型。
 
 V1.3 的课程生命周期、二课筛选、授权交互和验证见 [交付与调用链](../V13_LIFECYCLE.md)。
+
+### 学生口语、多轮指代与操作边界
+
+- [app_guidance.py](../../ai-service/app/agent/app_guidance.py) 在普通文字请求进入业务流程前处理明确的操作教程、隐私限制和他人记录请求。询问「怎么加课」「请假需要什么材料」时直接说明 App 路径，不创建草稿。已有草稿仍由原任务流程显式取消。
+- [academic_dates.py](../../ai-service/app/agent/academic_dates.py) 统一解析按上海日历表达的日期、星期和周末。考试查询先分离日期和课名，矛盾日期要求澄清。无效日期不能当成空结果。
+- [fast_routes.py](../../ai-service/app/agent/fast_routes.py) 区分「明天第一节在哪」和「第二个在哪」。前者重查明天，优先使用教务节次，缺少节次时明确标注按开课时间排序。后者只引用本会话已展示的顺序。倒序也只对已展示课次生效。早八按 08:00 至 09:00 的交集筛选。
+- 「周一到周三我都上啥课」按起止日查询，先统计完整课次，再展示前 8 张卡片并提示是否截断。同一会话下的「只看下午」复用最近一次核验成功的课表日期范围，再读取对应时段。内部字段 `course_window` 不随 HTTP 响应输出。查询失败、过期结果和跨会话数据不能建立新的日期范围。
+- 在 `ai-service` 运行 `.venv/Scripts/python.exe -m pytest -q tests/test_student_dialogues.py` 复查。用例经真实 FastAPI 路由运行，固定上海日期并为每天分配不同的合成教室。确定性路径如果额外调用模型或出现非预期校园请求，测试会失败。在线模型探索与这些离线断言分开记录。

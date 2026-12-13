@@ -31,3 +31,5 @@
 模块：[Java](backend-java/backend-java/AGENTS.md) · [Agent](ai-service/AGENTS.md) · [Android](android-app/AGENTS.md) · [采集器](notice_crawler/AGENTS.md) · [部署](deployment/AGENTS.md)。从子目录启动时，若父级规则未载入，先读本文件；不要假设Git会跟踪根级文档。
 
 空教室按目录 ID 和房间归属核对，二课按主题先筛再核验资格。加课时间补项须携带当前草稿修订号和稳定组 ID，确认卡提交明确动作和预览 ID。常规测试见 [README](README.md)，变更上述链路时运行[体验专项回归](docs/EXPERIENCE_REGRESSION.md)。
+
+获授权发布 Agent 与 Android 时优先使用 [Release-Beta.ps1](Release-Beta.ps1) 和[断点续跑说明](docs/RELEASE_WORKFLOW.md)。每批完成后统一发布，先检查清单和提交，复用当前阶段的验证结果。不要再生成按版本命名的临时发布脚本。

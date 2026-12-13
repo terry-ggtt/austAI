@@ -227,6 +227,11 @@ class Conversations:
             origin = previous_page.get("question") if question == "继续查找相关活动" else question
             if origin and not SECRET_TEXT.search(origin):
                 groups["ACTIVITY_PAGE"] = {"question": origin, "next": result.activity_queries[0].nextPage}
+        # A detail keeps the parent list's date range. Never infer dates from card text.
+        if not public and result.course_window and result.tool_status == "READY":
+            groups["COURSE_WINDOW"] = [day.isoformat() for day in result.course_window]
+        elif result.reference_updates.get("COURSE") != "DETAIL":
+            groups.pop("COURSE_WINDOW", None)
         groups.pop("ROOM_FILTERS", None)
         query = result.classroom_query
         if query and not public and result.outcome not in {"ERROR", "CLARIFY"}:

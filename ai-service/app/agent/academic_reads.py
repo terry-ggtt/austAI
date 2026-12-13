@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, StringConstraints, StrictBool, StrictInt
 
+from app.agent import academic_dates
 from app.agent.grades import Overview, YEAR
 from app.agent.intent import Intent
 from app.agent.services import ToolError
@@ -65,11 +66,11 @@ class Lessons(BaseModel):
 
 COMPOUND = re.compile(r"顺便|同时|另外|以及|并且|再查")
 NEGATED = re.compile(r"(?:不要|不用|别|不想)(?:帮我|再)?(?:查|看)")
-EXAM = re.compile(r"考试|考完|还没考|没考|未考|待考|已考|(?:什么时候|几点|哪天|在哪)考")
-SCOPE = re.compile(r"(?:(?:我的?|本人|帮我|请|这门|这科|本学期|这学期|这个学期|下学期|下一学期|上学期|上一学期|"
+EXAM = re.compile(r"考试|考完|还没考|没考|未考|待考|已考|(?:什么时候|啥时候|几时|几点|哪天|在哪)考|考什么(?:科目|课)?[？?。!！ ]*$")
+SCOPE = re.compile(r"(?:(?:我想知道|想知道|请问一下|请问|麻烦|帮我|我的?|本人|请|这门|这科|本学期|这学期|这个学期|下学期|下一学期|上学期|上一学期|"
                    r"最近|近期|接下来|的|查询|查看|看看|查一下)\s*)+")
-COURSE = re.compile(r"(?P<name>[\w+#·（）() -]{1,100}?)(?:[是的]?(?:什么时间|什么时候|哪天|几点|几号|在哪|在哪里|什么地点)(?:考试|考)?|"
-                    r"(?:考试|考)[是的]?(?:什么时间|什么时候|哪天|几点|几号|在哪|在哪里|什么地点|时间|地点))")
+COURSE = re.compile(r"(?P<name>[\w+#·（）() -]{1,100}?)(?:[是的]?(?:什么时间|什么时候|啥时候|几时|哪天|几点|几号|在哪|在哪里|什么地点)(?:考试|考)?|"
+                    r"(?:考试|考)[是的]?(?:什么时间|什么时候|啥时候|几时|哪天|几点|几号|在哪|在哪里|什么地点|时间|地点))")
 ALIASES = (
     ("计算机操作系统", "操作系统", "计操", "operatingsystems", "operatingsystem", "os"),
     ("计算机网络", "计网", "computernetworks"),
@@ -83,7 +84,7 @@ ALIASES = (
 
 def is_exam_query(question: str) -> bool:
     return bool(EXAM.search(question) and not NEGATED.search(question)
-                and not re.search(r"怎么复习|如何准备|考试技巧|模拟题|考试规则|四六级|考研|考试中心|考试成绩|考试分数", question))
+                and not re.search(r"(?:怎么|怎样|如何)(?:准备|复习|备考)|复习计划|考试技巧|模拟题|考试规则|四六级|考研|考试中心|考试成绩|考试分数", question))
 
 
 def term_query(question: str) -> TermQuery:
@@ -99,7 +100,8 @@ def exam_query(question: str) -> ExamQuery:
     pending = re.search(r"没考|未考|待考|未完成|没完成|(?:还有|还剩).{0,8}(?:考|考试)", question)
     done = re.search(r"已(?:经)?考完|已经考了|考完|已完成|已考", question)
     quoted = re.search(r"[《“「](.{1,100}?)[》”」]", question)
-    focused = SCOPE.sub("", question, count=1)
+    # Remove calendar constraints before extracting a course, including "明天的考试安排".
+    focused = SCOPE.sub("", academic_dates.SPAN.sub("", question), count=1)
     match = COURSE.search(focused)
     arrangement = re.fullmatch(r"(.{1,100}?)(?:的)?考试安排[？?。！! ]*", focused)
     course = (quoted[1] if quoted else match["name"].strip() if match else
@@ -117,9 +119,10 @@ def direct(question: str) -> tuple[Intent, str, BaseModel] | None:
         return None
     if is_exam_query(question):
         query = exam_query(question)
-        broad = re.search(r"哪些(?:课|考试)|有什么考试|有啥考试|有考试吗|几[门场]考试|考试安排|考试清单|考完|没考|未考|待考|已考", question)
+        broad = re.search(r"哪些(?:课|考试)|有什么考试|有啥考试|有考试(?:吗|没)|几[门场]考试|考试安排|考试清单|考完|没考|未考|待考|已考", question)
         general = re.fullmatch(r"(?:请帮我|帮我|查询|查看|看看|查一下|我|我的|这学期|本学期|到时候|下学期|上学期|最近|近期|\s)*考试[？?。！! ]*", question)
-        if query.course or broad or general:
+        dated = academic_dates.SPAN.search(question) and re.search(r"考试|考什么", question)
+        if query.course or broad or general or dated:
             return Intent.exam_query, "get_exam_schedule", query
     if re.search(r"未安排课程|未排课课程|没排课的课|全部课程|所有课程", question) and not re.search(r"培养方案|课表|今日|今天", question):
         if re.search(r"学期|未安排|未排课|没排课", question):
@@ -134,11 +137,15 @@ def normalize(value: str) -> str:
 
 
 def course_matches(course: str, row: ExamTask) -> bool:
+    return matches_name(course, row.courseName, row.courseCode)
+
+
+def matches_name(course: str, name: str, code: str = "") -> bool:
     requested = normalize(course)
-    actual = normalize(row.courseName)
+    actual = normalize(name)
     if not requested:
         return False
-    if requested == normalize(row.courseCode) or requested in actual:
+    if requested == normalize(code) or requested in actual:
         return True
     for group in ALIASES:
         if requested not in group:
@@ -174,10 +181,22 @@ CURRENT_EXAM_ONLY = "目前只提供本学期的考试安排。你可以问我�
 async def run(name, args, campus, today, question):
     # Prefer explicit wording for scope, and retain validated model arguments for less common phrasings.
     focused = next((part for part in COMPOUND.split(question) if is_exam_query(part)), question) if name == "get_exam_schedule" else question
+    requested = None
     if name == "get_exam_schedule":
+        tokens = academic_dates.SPAN.findall(focused)
+        if tokens:
+            try:
+                spans = {academic_dates.dates(token, today) for token in tokens}
+            except ValueError:
+                return "请提供有效的考试日期。", "CLARIFY"
+            if len(spans) != 1:
+                return "有多个不同的日期。请核对要查的考试日期，例如「明天有哪些考试」。", "CLARIFY"
+            requested = spans.pop()
         stated = exam_query(focused)
         updates = {field: value for field, value in stated.model_dump().items()
                    if value is not None and (field not in {"relative", "recent"} or value not in {"current", False})}
+        if tokens and not stated.course and args.course and academic_dates.SPAN.fullmatch(args.course):
+            updates["course"] = None
         args = args.model_copy(update=updates)
         if args.relative != "current":
             return CURRENT_EXAM_ONLY, "CLARIFY"
@@ -211,27 +230,21 @@ async def run(name, args, campus, today, question):
     data = await campus.read("academic/exams/me", Exams, filters)
     if data.semesterId != semester:
         raise ToolError("UNVERIFIED_TOOL_RESPONSE")
-    named_date = re.search(r"20\d\d-\d{2}-\d{2}", focused)
-    offset = next((index for index, label in enumerate(("今天", "明天", "后天")) if label in focused), None)
-    requested_date = None
-    if named_date:
-        try:
-            requested_date = date.fromisoformat(named_date[0])
-        except ValueError:
-            return "请提供有效的考试日期。", "CLARIFY"
-    elif offset is not None:
-        requested_date = today + timedelta(days=offset)
+    date_label = None
+    if requested:
+        first, last = requested
+        date_label = str(first) if first == last else f"{first} 至 {last}"
     if args.recent:
         start, end = (today - timedelta(days=14), today) if args.finished else (today, today + timedelta(days=14))
     else:
         start, end = date.min, date.max
     rows = [row for row in data.tasks if (args.finished is None or row.finished == args.finished)
-            and (requested_date is None or row.date == requested_date)
+            and (requested is None or requested[0] <= row.date <= requested[1])
             and (not args.course or course_matches(args.course, row))
             and start <= row.date <= end
             and (not args.recent or args.finished is not None or not row.finished)]
     if not rows:
-        limits = "、".join(filter(None, [args.course, str(requested_date) if requested_date else None,
+        limits = "、".join(filter(None, [args.course, date_label,
                                        ("过去两周" if args.finished else "未来两周") if args.recent else None,
                                        "已完成" if args.finished is True else "未完成" if args.finished is False else None]))
         return f"学期 {semester} " + (f"没有符合「{limits}」的考试记录。" if limits else "暂无教务考试安排。"), "LIMITED_NO_MATCH"

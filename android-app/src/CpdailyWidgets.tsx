@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, Modal, NativeModules, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { errorMessage, type CampusApi } from './api';
-import { c, campusDay, Chip, Field, SegmentedTabs } from './campusUi';
+import { c, Chip, Field, SegmentedTabs } from './campusUi';
 import type { CpdailyCcPerson } from './contracts';
 import { ccPersonLabel } from './cpdailyPresentation';
 import { Button, colors, Icon, IconButton, StatusBox, styles } from './ui';
@@ -24,75 +23,7 @@ export async function openCpdailyLeaveApp() {
   await openCpdailyApp();
 }
 
-const ROW_HEIGHT = 46;
-const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => from + index);
-const pad = (value: number) => String(value).padStart(2, '0');
-
-function Wheel({ title, values, value, onChange }: {
-  title: string; values: number[]; value: number; onChange: (value: number) => void;
-}) {
-  const scroll = useRef<ScrollView>(null);
-  const initial = Math.max(0, values.indexOf(value));
-  return <ScrollView ref={scroll} style={{ flex: 1, height: 5 * ROW_HEIGHT }}
-    accessibilityLabel={title} onLayout={() => scroll.current?.scrollTo({ y: initial * ROW_HEIGHT, animated: false })}
-    snapToInterval={ROW_HEIGHT} decelerationRate="fast" showsVerticalScrollIndicator={false}
-    contentContainerStyle={{ paddingVertical: 2 * ROW_HEIGHT }}
-    scrollEventThrottle={32}
-    onScroll={event => {
-      const index = Math.max(0, Math.min(values.length - 1, Math.round(event.nativeEvent.contentOffset.y / ROW_HEIGHT)));
-      onChange(values[index]);
-    }}>
-    {values.map((item, index) => <Pressable key={item} accessibilityRole="button"
-      accessibilityLabel={title + pad(item)} accessibilityState={{ selected: item === value }}
-      onPress={() => { onChange(item); scroll.current?.scrollTo({ y: index * ROW_HEIGHT, animated: false }); }}
-      style={{ height: ROW_HEIGHT, alignItems: 'center', justifyContent: 'center' }}>
-      <Text style={{ color: item === value ? colors.ink : colors.muted, opacity: item === value ? 1 : 0.6, fontSize: 18 }}>
-        {pad(item)}
-      </Text>
-    </Pressable>)}
-  </ScrollView>;
-}
-
-export function CpdailyTimePickerModal({ kind, value, fallback, onClose, onApply }: {
-  kind: 'date' | 'clock'; value: string; fallback: string; onClose: () => void; onApply: (value: string) => void;
-}) {
-  const insets = useSafeAreaInsets();
-  const [initial] = useState(() => (value || fallback).split(kind === 'date' ? '-' : ':').map(Number));
-  const [year, setYear] = useState(kind === 'date' ? initial[0] : Number(campusDay().slice(0, 4)));
-  const [month, setMonth] = useState(initial[1]);
-  const [day, setDay] = useState(initial[2]);
-  const [hour, setHour] = useState(initial[0]);
-  const [minute, setMinute] = useState(initial[1]);
-  const maxDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  const selectedDay = Math.min(day, maxDay);
-  const label = kind === 'date' ? '选择日期' : '选择时分';
-  return <Modal visible transparent animationType="slide" onRequestClose={onClose}>
-    <View style={s.backdrop}>
-      <View style={{ backgroundColor: colors.white, paddingBottom: insets.bottom, paddingHorizontal: 14 }}>
-        <View style={[s.sheetHeader, { paddingVertical: 12 }]}>
-          <Button title="取消" quiet onPress={onClose} />
-          <Text accessibilityRole="header" style={s.sheetTitle}>{label}</Text>
-          <Button title="确认" quiet onPress={() => {
-            onApply(kind === 'date' ? year + '-' + pad(month) + '-' + pad(selectedDay) : pad(hour) + ':' + pad(minute));
-            onClose();
-          }} />
-        </View>
-        <View style={{ flexDirection: 'row' }}>
-          <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0,
-            top: 2 * ROW_HEIGHT, height: ROW_HEIGHT, borderColor: colors.line, borderTopWidth: 1, borderBottomWidth: 1 }} />
-          {kind === 'date' ? <>
-            <Wheel title="年" values={range(initial[0] - 5, initial[0] + 5)} value={year} onChange={setYear} />
-            <Wheel title="月" values={range(1, 12)} value={month} onChange={setMonth} />
-            <Wheel key={year + '-' + month} title="日" values={range(1, maxDay)} value={selectedDay} onChange={setDay} />
-          </> : <>
-            <Wheel title="小时" values={range(0, 23)} value={hour} onChange={setHour} />
-            <Wheel title="分钟" values={range(0, 59)} value={minute} onChange={setMinute} />
-          </>}
-        </View>
-      </View>
-    </View>
-  </Modal>;
-}
+export { TimePickerModal as CpdailyTimePickerModal } from './CalendarField';
 
 /** Official Cpdaily-style CC Person (抄录人/抄送人: 老师 & 学生) search & history selector modal. */
 export function CpdailyCcPickerModal({

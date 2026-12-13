@@ -14,7 +14,7 @@ from langsmith import tracing_context
 from pydantic import ValidationError
 from redis.exceptions import RedisError
 
-from app.agent import course_operations, course_workflow, grades, academic_reads, leave
+from app.agent import app_guidance, course_operations, course_workflow, grades, academic_reads, leave
 from app.agent.classroom_search import continued_room, direct_room_query
 from app.agent.activity_intents import classify_activity
 from app.agent.answer import error_response
@@ -40,7 +40,7 @@ from app.schemas import PublicSource
 from app.tools.public_info import PublicInfo, WEATHER_FOLLOW_UP, plan_public, summarize_public
 
 LOG = logging.getLogger("uvicorn.error.aust_agent")
-PRIVATE_CONTEXT = {"ACTIVITY_PAGE", "ROOM_FILTERS", "AI_COURSE_LIST", "PENDING_COURSE", "HISTORY", "COMPRESSED_HISTORY", "COURSE_TASK", "COURSE", "ACTIVITY", "PLAN"}
+PRIVATE_CONTEXT = {"COURSE_WINDOW", "ACTIVITY_PAGE", "ROOM_FILTERS", "AI_COURSE_LIST", "PENDING_COURSE", "HISTORY", "COMPRESSED_HISTORY", "COURSE_TASK", "COURSE", "ACTIVITY", "PLAN"}
 LEAVE_READ_UNAVAILABLE = "当前请假任务暂时无法读取，请稍后重试。为避免丢失已填写的信息，本次没有修改或提交请假内容。"
 WRITE_UNCONFIRMED = "这次操作的结果暂时无法确认。请先到对应页面查看当前状态。"
 
@@ -183,6 +183,11 @@ class AgentRuntime:
             turn.route = "input"
             turn.no_store = True
             return error_response(request_id, body.session_id, "SENSITIVE_INPUT", "请勿在对话中发送密码或密钥；平台授权请使用「我的」。")
+        if image_proposals is None and not body.draft_time and (help_text := app_guidance.local_answer(body.question)):
+            turn.route = "input"
+            turn.no_store = True
+            return ChatResponse(request_id=request_id, session_id=body.session_id, answer=help_text,
+                                coverage=Coverage(status="NOT_CHECKED"), outcome="CHAT", composition="DATA_ONLY")
         attendance_entry = re.fullmatch(r"(?:我想|我要|帮我|请帮我)?\s*(?:扫码)?(?:签到|签退)[。！! ]*", body.question)
         if image_proposals is None and (attendance_entry or SECOND_CLASS.search(body.question) and (
                 SECOND_PORTAL_REQUEST.search(body.question) or SECOND_UNSUPPORTED.search(body.question)

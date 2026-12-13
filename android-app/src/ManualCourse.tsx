@@ -1,19 +1,22 @@
+import { CalendarField } from './CalendarField';
 import { useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { errorMessage, type CampusApi } from './api';
-import { c, campusDay, Chip, Panel, validDay } from './campusUi';
+import { c, campusDay, Chip, Panel, useScreenBack, validDay } from './campusUi';
 import type { CourseDraft, CourseInput } from './contracts';
 import { COURSE_TIME_PRESETS, isoWeekday, matchTimePreset, termMaxWeeks, WEEKDAY_LABELS, type TimePreset } from './coursePresets';
 import { MotionPressable } from './motion';
 import { Button, colors, Icon, styles } from './ui';
 
 /** Renders a server-validated draft; only an explicit button may persist it. */
-export function DraftCard({ api, draft, saved, edit, cancel }: {
+export function DraftCard({ api, draft, saved, edit, cancel, standalone = false, active = false }: {
+  standalone?: boolean; active?: boolean;
   api: CampusApi; draft: CourseDraft; saved: () => void; edit: () => void; cancel: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [done, setDone] = useState(false);
+  useScreenBack(standalone && active && !done, () => { if (!busy) edit(); });
   const item = draft.course;
   const preset = matchTimePreset(item.startUnit, item.endUnit, item.startTime, item.endTime);
 
@@ -26,23 +29,32 @@ export function DraftCard({ api, draft, saved, edit, cancel }: {
     finally { setBusy(false); }
   }
 
-  return <Panel>
-    <Text style={c.eyebrow}>课程确认 · {item.recurrence ? '周期课程' : '单次课程'}</Text>
-    <Text style={styles.sectionTitle}>{item.name}</Text>
-    <Text style={styles.subtitle}>
-      {item.location}{item.teacher ? ` · ${item.teacher}` : ''} · {preset ? `${preset.label} ` : ''}{item.startTime.slice(0, 5)}–{item.endTime.slice(0, 5)}
-    </Text>
-    <Text style={styles.subtitle}>{draft.dates.join('、')}</Text>
-    {draft.conflicts.map(entry => <Text key={entry.id} style={[styles.subtitle, s.conflictText]}>
-      冲突：{entry.title} · {entry.date} {entry.startTime.slice(0, 5)}–{entry.endTime.slice(0, 5)}
-    </Text>)}
-    {error ? <Text accessibilityLiveRegion="polite" style={s.errorText}>{error}</Text> : null}
-    {done ? <Text style={s.savedText}>课程已保存。</Text> : <>
-      <Button title={busy ? '保存中…' : draft.conflicts.length ? '确认保留冲突课程' : '确认添加'} disabled={busy}
-        testID="confirm-manual-course" onPress={() => { void confirm(); }} />
-      {!busy && <View style={c.row}><Chip text="修改信息" onPress={edit} /><Chip text="取消" onPress={cancel} /></View>}
-    </>}
-  </Panel>;
+  return <>
+    {standalone && <View style={s.topBar}>
+      <MotionPressable accessibilityRole="button" accessibilityLabel="返回编辑课程" disabled={busy || done} onPress={edit} style={s.closeHit}>
+        <Icon name="arrow-back" size={22} color={colors.ink} />
+      </MotionPressable>
+      <Text accessibilityRole="header" style={s.topTitle}>核对课程与冲突</Text>
+      <View style={{ width: 68 }} />
+    </View>}
+    <Panel>
+      <Text style={c.eyebrow}>课程确认 · {item.recurrence ? '周期课程' : '单次课程'}</Text>
+      <Text style={styles.sectionTitle}>{item.name}</Text>
+      <Text style={styles.subtitle}>
+        {item.location}{item.teacher ? ` · ${item.teacher}` : ''} · {preset ? `${preset.label} ` : ''}{item.startTime.slice(0, 5)}–{item.endTime.slice(0, 5)}
+      </Text>
+      <Text style={styles.subtitle}>{draft.dates.join('、')}</Text>
+      {draft.conflicts.map(entry => <Text key={entry.id} style={[styles.subtitle, s.conflictText]}>
+        冲突：{entry.title} · {entry.date} {entry.startTime.slice(0, 5)}–{entry.endTime.slice(0, 5)}
+      </Text>)}
+      {error ? <Text accessibilityLiveRegion="polite" style={s.errorText}>{error}</Text> : null}
+      {done ? <Text style={s.savedText}>课程已保存。</Text> : <>
+        <Button title={busy ? '保存中…' : draft.conflicts.length ? '确认保留冲突课程' : '确认添加'} disabled={busy}
+          testID="confirm-manual-course" onPress={() => { void confirm(); }} />
+        {!busy && <View style={c.row}><Chip text="修改信息" onPress={edit} /><Chip text="取消" onPress={cancel} /></View>}
+      </>}
+    </Panel>
+  </>;
 }
 
 type TermBounds = { name?: string; startsOn: string; endsOn: string; currentWeek?: number } | null | undefined;
@@ -72,8 +84,8 @@ function defaultCourseInput(initial: CourseInput | undefined, term: TermBounds):
 }
 
 /** Edits single-date or recurring course fields with preset period dropdown and server conflict preview. */
-export function ManualCourseEditor({ api, initial, term, standalone = false, done, cancel }: {
-  api: CampusApi; initial?: CourseInput; term?: TermBounds; standalone?: boolean; done: () => void; cancel: () => void;
+export function ManualCourseEditor({ api, initial, term, standalone = false, active = true, done, cancel }: {
+  api: CampusApi; initial?: CourseInput; term?: TermBounds; standalone?: boolean; active?: boolean; done: () => void; cancel: () => void;
 }) {
   const maxWeek = termMaxWeeks(term);
   const [input, setInput] = useState<CourseInput>(() => defaultCourseInput(initial, term));
@@ -84,6 +96,15 @@ export function ManualCourseEditor({ api, initial, term, standalone = false, don
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  const [dirty, setDirty] = useState(false);
+  function closeEditor() {
+    if (busy) return;
+    if (!dirty) return cancel();
+    Alert.alert('放弃未添加的课程？', undefined, [
+      { text: '继续编辑', style: 'cancel' }, { text: '放弃', style: 'destructive', onPress: cancel },
+    ]);
+  }
+  useScreenBack(active && standalone && !draft, closeEditor);
   const rule = input.recurrence;
   const activePreset = customClock
     ? undefined
@@ -91,6 +112,9 @@ export function ManualCourseEditor({ api, initial, term, standalone = false, don
 
   /** Applies form field values without mutating an existing server draft. */
   function update(fields: Partial<CourseInput>) {
+    if (busy) return;
+    setError('');
+    setDirty(true);
     setInput(value => ({ ...value, ...fields }));
   }
 
@@ -120,12 +144,13 @@ export function ManualCourseEditor({ api, initial, term, standalone = false, don
     const time = /^([01]\d|2[0-3]):[0-5]\d$/;
     const start = input.startTime.slice(0, 5);
     const end = input.endTime.slice(0, 5);
-    if (!input.name.trim() || !input.location.trim() || !time.test(start)
-      || !time.test(end) || start >= end || (!rule && !validDay(input.date ?? ''))
-      || (rule && (rule.firstWeek < 1 || rule.lastWeek > 33 || rule.lastWeek < rule.firstWeek))) {
-      setError('请填写课程名称、上课地点、正确日期或周次，以及有效起止时间。');
-      return;
-    }
+    const issue = !input.name.trim() ? '请填写课程名称。'
+      : !input.location.trim() ? '请填写上课地点。'
+      : !time.test(start) || !time.test(end) || start >= end ? '请检查起止时间，结束时间须晚于开始时间。'
+      : !rule && !validDay(input.date ?? '') ? '请选择有效的上课日期。'
+      : rule && (rule.firstWeek < 1 || rule.lastWeek > 33 || rule.lastWeek < rule.firstWeek) ? '请检查教学周范围。'
+      : '';
+    if (issue) { setError(issue); return; }
     setError(''); setBusy(true);
     try {
       const matched = !customClock && input.startUnit != null && input.endUnit != null
@@ -154,23 +179,15 @@ export function ManualCourseEditor({ api, initial, term, standalone = false, don
 
   if (draft) {
     return <View style={standalone ? s.standaloneWrap : undefined}>
-      {standalone && <View style={s.topBar}>
-        <MotionPressable accessibilityRole="button" accessibilityLabel="返回编辑课程" onPress={() => setDraft(undefined)} style={s.closeHit}>
-          <Icon name="arrow-back" size={22} color={colors.ink} />
-        </MotionPressable>
-        <Text accessibilityRole="header" style={s.topTitle}>核对课程与冲突</Text>
-        <View style={{ width: 68 }} />
-      </View>}
-      <DraftCard api={api} draft={draft} saved={done} cancel={cancel} edit={() => setDraft(undefined)} />
+      <DraftCard standalone={standalone} active={active} api={api} draft={draft} saved={done} cancel={closeEditor} edit={() => setDraft(undefined)} />
     </View>;
   }
 
-  return <View style={standalone ? s.standaloneWrap : s.inlineWrap}>
-    {/* Top Bar matching reference screenshot: [✕ 新增课程 ... ✓ 保存] */}
+  return <View style={standalone ? s.standaloneWrap : s.inlineWrap} pointerEvents={busy ? "none" : "auto"}>
     <View style={s.topBar}>
       <View style={s.topLeft}>
         <MotionPressable accessibilityRole="button" accessibilityLabel="关闭新增课程" testID="close-manual-course"
-          onPress={cancel} style={s.closeHit}>
+          disabled={busy} onPress={closeEditor} style={s.closeHit}>
           <Icon name="close" size={23} color={colors.ink} />
         </MotionPressable>
         <View>
@@ -178,13 +195,14 @@ export function ManualCourseEditor({ api, initial, term, standalone = false, don
           {term?.name ? <Text style={s.topSub} numberOfLines={1}>{term.name}</Text> : null}
         </View>
       </View>
-      <MotionPressable accessibilityRole="button" accessibilityLabel="保存并预览课程" testID="save-manual-course"
+      <MotionPressable accessibilityRole="button" accessibilityLabel="预览课程与冲突" testID="save-manual-course"
         disabled={busy} onPress={() => { void preview(); }} style={[s.savePill, busy && styles.dim]} scaleTo={0.96}>
         <Icon name="checkmark" size={16} color={colors.white} />
-        <Text style={s.savePillText}>{busy ? '检查中' : '保存'}</Text>
+        <Text style={s.savePillText}>{busy ? '检查中' : '预览'}</Text>
       </MotionPressable>
     </View>
 
+    {!!error && <Text accessibilityLiveRegion="polite" style={s.errorText}>{error}</Text>}
     {/* Section 1: 基本信息 */}
     <View style={s.sectionBlock}>
       <View style={s.sectionHead}>
@@ -196,7 +214,7 @@ export function ManualCourseEditor({ api, initial, term, standalone = false, don
         <Icon name="book-outline" size={18} color={colors.inkSoft} />
         <TextInput
           testID="manual-name"
-          placeholder="课程名称"
+          placeholder="课程名称（必填）"
           placeholderTextColor={colors.muted}
           value={input.name}
           onChangeText={name => update({ name })}
@@ -212,7 +230,7 @@ export function ManualCourseEditor({ api, initial, term, standalone = false, don
           <Icon name="location-outline" size={18} color={colors.inkSoft} />
           <TextInput
             testID="manual-location"
-            placeholder="上课地点"
+            placeholder="上课地点 *"
             placeholderTextColor={colors.muted}
             value={input.location}
             onChangeText={location => update({ location })}
@@ -269,7 +287,7 @@ export function ManualCourseEditor({ api, initial, term, standalone = false, don
 
       {/* Weekday Capsules (for recurring) or Single Date Box */}
       {rule ? (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.weekdayRow}>
+        <View style={s.weekdayRow}>
           {WEEKDAY_LABELS.map((label, index) => {
             const day = index + 1;
             const selected = rule.dayOfWeek === day;
@@ -282,25 +300,11 @@ export function ManualCourseEditor({ api, initial, term, standalone = false, don
               </MotionPressable>
             );
           })}
-        </ScrollView>
-      ) : (
-        <View style={s.fieldBox}>
-          <Icon name="calendar-outline" size={18} color={colors.inkSoft} />
-          <TextInput
-            testID="manual-date"
-            placeholder="上课日期 YYYY-MM-DD"
-            placeholderTextColor={colors.muted}
-            value={input.date ?? ''}
-            onChangeText={date => update({ date })}
-            maxLength={10}
-            autoCapitalize="none"
-            autoCorrect={false}
-            style={s.fieldInput}
-          />
         </View>
+      ) : (
+        <CalendarField disabled={busy} label="上课日期" testID="manual-date" value={input.date ?? ''} onChange={date => update({ date })} />
       )}
 
-      {/* Section Preset Dropdown Selector (modeled directly on Screenshot 1) */}
       <MotionPressable accessibilityRole="button" accessibilityLabel="选择上课节次预设" testID="manual-section-picker"
         onPress={() => setDropdownOpen(true)} style={s.dropdownTrigger} scaleTo={0.99}>
         <View style={s.dropdownLeft}>
@@ -313,43 +317,16 @@ export function ManualCourseEditor({ api, initial, term, standalone = false, don
         </View>
       </MotionPressable>
 
-      {/* Editable Clock Bounds (auto-filled by preset, or freely customized for e.g. 18:00–21:00) */}
-      <View style={s.twoCol}>
-        <View style={[s.fieldBox, s.clockField]}>
-          <Text style={s.clockPrefix}>开始</Text>
-          <TextInput
-            testID="manual-start"
-            placeholder="HH:MM"
-            placeholderTextColor={colors.muted}
-            value={input.startTime.slice(0, 5)}
-            onChangeText={startTime => {
-              setCustomClock(true);
-              update({ startTime, startUnit: null, endUnit: null });
-            }}
-            maxLength={5}
-            autoCapitalize="none"
-            autoCorrect={false}
-            style={s.fieldInput}
-          />
-        </View>
-        <View style={[s.fieldBox, s.clockField]}>
-          <Text style={s.clockPrefix}>结束</Text>
-          <TextInput
-            testID="manual-end"
-            placeholder="HH:MM"
-            placeholderTextColor={colors.muted}
-            value={input.endTime.slice(0, 5)}
-            onChangeText={endTime => {
-              setCustomClock(true);
-              update({ endTime, startUnit: null, endUnit: null });
-            }}
-            maxLength={5}
-            autoCapitalize="none"
-            autoCorrect={false}
-            style={s.fieldInput}
-          />
-        </View>
-      </View>
+      <CalendarField label="开始 HH:mm" kind="clock" testID="manual-start" disabled={busy}
+        value={input.startTime.slice(0, 5)} onChange={startTime => {
+          setCustomClock(true);
+          update({ startTime, startUnit: null, endUnit: null });
+        }} />
+      <CalendarField label="结束 HH:mm" kind="clock" testID="manual-end" disabled={busy}
+        value={input.endTime.slice(0, 5)} onChange={endTime => {
+          setCustomClock(true);
+          update({ endTime, startUnit: null, endUnit: null });
+        }} />
 
       {/* Week Range & Parity Pills */}
       {rule && (
@@ -361,11 +338,11 @@ export function ManualCourseEditor({ api, initial, term, standalone = false, don
 
           <View style={s.quickWeekRow}>
             {[
-              { label: '1-8周', first: 1, last: Math.min(8, maxWeek) },
-              { label: '9-16周', first: Math.min(9, maxWeek), last: Math.min(16, maxWeek) },
-              { label: '1-16周', first: 1, last: Math.min(16, maxWeek) },
+              { label: '1-8周', first: 1, last: 8 },
+              { label: '9-16周', first: 9, last: 16 },
+              { label: '1-16周', first: 1, last: 16 },
               { label: `全学期(1-${maxWeek}周)`, first: 1, last: maxWeek },
-            ].filter((item, idx, arr) => idx === arr.findIndex(other => other.first === item.first && other.last === item.last))
+            ].filter((item, idx) => idx === 3 || (item.last <= maxWeek && (item.first !== 1 || item.last !== maxWeek)))
               .map(item => {
                 const active = rule.firstWeek === item.first && rule.lastWeek === item.last;
                 return (
@@ -378,7 +355,7 @@ export function ManualCourseEditor({ api, initial, term, standalone = false, don
               })}
           </View>
 
-          <View style={s.twoCol}>
+          <View style={{ gap: 8 }}>
             <View style={s.stepperBox}>
               <Text style={s.stepperLabel}>起始周</Text>
               <MotionPressable accessibilityRole="button" accessibilityLabel="减少起始周"
@@ -386,7 +363,7 @@ export function ManualCourseEditor({ api, initial, term, standalone = false, don
                 <Icon name="remove" size={16} color={colors.ink} />
               </MotionPressable>
               <TextInput
-                keyboardType="number-pad"
+                keyboardType="number-pad" accessibilityLabel="起始周"
                 value={rule.firstWeek ? String(rule.firstWeek) : ''}
                 onChangeText={value => update({ recurrence: { ...rule, firstWeek: Number(value) || 0, weeks: null } })}
                 maxLength={2}
@@ -405,7 +382,7 @@ export function ManualCourseEditor({ api, initial, term, standalone = false, don
                 <Icon name="remove" size={16} color={colors.ink} />
               </MotionPressable>
               <TextInput
-                keyboardType="number-pad"
+                keyboardType="number-pad" accessibilityLabel="结束周"
                 value={rule.lastWeek ? String(rule.lastWeek) : ''}
                 onChangeText={value => update({ recurrence: { ...rule, lastWeek: Number(value) || 0, weeks: null } })}
                 maxLength={2}
@@ -478,7 +455,7 @@ export function ManualCourseEditor({ api, initial, term, standalone = false, don
                   <Text style={[s.dropdownItemText, selected && s.dropdownItemTextSelected]}>{preset.label}</Text>
                   <View style={s.dropdownItemRight}>
                     <Text style={[s.dropdownItemSub, selected && s.dropdownItemTextSelected]}>{preset.sublabel}</Text>
-                    {selected && <Icon name="checkmark" size={17} color={PINE} />}
+                    {selected && <Icon name="checkmark" size={17} color={colors.forest} />}
                   </View>
                 </Pressable>
               );
@@ -501,16 +478,13 @@ export function ManualCourseEditor({ api, initial, term, standalone = false, don
   </View>;
 }
 
-const PINE = '#2E604A';
-const PINE_SOFT = '#EAF2EE';
-
 const s = StyleSheet.create({
   standaloneWrap: { gap: 16 },
   inlineWrap: {
     backgroundColor: colors.white, borderRadius: 22, borderWidth: 1, borderColor: colors.line,
     padding: 16, gap: 16,
   },
-  accent: { color: PINE },
+  accent: { color: colors.forest },
   topBar: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
     gap: 10, paddingBottom: 4,
@@ -521,14 +495,14 @@ const s = StyleSheet.create({
   topSub: { fontSize: 11.5, lineHeight: 15, color: colors.muted },
   savePill: {
     flexDirection: 'row', alignItems: 'center', gap: 5,
-    backgroundColor: PINE, paddingHorizontal: 18, minHeight: 40, borderRadius: 20,
-    boxShadow: '0 2px 8px rgba(46,96,74,0.22)',
+    backgroundColor: colors.forest, paddingHorizontal: 18, minHeight: 40, borderRadius: 20,
+    boxShadow: '0 2px 8px rgba(40,103,190,0.18)',
   },
   savePillText: { color: colors.white, fontSize: 14, fontWeight: '700' },
   sectionBlock: { gap: 11 },
   sectionHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  sectionHeadBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  sectionLabel: { fontSize: 13.5, fontWeight: '700', color: PINE, letterSpacing: 0.2 },
+  sectionHeadBetween: { flexWrap: 'wrap', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  sectionLabel: { fontSize: 13.5, fontWeight: '700', color: colors.forest, letterSpacing: 0.2 },
   fieldBox: {
     minHeight: 54, borderRadius: 14, borderWidth: 1.1, borderColor: colors.lineStrong,
     backgroundColor: colors.white, paddingHorizontal: 13,
@@ -545,13 +519,13 @@ const s = StyleSheet.create({
   modePillActive: { backgroundColor: colors.white, boxShadow: '0 1px 3px rgba(24,24,27,0.08)' },
   modePillText: { fontSize: 12, fontWeight: '600', color: colors.muted },
   modePillTextActive: { color: colors.ink, fontWeight: '700' },
-  weekdayRow: { gap: 8, paddingVertical: 2 },
+  weekdayRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingVertical: 2 },
   weekdayChip: {
-    minWidth: 58, minHeight: 40, paddingHorizontal: 14, borderRadius: 11,
+    flexGrow: 1, minWidth: 56, minHeight: 44, paddingHorizontal: 8, borderRadius: 11,
     borderWidth: 1.1, borderColor: colors.lineStrong, backgroundColor: colors.white,
     alignItems: 'center', justifyContent: 'center',
   },
-  weekdayChipActive: { backgroundColor: PINE, borderColor: PINE },
+  weekdayChipActive: { backgroundColor: colors.forest, borderColor: colors.forest },
   weekdayText: { fontSize: 14, fontWeight: '600', color: colors.ink },
   weekdayTextActive: { color: colors.white, fontWeight: '700' },
   dropdownTrigger: {
@@ -564,52 +538,50 @@ const s = StyleSheet.create({
   dropdownValue: { fontSize: 15.5, fontWeight: '700', color: colors.ink },
   dropdownRight: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   dropdownClock: {
-    fontSize: 12.5, fontWeight: '700', color: PINE, backgroundColor: PINE_SOFT,
+    fontSize: 12.5, fontWeight: '700', color: colors.forest, backgroundColor: colors.soft,
     paddingHorizontal: 9, paddingVertical: 4, borderRadius: 8, fontVariant: ['tabular-nums'],
   },
-  clockField: { flex: 1, minHeight: 46 },
-  clockPrefix: { fontSize: 12, fontWeight: '700', color: colors.muted },
   weekCard: {
     backgroundColor: colors.white, borderRadius: 16, borderWidth: 1, borderColor: colors.line,
     padding: 13, gap: 11,
   },
-  weekHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  weekHeaderRow: { flexWrap: 'wrap', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   weekTitle: { fontSize: 13.5, fontWeight: '600', color: colors.inkSoft },
-  weekSummary: { fontSize: 14, fontWeight: '800', color: PINE },
+  weekSummary: { fontSize: 14, fontWeight: '800', color: colors.forest },
   quickWeekRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
   quickWeekChip: {
-    paddingHorizontal: 10, paddingVertical: 5, borderRadius: 9,
+    paddingHorizontal: 10, minHeight: 40, justifyContent: 'center', borderRadius: 9,
     backgroundColor: colors.paper, borderWidth: 1, borderColor: colors.line,
   },
-  quickWeekChipActive: { backgroundColor: PINE_SOFT, borderColor: PINE },
+  quickWeekChipActive: { backgroundColor: colors.soft, borderColor: colors.forest },
   quickWeekText: { fontSize: 12, fontWeight: '600', color: colors.inkSoft },
-  quickWeekTextActive: { color: PINE, fontWeight: '700' },
+  quickWeekTextActive: { color: colors.forest, fontWeight: '700' },
   stepperBox: {
-    flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
     borderRadius: 12, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.paper,
-    paddingHorizontal: 8, minHeight: 42, gap: 4,
+    paddingHorizontal: 8, minHeight: 52, gap: 4,
   },
-  stepperLabel: { fontSize: 11.5, color: colors.muted, fontWeight: '600' },
+  stepperLabel: { flex: 1, fontSize: 14, color: colors.muted, fontWeight: '600' },
   stepBtn: {
-    width: 28, height: 28, borderRadius: 8, backgroundColor: colors.white,
+    width: 42, height: 42, borderRadius: 12, backgroundColor: colors.white,
     borderWidth: 1, borderColor: colors.line, alignItems: 'center', justifyContent: 'center',
   },
   stepInput: {
-    minWidth: 28, textAlign: 'center', fontSize: 14.5, fontWeight: '700',
+    width: 52, textAlign: 'center', fontSize: 14.5, fontWeight: '700',
     color: colors.ink, paddingVertical: 4, fontVariant: ['tabular-nums'],
   },
-  parityRow: { flexDirection: 'row', gap: 8, justifyContent: 'flex-end' },
+  parityRow: { flexWrap: 'wrap', flexDirection: 'row', gap: 8, justifyContent: 'flex-end' },
   parityChip: {
     flexDirection: 'row', alignItems: 'center', gap: 5,
-    paddingHorizontal: 15, minHeight: 38, borderRadius: 19,
+    paddingHorizontal: 11, minHeight: 42, borderRadius: 21,
     borderWidth: 1.1, borderColor: colors.lineStrong, backgroundColor: colors.white,
   },
-  parityChipActive: { backgroundColor: PINE, borderColor: PINE },
+  parityChipActive: { backgroundColor: colors.forest, borderColor: colors.forest },
   parityText: { fontSize: 13.5, fontWeight: '600', color: colors.ink },
   parityTextActive: { color: colors.white, fontWeight: '700' },
   conflictText: { color: colors.danger, fontWeight: '600' },
   errorText: { fontSize: 13, lineHeight: 19, color: colors.danger, fontWeight: '600' },
-  savedText: { fontSize: 14, fontWeight: '700', color: PINE },
+  savedText: { fontSize: 14, fontWeight: '700', color: colors.forest },
   modalBackdrop: {
     flex: 1, backgroundColor: 'rgba(24,24,27,0.32)',
     justifyContent: 'center', paddingHorizontal: 22,
@@ -632,7 +604,7 @@ const s = StyleSheet.create({
   },
   dropdownItemSelected: { backgroundColor: '#ECEFEA' },
   dropdownItemText: { fontSize: 15.5, fontWeight: '500', color: colors.ink },
-  dropdownItemTextSelected: { fontWeight: '700', color: PINE },
+  dropdownItemTextSelected: { fontWeight: '700', color: colors.forest },
   dropdownItemRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   dropdownItemSub: { fontSize: 12.5, color: colors.muted, fontVariant: ['tabular-nums'] },
 });

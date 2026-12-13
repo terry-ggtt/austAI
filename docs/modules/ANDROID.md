@@ -47,3 +47,7 @@ V1.3 的课程生命周期、二课筛选、授权交互和验证见 [交付与�
 列表、详情、聊天入口统一打开 `SecondClassPortal.tsx`；`secondPortal.ts` 使用同源独立路径 `https://win.9xueqi.com/__aust_bootstrap__` 作为 `loadDataWithBaseURL` 基地址（避免 `location.replace('/#/home')` 被 Android WebView 当作页内 hash 跳转导致白屏），仅对主文档 HTTP 4xx/5xx 判定失败，并在顶栏提供系统浏览器打开入口。`api.secondWebSession` 仅在用户点击后请求本人验证的敏感交接数据。关闭时中止请求并通过 `plugins/withAustPortalPrivacy.cjs` 安装的固定 origin 原生模块清理网页存储，进程启动再次清理。WebView 使用无缓存/无表单保存配置，不自动填写或存储学校密码。认证契约见 API_CONTRACTS 对应段。
 
 验收脚本 `tests/android/girl_portal_experience.py` 仅用合成身份和模拟器 HTTP 代理检查原生布局、可点侧收入口、筛选高度及浏览器入口/失败恢复，明确阻断真实官方 HTTPS，不代表真实学校账号免登验收。原生依赖使用 Expo 本机版本表匹配的 react-native-webview 13.16.1；本机构建通过 `artifacts/align-webview.gradle` 为其 buildscript 补充 Maven Central 并对齐已有 React Native 8.12.0 Android 构建插件。
+
+### Beta 18 交互
+
+聊天输入状态归输入组件所有，保留流式接收和取消。课程、活动筛选及请假使用共享 [CalendarField](../../android-app/src/CalendarField.tsx)。请假先核对校方要求和审批人，再明确确认。详细案例见 [Android 体验实战](../ANDROID_UX_CASE_STUDY.md)。

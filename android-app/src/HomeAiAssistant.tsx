@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useState } from 'react';
 import { Animated, Easing, StyleSheet, Text, View } from 'react-native';
 import { AiCharacter } from './AiCharacter';
 import { MotionPressable, useMotionDisabled } from './motion';
@@ -14,11 +14,11 @@ export function HomeAiAssistant({ state, open, hint }: {
   hint?: string;
 }) {
   const { persona, openPicker } = usePersona();
-  const offset = useRef(new Animated.Value(0)).current;
+  const offset = useState(() => new Animated.Value(0))[0];
   const reduceMotion = useMotionDisabled();
 
   useEffect(() => {
-    const target = state === 'DOCKED' ? 14 : 0;
+    const target = state === 'DOCKED' ? 6 : 0;
     if (reduceMotion || state === 'HIDDEN') { offset.setValue(target); return; }
     const transition = Animated.timing(offset, {
       toValue: target,
@@ -40,7 +40,7 @@ export function HomeAiAssistant({ state, open, hint }: {
         <MotionPressable
           accessibilityRole="button"
           accessibilityLabel={`打开 ${persona.headerTitle}（长按切换形象）`}
-          hitSlop={{ left: 14, top: 8, bottom: 6, right: 8 }}
+          hitSlop={{ left: 3, top: 3, bottom: 3, right: 3 }}
           onPress={open}
           onLongPress={openPicker}
           delayLongPress={380}
@@ -88,9 +88,9 @@ const s = StyleSheet.create({
     boxShadow: '0 6px 20px rgba(24,24,27,0.09)',
   },
   capsuleDocked: {
-    minWidth: 62,
-    paddingLeft: 7,
-    paddingRight: 7,
+    minWidth: 52, minHeight: 52, paddingVertical: 2,
+    paddingLeft: 2,
+    paddingRight: 2,
     justifyContent: 'center',
   },
   copy: {

@@ -1,19 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Keyboard, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Image, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { MotionPressable, MotionSurface } from './motion';
 import type { CampusApi } from './api';
-import { campusDay, ReadError, sourceTime, useCampusRead } from './campusUi';
+import { campusDay, ReadError, sourceTime } from './campusUi';
 import type { Activity, CourseOccurrence, ExamTask } from './contracts';
 import { upcomingExams, type Exam } from './examPresentation';
 import { HomeAiAssistant } from './HomeAiAssistant';
-import { coursePeriods, coursesForDay, homeActivityDetails, shortcutColumns } from './homePresentation';
+import { agendaPreview, coursePeriods, coursesForDay, homeActivityDetails, shortcutColumns } from './homePresentation';
 import { colors, Icon, IconButton, NoticeRow, StatusBox, styles } from './ui';
 import { ACTIVITY_REFRESH, useRetainedRead } from './useRetainedRead';
 import { activityBrowseKey, emptyActivityFilters } from './activityPresentation';
 import type { RetainedReadCache } from './retainedReadCache';
 
 type Props = {
-  api: CampusApi; refreshVersion?: number; active: boolean; signed: boolean; ask: () => void; list: () => void; open: (id: number) => void;
+  api: CampusApi; keyboard?: boolean; refreshVersion?: number; active: boolean; signed: boolean; ask: () => void; list: () => void; open: (id: number) => void;
   campusScope: unknown; activityRevision: number;
   activityCache: RetainedReadCache<Awaited<ReturnType<CampusApi['browseActivities']>>>;
   schedule: () => void; second: () => void; rooms: () => void; account: () => void; services: () => void; plan: () => void;
@@ -31,7 +31,7 @@ function formatHeaderDate(day: string) {
 }
 
 /** Read the current timetable, activity page and public notices through their existing campus APIs. */
-export function HomeScreen({ api, campusScope, activityRevision, activityCache, refreshVersion, active, signed, ask, list, open, schedule, second, rooms, account, services, plan, leave, checkin, courseDetail, activityDetail, officialExams, manualExams, openExams, refreshExams }: Props) {
+export function HomeScreen({ api, keyboard, campusScope, activityRevision, activityCache, refreshVersion, active, signed, ask, list, open, schedule, second, rooms, account, services, plan, leave, checkin, courseDetail, activityDetail, officialExams, manualExams, openExams, refreshExams }: Props) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!active) return;
@@ -39,17 +39,12 @@ export function HomeScreen({ api, campusScope, activityRevision, activityCache, 
     const timer = setInterval(() => setNow(Date.now()), 30000);
     return () => clearInterval(timer);
   }, [active]);
-  const day = campusDay();
-  const [keyboard, setKeyboard] = useState(false);
+  const day = campusDay(new Date(now));
   const [docked, setDocked] = useState(false);
   const idle = useRef<ReturnType<typeof setTimeout> | null>(null);
   const motion = useRef(false);
 
-  useEffect(() => {
-    const shown = Keyboard.addListener('keyboardDidShow', () => setKeyboard(true));
-    const hidden = Keyboard.addListener('keyboardDidHide', () => setKeyboard(false));
-    return () => { shown.remove(); hidden.remove(); if (idle.current) clearTimeout(idle.current); };
-  }, []);
+  useEffect(() => () => { if (idle.current) clearTimeout(idle.current); }, []);
 
   useEffect(() => {
     if (active) return;
@@ -57,7 +52,7 @@ export function HomeScreen({ api, campusScope, activityRevision, activityCache, 
     motion.current = false; setDocked(false);
   }, [active]);
 
-  /** Docks during drag or momentum, and expands after the last scroll event. */
+  /** React to gesture boundaries without handling every scroll frame. */
   function scrollActivity() {
     if (!motion.current) { motion.current = true; setDocked(true); }
     if (idle.current) clearTimeout(idle.current);
@@ -66,17 +61,21 @@ export function HomeScreen({ api, campusScope, activityRevision, activityCache, 
 
   const { width, fontScale } = useWindowDimensions();
   const readNotices = useCallback((signal: AbortSignal) => api.notices({ collegeId: null, keyword: '' }, 0, 3, signal), [api]);
-  const notices = useCampusRead(active, readNotices);
+  const notices = useRetainedRead(active, 'home-notices', readNotices, ACTIVITY_REFRESH, api);
   const readCourses = useCallback((signal: AbortSignal) => api.timetable(day, day, undefined, signal), [api, day]);
   const today = useRetainedRead(active && signed, `${day}:${refreshVersion ?? 0}`, readCourses, ACTIVITY_REFRESH, campusScope);
   const readActivities = useCallback((signal: AbortSignal) =>
     api.browseActivities({ ...emptyActivityFilters, page: 1, category: '', status: 'ELIGIBLE' }, signal), [api]);
   const secondFeed = useRetainedRead(active && signed, activityBrowseKey(activityRevision, 'ELIGIBLE', 1, emptyActivityFilters),
     readActivities, ACTIVITY_REFRESH, campusScope, activityCache);
-  const courses = today.state.type === 'ready' ? coursesForDay(today.state.data, day) : null;
+  const courses = useMemo(() => today.state.type === 'ready' ? coursesForDay(today.state.data, day) : null, [today.state, day]);
+  const [expandedDay, setExpandedDay] = useState<string>();
+  const expanded = expandedDay === day;
   const upcoming = signed ? upcomingExams(officialExams ?? [], manualExams, now) : [];
 
   const rows = courses?.state === 'ready' ? courses.rows : [];
+  const preview = agendaPreview(rows, now);
+  const canCollapse = rows.length > preview.visible.length;
   const subjects = new Set(rows.map(({course}) => course.courseName)).size;
   const units = rows.reduce((sum, row) => sum + (coursePeriods(row) ?
     (row.course.endUnit ?? row.course.startUnit!) - row.course.startUnit! + 1 : 0), 0);
@@ -102,8 +101,9 @@ export function HomeScreen({ api, campusScope, activityRevision, activityCache, 
 
   return <View style={styles.root}>
     <ScrollView style={s.scrollViewport} contentContainerStyle={s.feed} showsVerticalScrollIndicator={false} testID="home-screen"
-      onScrollBeginDrag={scrollActivity} onScroll={scrollActivity} scrollEventThrottle={64}
-      refreshControl={<RefreshControl refreshing={notices.state.type === 'loading' || today.refreshing || secondFeed.refreshing}
+      onScrollBeginDrag={scrollActivity} onScrollEndDrag={scrollActivity}
+      onMomentumScrollBegin={scrollActivity} onMomentumScrollEnd={scrollActivity}
+      refreshControl={<RefreshControl refreshing={notices.refreshing || today.refreshing || secondFeed.refreshing}
         onRefresh={() => { notices.retry(); today.retry(); secondFeed.retry(); if (signed) refreshExams(); }} colors={[colors.forest]} />}>
 
       {/* Minimalist Editorial Top Header */}
@@ -111,12 +111,14 @@ export function HomeScreen({ api, campusScope, activityRevision, activityCache, 
         <Image source={require('../assets/icon.png')} style={s.brandMark} />
         <View style={s.brandText}>
           <Text accessibilityRole="header" style={s.brand}>青途</Text>
-          <Text style={s.school} numberOfLines={1}>安徽理工大学 · {formatHeaderDate(day)}</Text>
+          <Text style={s.school}>{width / fontScale >= 380 ? '安徽理工大学 · ' : ''}{formatHeaderDate(day)}</Text>
         </View>
         <IconButton name="notifications-outline" label="校园公告通知" onPress={list} testID="home-notifications" />
         <IconButton name="person-outline" label={signed ? '我的账号' : '登录'} onPress={account} testID="home-account" />
       </View>
 
+      {(today.refreshError || secondFeed.refreshError || notices.refreshError) && <Text style={styles.subtitle}
+        accessibilityLiveRegion="polite">部分内容刷新失败，保留上次结果。下拉可重试。</Text>}
       {/* Today's Agenda Section */}
       <MotionSurface active={active} style={s.section} testID="home-today">
         <View style={s.sectionHeading}>
@@ -134,15 +136,23 @@ export function HomeScreen({ api, campusScope, activityRevision, activityCache, 
           : courses?.state === 'stale' ? <HomeState icon="sync-outline" title="课表尚未同步"
             detail="请在完整课表中查看同步状态。" onPress={schedule} action="去查看" />
           : courses?.state === 'ready' && (courses.rows.length ? <View style={s.courseCard}>
-            {courses.rows.map((row, index) => <TodayCourse key={row.id} row={row} index={index} now={now} open={courseDetail} />)}
+            {!expanded && <Text style={s.agendaLabel}>{preview.title}</Text>}
+            {(expanded ? rows : preview.visible).map((row, index) =>
+              <TodayCourse key={row.id} row={row} index={index} now={now} open={courseDetail} />)}
+            {canCollapse && <MotionPressable style={s.agendaToggle} accessibilityRole="button"
+              testID="home-toggle-agenda" accessibilityState={{ expanded }}
+              onPress={() => setExpandedDay(expanded ? undefined : day)}>
+              <Text style={s.toggleLabel}>{expanded ? '收起课程' : '查看今天全部 ' + rows.length + ' 组安排'}</Text>
+              <Icon name={expanded ? 'chevron-up' : 'chevron-down'} size={16} color={colors.forest} />
+            </MotionPressable>}
           </View> : <HomeState icon="sunny-outline" title="今天没有课程安排" />)}
         {upcoming.length > 0 && <>
           <View style={s.sectionHeading}>
             <Text accessibilityRole="header" style={styles.sectionTitle}>近期考试</Text>
-            <SectionAction label="全部考试" open={openExams} />
+            <SectionAction label={upcoming.length > 2 ? `全部 ${upcoming.length} 场` : '全部考试'} open={openExams} />
           </View>
           <View style={s.courseCard} testID="home-upcoming-exams">
-            {upcoming.map((exam, index) => <MotionPressable key={exam.id} accessibilityRole="button" onPress={openExams}
+            {upcoming.slice(0, 2).map((exam, index) => <MotionPressable key={exam.id} accessibilityRole="button" onPress={openExams}
               style={[s.course, index > 0 && s.courseDivider, { backgroundColor: colors.violetSoft }]}>
               <View style={s.courseClock}>
                 <Text style={s.start}>{exam.day.slice(5).replace('-', '/')}</Text>
@@ -162,14 +172,14 @@ export function HomeScreen({ api, campusScope, activityRevision, activityCache, 
       <MotionSurface active={active} delay={40} style={s.section}>
         <View style={s.sectionHeadingCompact}>
           <Text accessibilityRole="header" style={styles.sectionTitle}>常用服务</Text>
-          <Text style={s.sectionHint}>工作台快捷直达</Text>
+          <SectionAction label="问 AI 学伴" open={ask} />
         </View>
         <View style={s.shortcutPanel}>
           {shortcutRows.map((row, rowIndex) => <View key={row[0].id} style={[s.shortcutRow, rowIndex > 0 && s.shortcutRowDivider]}>
             {row.map(({ id, label, icon, run, tint, wash }, colIndex) => <MotionPressable accessibilityRole="button" key={id} onPress={run}
               testID={id} style={[s.shortcut, colIndex > 0 && s.shortcutColDivider]} scaleTo={0.96}>
               <View style={[s.shortcutIcon, { backgroundColor: wash }]}><Icon name={icon} size={18} color={tint} /></View>
-              <Text style={s.shortcutText} numberOfLines={1}>{label}</Text>
+              <Text style={s.shortcutText}>{label}</Text>
             </MotionPressable>)}
             {Array.from({ length: columns - row.length }, (_, index) => <View key={index} style={{ flex: 1 }} />)}
           </View>)}
@@ -256,7 +266,7 @@ function TodayCourse({ row, index, now, open }: { now: number; row: CourseOccurr
   const minutes = Math.ceil((start - now) / 60000);
   const status = now >= end ? '已结束' : now >= start ? '正在上课' : minutes <= 30 ? `${minutes}分钟后开始` : '尚未开始';
   return <MotionPressable accessibilityRole="button" onPress={() => open(row)} testID={`home-course-${row.id}`}
-    style={[s.course, index > 0 && s.courseDivider, {backgroundColor: [colors.soft, colors.mint, colors.violetSoft][tint]}]} scaleTo={0.985}>
+    style={[s.course, index > 0 && s.courseDivider, now >= start && now < end && { backgroundColor: colors.soft }]} scaleTo={0.985}>
     <View style={s.courseClock}>
       <Text style={s.start}>{course.startTime.slice(0, 5)}</Text>
       <Text style={s.end}>{course.endTime.slice(0, 5)}</Text>
@@ -306,7 +316,7 @@ function HomeActivity({ item, open }: { item: Activity; open: (id: string) => vo
 const border = { borderWidth: 1, borderColor: colors.line };
 const s = StyleSheet.create({
   scrollViewport: { flex: 1 },
-  feed: { paddingHorizontal: 20, paddingTop: 10, paddingBottom: 96, gap: 22 },
+  feed: { paddingHorizontal: 20, paddingTop: 10, paddingBottom: 96, gap: 14 },
   bar: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 50 },
   brandMark: {
     height: 38, width: 38, borderRadius: 12,
@@ -314,19 +324,22 @@ const s = StyleSheet.create({
   },
   brandText: { flex: 1, minWidth: 0, gap: 1 },
   brand: { color: colors.ink, fontSize: 19, lineHeight: 23, fontWeight: '800', letterSpacing: -0.3 },
-  school: { color: colors.muted, fontSize: 11.5, lineHeight: 16, fontWeight: '500' },
+  school: { color: colors.muted, fontSize: 12, lineHeight: 17, fontWeight: '500' },
   section: { gap: 10 },
   stackList: { gap: 10 },
   sectionHeading: { minHeight: 32, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: 8 },
-  sectionHeadingCompact: { minHeight: 28, flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' },
-  sectionHint: { fontSize: 11.5, color: colors.muted },
-  headingTitle: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
+  sectionHeadingCompact: { minHeight: 28, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  agendaLabel: { color: colors.forestDeep, fontSize: 13, fontWeight: '700', paddingHorizontal: 16, paddingTop: 12 },
+  agendaToggle: { minHeight: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
+    borderTopColor: colors.line, borderTopWidth: StyleSheet.hairlineWidth },
+  toggleLabel: { color: colors.forest, fontWeight: '600', fontSize: 13 },
+  headingTitle: { flexShrink: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
   count: {
     color: colors.forest, backgroundColor: colors.soft,
     paddingHorizontal: 8, paddingVertical: 2,
     fontSize: 11.5, lineHeight: 17, borderRadius: 10, fontWeight: '700',
   },
-  action: { minHeight: 34, flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: 2 },
+  action: { minHeight: 42, flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: 2 },
   actionText: { color: colors.muted, fontSize: 12.5, fontWeight: '600', flexShrink: 1 },
   state: {
     ...border, backgroundColor: colors.white, paddingHorizontal: 15, paddingVertical: 14, borderRadius: 18,
@@ -380,7 +393,7 @@ const s = StyleSheet.create({
   hours: {
     color: '#0F6B54', backgroundColor: colors.mint,
     paddingHorizontal: 8, paddingVertical: 2.5,
-    borderRadius: 11, fontSize: 11.5, lineHeight: 16, fontWeight: '700',
+    borderRadius: 11, fontSize: 12, lineHeight: 17, fontWeight: '700',
   },
   hoursPending: { color: colors.muted, backgroundColor: colors.stone },
   formatBadge: {

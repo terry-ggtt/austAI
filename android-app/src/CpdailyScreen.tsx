@@ -456,6 +456,10 @@ function timelineEvent(status: string, leaveStatus: string) {
 
 type Receipt = Awaited<ReturnType<CampusApi['cpdailyLeaveConfirm']>>;
 
+const leaveClock = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+
 function Apply({ api, reconnect, form, update, intent, complete, records }: PageProps & {
   form: LeaveForm; update: (patch: Partial<LeaveForm>) => void; intent?: LeaveDraftAction['leave_type'];
   complete: (receipt: Receipt) => void; records: () => void;
@@ -477,8 +481,7 @@ function Apply({ api, reconnect, form, update, intent, complete, records }: Page
   const [unknown, setUnknown] = useState(false);
   const [official, setOfficial] = useState(false);
   const today = campusDay();
-  const clock = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit',
-    hourCycle: 'h23' }).format(new Date());
+  const clock = leaveClock.format(new Date());
   const parts = (value: string) => value.replace('T', ' ').split(' ');
   const duration = formatLeaveDuration(form.start, form.end);
   const reasonLen = Array.from(form.reason.trim()).length;
@@ -492,7 +495,7 @@ function Apply({ api, reconnect, form, update, intent, complete, records }: Page
     }) : [];
   const fillReason = (options: readonly string[]) => {
     const reason = chooseLeaveReason(options, form.reason, minimumReasonLength);
-    if (reason) update({ reason });
+    if (reason) useReason(reason);
   };
   const loadRules = useCallback(async (signal: AbortSignal) => {
     if (selectedCode === undefined) throw new Error('请先选择请假类型。');
@@ -522,11 +525,34 @@ function Apply({ api, reconnect, form, update, intent, complete, records }: Page
   const canAddAttachment = !!policy && !policy.officialReason && attachments.length < maxAttachments;
   const out = form.out || !!selected?.mustOut;
   const destinationValid = !out || /^[^/]+\/[^/]+\/[^/]+\/.+/.test(form.destination.trim());
-  const valid = !!selected && !!policy && !policy.officialReason && !!duration
-    && reasonLen >= minimumReasonLength && reasonLen <= 300 && destinationValid
-    && (!out || !form.phone.trim() || /^[+0-9 -]{6,30}$/.test(form.phone.trim()))
-    && (!out || !policy.chooseAttendance || form.attendance != null)
-    && attachments.length <= maxAttachments && (!policy.attachmentRequired || attachments.length > 0);
+  function firstProblem() {
+    if (!selected) return '请选择请假类型';
+    if (!policy) return rules.state.type === 'error' ? '请重试读取学校表单要求' : '正在读取学校表单要求…';
+    if (policy.officialReason) return leaveRuleMessage(policy.officialReason);
+    if (!duration) return '请填写起止时间，结束时间须晚于开始时间';
+    if (!destinationValid) return '请用 / 分隔目的地的省、市、区和详细地址';
+    if (out && form.phone.trim() && !/^[+0-9 -]{6,30}$/.test(form.phone.trim())) return '请检查联系电话（6 至 30 位）';
+    if (out && policy.chooseAttendance && form.attendance == null) return '请选择晚上是否归寝';
+    if (reasonLen < minimumReasonLength) return '请假原因还差 ' + (minimumReasonLength - reasonLen) + ' 字';
+    if (reasonLen > 300) return '请将请假原因缩短到 300 字以内';
+    if (attachments.length > maxAttachments) return '最多可添加 ' + maxAttachments + ' 个附件';
+    if (policy.attachmentRequired && !attachments.length) return '请添加学校要求的附件';
+    return '';
+  }
+  const issue = firstProblem();
+  const valid = !issue;
+  const hint = (!preview && issue) ? issue : !approver ? '请选择审批人'
+    : preview?.disclaimer && !agreed ? '请阅读并确认学校声明' : '';
+
+  function useReason(reason: string) {
+    if (!form.reason.trim() || leaveReasonShortcuts.some(item => item.reasons.some(value => value === form.reason))) {
+      update({ reason });
+      return;
+    }
+    Alert.alert('替换已填写的原因？', reason, [
+      { text: '保留原文', style: 'cancel' }, { text: '替换', onPress: () => update({ reason }) },
+    ]);
+  }
 
   function applyPart(value: string) {
     if (!picker) return;
@@ -625,7 +651,7 @@ function Apply({ api, reconnect, form, update, intent, complete, records }: Page
   const fallbackDay = picker?.target === 'end' ? parts(form.start)[0] || today : today;
   const uploadTitle = progress == null ? '准备附件…' : progress < 100 ? '上传附件 ' + progress + '%' : '学校正在处理附件…';
   const buttonTitle = busy && phase === 'preview' ? '核对中…' : busy && phase === 'submit' ? '提交中…'
-    : unknown ? '查看请假记录' : preview ? '确认提交' : '预览请假申请';
+    : unknown ? '查看请假记录' : preview ? '确认提交' : '下一步 · 核对申请';
   const busyLocked = busy || unknown;
   return <View style={{ flex: 1 }}>
     <ScrollView contentContainerStyle={[styles.content, { gap: 10 }]} keyboardShouldPersistTaps="handled">
@@ -670,17 +696,18 @@ function Apply({ api, reconnect, form, update, intent, complete, records }: Page
         {!selected && <Text style={styles.subtitle}>{form.type !== null ? '已选类型当前不可用，请重新选择。'
           : '学校未返回与当前申请匹配的默认类型，请核对后选择。'}</Text>}
         {typeOpen && <Modal visible transparent animationType="slide" onRequestClose={() => setTypeOpen(false)}>
-          <View style={s.sheetBackdrop}><Panel>
+          <View style={s.sheetBackdrop}><View style={{ maxHeight: '88%', padding: 16, backgroundColor: colors.white, borderRadius: 18, gap: 12 }}>
             <Text style={c.label}>请假类型</Text>
-            {resource.state.data.map(type => <Button key={type.code} title={type.name} quiet onPress={() => {
+            <ScrollView contentContainerStyle={{ gap: 8 }}>{resource.state.data.map(type => <Button key={type.code} title={type.name} quiet onPress={() => {
               update({ type: type.code, attendance: undefined });
               retryImage.current = null;
               setTypeOpen(false);
               setOfficial(false);
               setProblem('');
             }} />)}
+            </ScrollView>
             <Button title="取消" quiet onPress={() => setTypeOpen(false)} />
-          </Panel></View>
+          </View></View>
         </Modal>}
         {(['start', 'end'] as const).map(target => {
           const label = target === 'start' ? '开始时间' : '结束时间';
@@ -799,8 +826,9 @@ function Apply({ api, reconnect, form, update, intent, complete, records }: Page
         action={official ? { title: '打开今日校园', run: () => void openCpdailyApp() } : undefined}>{problem}</StatusBox>}
     </ScrollView>
     <View style={s.footer}>
+      {!busy && !unknown && !!hint && <Text style={[styles.subtitle, { marginBottom: 6, textAlign: 'center' }]}>{hint}</Text>}
       <Button title={buttonTitle} testID="cpdaily-leave-submit" busy={busy && phase !== 'upload'}
-        disabled={busy || (!unknown && (!approver || (preview ? !!preview.disclaimer && !agreed : !valid)))}
+        disabled={busy || (!unknown && !!hint)}
         onPress={unknown ? records : preview ? confirm : requestPreview} />
     </View>
     {picker && <CpdailyTimePickerModal kind={picker.kind}

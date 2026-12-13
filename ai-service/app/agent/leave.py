@@ -11,6 +11,8 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 
+from app.agent.app_guidance import NO_LEAVE
+
 from app.agent.services import PrivateCampus, ToolError
 from app.clients.model import ModelError
 from app.schemas import (
@@ -25,7 +27,7 @@ from app.schemas import (
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
-CANCEL_LEAVE = re.compile(r"^(?:取消|放弃|关闭|退出)(?:当前|这次)?请假(?:草稿|单)?[。！! ]*$|^不请假了[。！! ]*$")
+CANCEL_LEAVE = re.compile(r"^(?:取消|放弃|关闭|退出)(?:当前|这次)?请假(?:草稿|单)?[。！! ]*$|^我?不请假了[。！! ]*$")
 WITHDRAW_LEAVE = re.compile(r"(?:撤回|撤销|取消|删除).{0,18}(?:请假|假条)|(?:请假|假条).{0,18}(?:撤回|撤销|取消|删除)")
 FINISH_LEAVE = re.compile(r"^结束请假草稿 #([0-9a-f-]{36}) #([0-9a-f-]{36})$")
 RESTART_LEAVE = re.compile(r"(?:重新|再|另|新).{0,4}(?:请假|假条)|(?:新建|新开).{0,6}(?:请假|假条)")
@@ -173,6 +175,8 @@ def route(question: str, prior_leave: dict | None = None) -> str | None:
         return "REPORT"
     if RECORDS.search(text):
         return "RECORDS"
+    if NO_LEAVE.search(text):
+        return None
     if RESTART_LEAVE.search(text):
         return "DRAFT"
     if APPLY.search(text) and (TRAVEL.search(text) or APPLY_CUE.search(text) or re.fullmatch(r"(?:我要|我想|帮我)?请假[。！!？? ]*", text)):

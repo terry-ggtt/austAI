@@ -153,7 +153,8 @@ class CompatibleComposer:
         if len(json.dumps(payload, ensure_ascii=False)) > model.llm_max_input_chars:
             raise ModelError(ModelCode.BUDGET)
         token_field = "max_completion_tokens" if model.llm_provider == "openai" else "max_tokens"
-        payload = {**payload, "model": model.llm_model,
+        selected = model.llm_routing_model if purpose == "plan" and model.llm_routing_model else model.llm_model
+        payload = {**payload, "model": selected,
                    token_field: min(model.llm_max_output_tokens, OUTPUT_LIMITS[purpose])}
         if model.llm_provider == "dashscope":
             payload["enable_thinking"] = False

@@ -1,10 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Animated, AppState, Easing, Pressable, type PressableProps, type StyleProp, type ViewStyle } from 'react-native';
 import type { ReactNode } from 'react';
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
-/** Observe accessibility and app lifecycle. @returns True until motion is permitted in foreground. */
+const MotionDisabled = createContext(true);
+
 export function useMotionDisabled() {
+  return useContext(MotionDisabled);
+}
+
+/** Subscribe once for the whole app, including all retained tabs and their buttons. */
+export function MotionProvider({ children }: { children: ReactNode }) {
   const [reduced, setReduced] = useState(true);
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
   useEffect(() => {
@@ -17,7 +23,7 @@ export function useMotionDisabled() {
     void AccessibilityInfo.isReduceMotionEnabled().then(value => { if (alive && !changed) setReduced(value); }).catch(() => {});
     return () => { alive = false; preference.remove(); lifecycle.remove(); };
   }, []);
-  return reduced || !foreground;
+  return <MotionDisabled.Provider value={reduced || !foreground}>{children}</MotionDisabled.Provider>;
 }
 
 type TouchProps = Omit<PressableProps, 'style'> & { style?: StyleProp<ViewStyle>; scaleTo?: number };
@@ -26,13 +32,13 @@ type TouchProps = Omit<PressableProps, 'style'> & { style?: StyleProp<ViewStyle>
  * @returns Animated native press target; disabled controls cannot dispatch actions.
  */
 export function MotionPressable({ style, scaleTo = 0.96, disabled, onPressIn, onPressOut, ...props }: TouchProps) {
-  const scale = useRef(new Animated.Value(1)).current;
+  const [scale] = useState(() => new Animated.Value(1));
   const muted = useMotionDisabled();
   /** Replace the feedback spring. @param value Target scale. @returns Nothing; updates animation only. */
   function spring(value: number) {
     scale.stopAnimation();
     if (muted || disabled) { scale.setValue(1); return; }
-    Animated.spring(scale, { toValue: value, stiffness: 420, damping: 24, mass: 0.7, useNativeDriver: true }).start();
+    Animated.spring(scale, { toValue: value, stiffness: 420, damping: 24, mass: 0.7, useNativeDriver: true, isInteraction: false }).start();
   }
   useEffect(() => {
     if (muted || disabled) { scale.stopAnimation(); scale.setValue(1); }
@@ -50,17 +56,20 @@ export function MotionPressable({ style, scaleTo = 0.96, disabled, onPressIn, on
 export function MotionSurface({ children, style, active = true, delay = 0, testID }: {
   children: ReactNode; style?: StyleProp<ViewStyle>; active?: boolean; delay?: number; testID?: string;
 }) {
-  const progress = useRef(new Animated.Value(1)).current;
+  const [progress] = useState(() => new Animated.Value(1));
+  const revealed = useRef(false);
   const muted = useMotionDisabled();
   useEffect(() => {
     progress.stopAnimation();
-    if (!active || muted) { progress.setValue(1); return; }
+    if (!active || revealed.current) return;
+    revealed.current = true;
+    if (muted) return;
     progress.setValue(0);
-    const animation = Animated.timing(progress, { toValue: 1, duration: 300, delay,
+    const animation = Animated.timing(progress, { toValue: 1, duration: 160, delay,
       easing: Easing.out(Easing.cubic), useNativeDriver: true, isInteraction: false });
     animation.start();
     return () => { animation.stop(); progress.setValue(1); };
   }, [active, muted, delay, progress]);
-  return <Animated.View testID={testID} style={[style, { opacity: progress.interpolate({ inputRange: [0, 1], outputRange: [0.6, 1] }),
-    transform: [{ translateY: progress.interpolate({ inputRange: [0, 1], outputRange: [9, 0] }) }] }]}>{children}</Animated.View>;
+  return <Animated.View testID={testID} style={[style, { opacity: progress.interpolate({ inputRange: [0, 1], outputRange: [0.88, 1] }),
+    transform: [{ translateY: progress.interpolate({ inputRange: [0, 1], outputRange: [4, 0] }) }] }]}>{children}</Animated.View>;
 }

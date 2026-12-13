@@ -1,13 +1,20 @@
-import { useCallback, useEffect, type ReactNode } from 'react';
-import { AppState, StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native';
+import { useCallback, useEffect, useRef, type ReactNode } from 'react';
+import { AppState, BackHandler, StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native';
 import { errorMessage } from './api';
 import { MotionPressable } from './motion';
 import { colors, Icon, radius, spacing, StatusBox, styles, touchTarget } from './ui';
 import { useRemote } from './useRemote';
 
+const dayFormat = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+const timeFormat = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+
 /** Returns the calendar day in Shanghai regardless of the device time zone. */
 export function campusDay(instant = new Date()) {
-  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(instant);
+  return dayFormat.format(instant);
 }
 
 /** Advances a canonical calendar day by days without local DST effects. */
@@ -34,9 +41,7 @@ export function sourceTime(value: unknown) {
   if (!/^\d{13}$/.test(raw) && !/^\d{4}-\d{2}-\d{2}T/.test(raw)) return '';
   const parsed = new Date(/^\d{13}$/.test(raw) ? Number(raw) : raw);
   if (!Number.isFinite(parsed.getTime())) return '';
-  const parts = new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(parsed);
+  const parts = timeFormat.formatToParts(parsed);
   const { month, day, hour, minute } = Object.fromEntries(parts.map(part => [part.type, part.value]));
   return `${month}/${day} ${hour}:${minute}`;
 }
@@ -63,9 +68,19 @@ export function useCampusDetail<T>(id: string, read: (id: string, signal: AbortS
   return useCampusRead(true, fetchRow);
 }
 
+export function useScreenBack(enabled: boolean, close: () => void) {
+  const handler = useRef(close);
+  handler.current = close;
+  useEffect(() => {
+    if (!enabled) return;
+    const listener = BackHandler.addEventListener('hardwareBackPress', () => { handler.current(); return true; });
+    return () => listener.remove();
+  }, [enabled]);
+}
+
 /** Renders an accessible pill chip with tactile spring feedback. */
 export function Chip({ text, onPress, selected = false, testID }: { text: string; onPress: () => void; selected?: boolean; testID?: string }) {
-  return <MotionPressable accessibilityRole="button" accessibilityState={{ selected }} testID={testID} onPress={onPress} scaleTo={0.96}
+  return <MotionPressable accessibilityRole="button" accessibilityState={{ selected }} hitSlop={3} testID={testID} onPress={onPress} scaleTo={0.96}
     style={[c.chip, selected && c.chipActive]}>
     <Text style={[c.chipText, selected && c.chipActiveText]}>{text}</Text>
   </MotionPressable>;
@@ -83,7 +98,7 @@ export function SegmentedTabs<T extends string>({ items, value, onChange }: {
       return <MotionPressable key={item.id} accessibilityRole="tab" accessibilityState={{ selected }}
         testID={item.testID} onPress={() => onChange(item.id)} scaleTo={0.98}
         style={[c.segmentItem, selected && c.segmentActive]}>
-        <Text style={[c.segmentText, selected && c.segmentActiveText]} numberOfLines={1}>{item.label}</Text>
+        <Text style={[c.segmentText, selected && c.segmentActiveText]}>{item.label}</Text>
       </MotionPressable>;
     })}
   </View>;
@@ -145,25 +160,25 @@ export const c = StyleSheet.create({
   label: { color: colors.ink, fontSize: 15, lineHeight: 21, fontWeight: '700' },
   eyebrow: { color: colors.forest, fontSize: 11.5, fontWeight: '700', letterSpacing: 0.7 },
   chip: {
-    minHeight: 36, borderRadius: 18, paddingHorizontal: 14, paddingVertical: 7,
+    minHeight: 42, maxWidth: '100%', borderRadius: 21, paddingHorizontal: 13, paddingVertical: 8,
     justifyContent: 'center', alignItems: 'center',
     backgroundColor: colors.white, borderColor: colors.line, borderWidth: 1,
   },
-  chipActive: { backgroundColor: colors.ink, borderColor: colors.ink },
-  chipText: { color: colors.inkSoft, fontSize: 13, fontWeight: '600' },
+  chipActive: { backgroundColor: colors.forest, borderColor: colors.forest },
+  chipText: { color: colors.inkSoft, fontSize: 13, fontWeight: '600', textAlign: 'center' },
   chipActiveText: { color: colors.white, fontWeight: '700' },
   segmentTrack: {
     flexDirection: 'row', backgroundColor: colors.stone, borderRadius: 16, padding: 4, gap: 4,
   },
   segmentItem: {
-    flex: 1, minHeight: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8,
+    flex: 1, minHeight: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4, paddingVertical: 6,
   },
   segmentActive: {
     backgroundColor: colors.white,
     boxShadow: '0 1px 4px rgba(24,24,27,0.08)',
   },
-  segmentText: { color: colors.muted, fontSize: 13, fontWeight: '600' },
-  segmentActiveText: { color: colors.ink, fontWeight: '700' },
+  segmentText: { color: colors.muted, fontSize: 13.5, fontWeight: '600', textAlign: 'center' },
+  segmentActiveText: { color: colors.forestDeep, fontWeight: '700' },
   input: {
     minHeight: touchTarget, borderRadius: radius.control, borderColor: colors.line, borderWidth: 1,
     backgroundColor: colors.paper, color: colors.ink, paddingHorizontal: 14, fontSize: 14,

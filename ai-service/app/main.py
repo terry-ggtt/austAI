@@ -22,7 +22,7 @@ from app.agent.telemetry import event, track_java_request, turn_scope
 from app.agent.vision import CompatibleVision, MAX_BODY_BYTES
 from app.clients.java import JavaClient
 from app.clients.model import CompatibleComposer, ModelBudget, PROVIDER_URLS
-from app.config import Settings
+from app.config import DEEPSEEK_FLASH, Settings
 from app.schemas import ChatRequest, ChatResponse, Coverage, Warning
 from app.tools.public_info import PublicInfo
 
@@ -79,7 +79,7 @@ def create_app(settings=None, *, java_transport=None, composer=None, model_trans
             if (config.vision_provider == "auto" and not vision_url and config.llm_provider == "deepseek"
                     and text_url == "https://api.deepseek.com"):
                 from pydantic import SecretStr
-                vision_url, vision_model, vision_key = text_url, "deepseek-flash", SecretStr(config.model_key())
+                vision_url, vision_model, vision_key = text_url, DEEPSEEK_FLASH, SecretStr(config.model_key())
             if vision is None and config.vision_provider != "disabled" and vision_url:
                 vision_http = await resources.enter_async_context(httpx.AsyncClient(
                     base_url=str(vision_url).rstrip("/") + "/", timeout=config.vision_timeout,

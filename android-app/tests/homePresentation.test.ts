@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { activity, timetable } from '../src/contracts';
-import { coursePeriods, coursesForDay, homeActivityDetails, shortcutColumns } from '../src/homePresentation';
+import { agendaPreview, coursePeriods, coursesForDay, homeActivityDetails, shortcutColumns } from '../src/homePresentation';
 
 const day = '2026-11-26';
 
@@ -70,4 +70,18 @@ test('shortcuts use fewer columns on small or larger-text screens', () => {
   assert.equal(shortcutColumns(320, 1), 2);
   assert.equal(shortcutColumns(360, 1), 3);
   assert.equal(shortcutColumns(430, 1.5), 2);
+});
+
+test('home preview keeps simultaneous classes, moves on at end time and stays compact after class', () => {
+  const rows = timetable.parse({ status: 'READY', semesterId: 'active', courses:
+    ['08:00', '09:00', '09:10', '09:20', '11:00'].map((startTime, id) => ({
+      id: id + 1, course: { semesterId: 'active', courseName: '课程' + id, date: day,
+        startTime, endTime: id === 0 ? '09:00' : id === 4 ? '12:00' : '10:30' },
+    })) }).courses;
+  const preview = (time: string) => agendaPreview(rows, Date.parse(day + 'T' + time + '+08:00'));
+  assert.deepEqual(preview('07:59').visible.map(row => row.id), [1, 2]);
+  assert.deepEqual(preview('09:20').visible.map(row => row.id), [2, 3, 4]);
+  assert.equal(preview('10:30').title, '接下来');
+  assert.deepEqual(preview('12:00'), { visible: rows.slice(-1), title: '今日课程已结束' });
+  assert.equal(shortcutColumns(390, 1), 4);
 });

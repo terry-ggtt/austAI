@@ -8,6 +8,9 @@ from pydantic import AnyHttpUrl, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+DEEPSEEK_FLASH = "deepseek-flash"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="AUST_AGENT_", env_file=Path(__file__).resolve().parents[1] / ".env", extra="ignore",
                                       env_ignore_empty=True, hide_input_in_errors=True)
@@ -19,10 +22,11 @@ class Settings(BaseSettings):
     llm_timeout: float = Field(default=15.0, gt=0, le=30)
     llm_provider: Literal["disabled", "dashscope", "openai", "deepseek"] = "disabled"
     llm_model: str | None = None
+    llm_routing_model: str | None = Field(default=None, pattern=r"^\S+$", max_length=160)
     llm_base_url: AnyHttpUrl | None = None
     llm_api_key: SecretStr | None = None
     deepseek_key: SecretStr | None = Field(default=None, validation_alias="DEEPSEEK_API_KEY")
-    deepseek_model: str = Field(default="deepseek-flash", validation_alias="DEEPSEEK_MODEL")
+    deepseek_model: str = Field(default=DEEPSEEK_FLASH, validation_alias="DEEPSEEK_MODEL")
     deepseek_url: AnyHttpUrl | None = Field(default=None, validation_alias="DEEPSEEK_BASE_URL")
     llm_max_output_tokens: int = Field(default=1024, ge=32, le=2048)
     llm_max_input_chars: int = Field(default=24000, ge=4000, le=100000)

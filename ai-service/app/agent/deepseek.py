@@ -15,6 +15,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.tools.competition_directory import competition_action
 from app.agent import academic_reads, campus_domains as domains
+from app.agent.fast_routes import CourseSelector, course_ordinal, schedule_call, schedule_selection, standalone_chat
 from app.agent.activity_intents import activity_topic, classify_activity, subject
 from app.agent.activity_results import activity_campus, activity_card, recommendation_result
 from app.agent.classroom_search import continued_room, direct_room_query, resolve_intent, search_classrooms, teaching_periods
@@ -189,6 +190,7 @@ class State(TypedDict, total=False):
     evidence: list[ChatResponse]
     intent_result: IntentResult
     fast_schedule: bool
+    course_selector: CourseSelector
     preferences: list[str]
     reply_preferences: list[str]
     course_reference_id: str | None
@@ -452,7 +454,7 @@ async def execute_domain(name: str, args: domains.Arguments, state: State, conte
         if str(occurrence.id) != args.course_id:
             raise ToolError("UNVERIFIED_TOOL_RESPONSE")
         cards = [course_card(occurrence)]
-        text = f"「{cards[0].title}」在{cards[0].location}上课。" if cards[0].location else "学校课表暂未提供这节课的地点。"
+        text = f"「{cards[0].title}」{cards[0].when}，" + (f"地点是{cards[0].location}。" if cards[0].location else "学校课表暂未提供这节课的地点。")
     elif name == "list_classroom_buildings":
         entries = await domains.matching_buildings(campus, args.campus, None)
         cards = [CampusCard(kind="BUILDING", id=building.id, title=building.name, location=site)
@@ -706,7 +708,7 @@ async def execute(name: str, args: Empty, state: State, context: Context) -> Cha
         if isinstance(args, Dates):
             first, last = args.start, args.end or args.start
             period, from_time, to_time = args.period, args.from_time, args.to_time
-        if name in {"get_today_courses", "get_courses_by_date"}:
+        if name in {"get_today_courses", "get_courses_by_date"} and not state.get("fast_schedule"):
             question = state["request"].question
             clauses = re.split(r"[,，；;。]|顺便|同时|以及", question)
             focused = next((part for part in clauses if re.search(r"课程|课表|有课|什么课|哪些课", part)), question)
@@ -717,12 +719,19 @@ async def execute(name: str, args: Empty, state: State, context: Context) -> Cha
                 timing = resolve_intent(domains.RoomSearch(date=first), focused, now)
             if timing.period or timing.from_time:
                 period, from_time, to_time = timing.period, timing.from_time, timing.to_time
-        if not first <= last <= first + timedelta(days=30):
+        if last == date.max or not 0 <= (last - first).days <= 30:
             raise ToolError("INVALID_DATE")
         data = (await campus.read("academic/timetable/current-semester", Timetable)
                 if name == "get_current_semester_schedule" else await campus.get_my_schedule(first, last))
+        selector = state.get("course_selector") or {}
+        subject = selector.get("name")
+        matches = []
         for row in sorted(data.courses, key=lambda row: (row.course.date, row.course.startTime)):
             course = row.course
+            if subject and not academic_reads.matches_name(subject, course.courseName):
+                continue
+            if name != "get_current_semester_schedule" and not first <= course.date <= last:
+                continue
             start, end = bounds(course.date, period)
             if from_time:
                 start = datetime.combine(course.date, from_time, SHANGHAI)
@@ -731,16 +740,46 @@ async def execute(name: str, args: Empty, state: State, context: Context) -> Cha
             if name == "get_next_course" and when < now:
                 continue
             if when < end and start < datetime.combine(course.date, course.endTime, SHANGHAI):
-                cards.append(course_card(row))
+                matches.append(row)
                 if name == "get_next_course":
                     break
+        position = ""
+        if index := selector.get("index"):
+            if selector.get("by_unit") and matches and all(row.course.startUnit for row in matches):
+                matches = [row for row in matches if row.course.startUnit <= index <= (row.course.endUnit or row.course.startUnit)]
+                position = f"第{index}节"
+            else:
+                matches = matches[index - 1:index]
+                position = f"按开课时间排序，第{index}个课次"
+        cards = [course_card(row) for row in matches]
         label = (f"本学期记录有 {len(cards)} 个课次。" if name == "get_current_semester_schedule"
                  else f"在查询日期和时段查到 {len(cards)} 个课次。")
         if data.status == "SYNC_STALE":
             label = "该日期课表未完整同步或较旧，不能据此确认无课。"
+        elif data.status == "NO_DATA":
+            label = "该时段暂无可用的课表数据，暂时无法确认是否有课。"
         elif not cards:
-            label = "已同步的查询范围内未找到匹配课程。"
+            if subject:
+                label = f"已同步的查询范围内没有找到「{subject}」的课次。"
+            elif from_time and state.get("fast_schedule"):
+                label = f"已同步的 {first} 课表中，{from_time:%H:%M}–{to_time:%H:%M} 没有排课。"
+            elif position:
+                label = f"在 {first} 的查询范围内没有找到对应安排（{position}）。"
+            else:
+                label = "已同步的查询范围内未找到匹配课程。"
+        elif state.get("fast_schedule"):
+            first_card = cards[0]
+            location = f"，地点是{first_card.location}" if first_card.location else ""
+            prefix = "下一节课" if name == "get_next_course" else f"查到 {len(cards)} 个课次，第一节"
+            if position:
+                prefix = position if len(cards) == 1 else f"{position}有 {len(cards)} 个安排，其中一个"
+            label = f"{prefix}是{first_card.title}，{first_card.when}{location}。"
+            if subject and "只告诉我时间地点" in state["request"].question:
+                label = "、".join(f"{card.when}，{card.location or '地点待确认'}" for card in cards[:8])
+            if len(cards) > 8:
+                label += "下方仅展示前 8 个课次。"
         return reply(state, label, campus_cards=cards[:8], results_truncated=len(cards) > 8,
+                     course_window=(first, last) if name in {"get_today_courses", "get_courses_by_date"} else None,
                      tool_status=data.status, composition="DATA_ONLY", outcome="MATCHES" if cards else "LIMITED_NO_MATCH")
     if name in {"search_second_class_activities", "recommend_activities", "suggest_activities_in_free_time"}:
         schedule = None
@@ -963,6 +1002,16 @@ async def tools(state: State, runtime: Runtime[Context]) -> dict:
             "CHAT" if all(item.outcome == "CHAT" for item in results) else "LIMITED_NO_MATCH")}
 
 
+def after_tools(state: State) -> str:
+    """Avoid a generation step and checkpoint for results that are already final."""
+    result = state["result"]
+    if (state.get("fast_schedule") or result.outcome in {"ACTION", "CHAT", "CLARIFY", "ERROR"}
+            or result.activity_queries or result.authorization_required or result.public_sources or result.tool_status == "CONFIRM_IN_APP"
+            or any(name in {"search_competitions", "get_academic_grades", "get_assistant_course_history", "get_exam_schedule", "get_semesters", "get_unscheduled_lessons"} for name, _ in state["calls"])):
+        return END
+    return "compose"
+
+
 async def compose(state: State, runtime: Runtime[Context]) -> dict:
     """Use DeepSeek to summarize bounded evidence while keeping verified cards separate.
 
@@ -973,9 +1022,7 @@ async def compose(state: State, runtime: Runtime[Context]) -> dict:
         Updated response with model prose, or verified data and an explicit model status.
     """
     result = state["result"]
-    if (runtime.context.model is None or state.get("fast_schedule") or result.outcome in {"ACTION", "CHAT", "CLARIFY", "ERROR"}
-            or result.activity_queries or result.authorization_required or result.public_sources or result.tool_status == "CONFIRM_IN_APP"
-            or any(name in {"search_competitions", "get_academic_grades", "get_assistant_course_history", "get_exam_schedule", "get_semesters", "get_unscheduled_lessons"} for name, _ in state["calls"])):
+    if runtime.context.model is None:
         return {}
     classroom = [item.answer for item in state["evidence"] if item.classroom_query]
     evidence = []
@@ -1133,7 +1180,26 @@ async def recognize_intent(state: State, runtime: Runtime[Context]) -> dict:
         return {"intent_result": IntentResult(intent=Intent.classroom_query, confidence=1)}
     name_edit = course_workflow.COURSE_NAME.fullmatch(question)
     if image is None and not name_edit and not course_workflow.RESUME.fullmatch(question):
-        today = runtime.context.clock().astimezone(SHANGHAI).date()
+        references = state.get("references", {})
+        now = runtime.context.clock()
+        try:
+            call = schedule_call(question, now)
+            selection = schedule_selection(question, now, references) if not call else None
+        except ValueError:
+            return {"result": reply(state, "这个日期无效，请检查年月日后再查课表。", outcome="CLARIFY")}
+        if call or selection:
+            selected_call, selector = (call, {}) if call else selection
+            return {"intent_result": IntentResult(intent=Intent.schedule_query, confidence=1),
+                    "calls": validate_plan([selected_call]), "fast_schedule": True, "course_selector": selector}
+        if (index := course_ordinal(question, references)) is not None:
+            rows = references.get("COURSE", [])
+            if not 1 <= index <= len(rows):
+                hint = f"上次只展示了 {len(rows)} 个课次。" if rows else "还没有可引用的课表。"
+                return {"result": reply(state, hint + "请告诉我日期或课程名，例如「明天第一节课在哪」。", outcome="CLARIFY")}
+            detail = domains.CourseRef(course_id=str(rows[index - 1][0]))
+            return {"intent_result": IntentResult(intent=Intent.schedule_query, confidence=1),
+                    "calls": validate_plan([("get_course_detail", detail)]), "fast_schedule": True}
+        today = now.astimezone(SHANGHAI).date()
         if direct := direct_read(question, state.get("references", {}), today):
             result = {"intent_result": IntentResult(intent=direct[0], confidence=1)}
             if direct[1] == "get_courses_by_date":
@@ -1167,6 +1233,8 @@ async def recognize_intent(state: State, runtime: Runtime[Context]) -> dict:
                                    if runtime.context.public_enabled else "")
                                 + ("也可以按你的公开关键词搜索全网。" if runtime.context.web_enabled else ""),
                                 outcome="CHAT")}
+    if runtime.context.model is not None and standalone_chat(question):
+        return {"intent_result": IntentResult(intent=Intent.general_chat, confidence=1)}
     try:
         clauses, _, complete = activity_calls(question, runtime.context.clock().astimezone(SHANGHAI).date())
         grade = grades.grade_intent(question)
@@ -1418,6 +1486,6 @@ def build_deepseek_graph(checkpointer=None):
     graph.add_edge("course", END)
     graph.add_conditional_edges("memory", after_memory, ["route", END])
     graph.add_conditional_edges("route", next_node, ["tools", END])
-    graph.add_edge("tools", "compose")
+    graph.add_conditional_edges("tools", after_tools, ["compose", END])
     graph.add_edge("compose", END)
     return graph.compile(checkpointer=checkpointer)

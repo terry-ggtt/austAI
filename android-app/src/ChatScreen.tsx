@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { Alert, AppState, Image, Keyboard, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { fetch as eventFetch } from 'expo/fetch';
@@ -71,7 +71,8 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
   onLeaveCancelled?: () => void;
 }) {
   const { persona, openPicker } = usePersona();
-  const [question, setQuestion] = useState('');
+  const composer = useRef<ComposerHandle>(null);
+  const [away, setAway] = useState(false);
   const [focused, setFocused] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [pending, setPending] = useState(false);
@@ -87,12 +88,14 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
   const [draftSaveError, setDraftSaveError] = useState('');
   const [draftFeedback, setDraftFeedback] = useState<{ revision?: string; rows: string[] }>();
 
-  const input = useRef<TextInput>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const cheerTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lastDraftTurnEntry = turns.findLast((turn): turn is Extract<Turn, { status: 'answered' }> =>
     turn.status === 'answered' && Boolean(turn.data.course_task || turn.data.course_action));
   const lastDraftTurn = lastDraftTurnEntry?.id;
   const lastLeaveTurn = turns.findLast(turn => turn.status === 'answered' && turn.data.leave_action?.kind === 'DRAFT')?.id;
-  const conversation = useRef(newConversationId());
+  const conversation = useRef<string | null>(null);
+  if (!conversation.current) conversation.current = newConversationId();
   const request = useRef<{ controller: AbortController; id: number } | null>(null);
   const history = useRef<ScrollView>(null);
   const followTail = useRef(true);
@@ -105,6 +108,8 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
     });
     return () => {
       listener.remove();
+      clearTimeout(timer.current);
+      clearTimeout(cheerTimer.current);
       request.current?.controller.abort();
     };
   }, []);
@@ -113,7 +118,8 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
   function pokeCompanion() {
     setTipIndex(prev => (prev + 1) % persona.tips.length);
     setCheered(true);
-    setTimeout(() => setCheered(false), 1600);
+    clearTimeout(cheerTimer.current);
+    cheerTimer.current = setTimeout(() => setCheered(false), 1600);
   }
 
   /** Abort the in-flight turn and keep its question available for retry with the supplied message. */
@@ -162,15 +168,17 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
    * @param keepComposer Whether another unsent composer entry should be retained.
    * @returns Resolves after the turn is rendered or its error is shown.
    */
-  async function send(value: string, retryId?: number, image?: Attachment, keepComposer = false,
+  async function send(value: string, retryId?: number, image?: Attachment, keepComposer = true,
     draftTime?: import("./contracts").DraftTimePatch, draftAction?: import("./contracts").DraftAction) {
     const text = value.trim() || (image ? '看看这张图片，告诉我主要内容' : '');
     if (!text || request.current) return;
     Keyboard.dismiss();
     setClarifyTarget(null);
     followTail.current = true;
+    setAway(false);
+    history.current?.scrollToEnd({ animated: false });
     if (retryId === undefined) {
-      if (!keepComposer) setQuestion('');
+      if (!keepComposer) composer.current?.clear();
       if (image) setAttachment(undefined);
     }
     setImageError('');
@@ -183,7 +191,7 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
     setTurns(previous => retryId === undefined ? [...previous, waiting].slice(-16)
       : previous.map(turn => turn.id === id ? waiting : turn));
     try {
-      const data = await api.ask(text, chatId ?? conversation.current, controller.signal, image?.content, percent => {
+      const data = await api.ask(text, chatId ?? conversation.current!, controller.signal, image?.content, percent => {
         if (!controller.signal.aborted) setUpload(percent);
       }, draftTime, draftAction, { transport: eventFetch, receive: event => {
         if (controller.signal.aborted || request.current?.controller !== controller) return;
@@ -205,7 +213,8 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
         setTurns(previous => previous.map(turn => turn.id === id ? { ...waiting,
           attachment: image ? { uri: image.uri, content: '' } : undefined, status: 'answered', data } : turn));
         setSpeakingPulse(true);
-        setTimeout(() => setSpeakingPulse(false), 2200);
+        clearTimeout(timer.current);
+        timer.current = setTimeout(() => setSpeakingPulse(false), 2200);
       }
     } catch (error) {
       if (!controller.signal.aborted) {
@@ -224,7 +233,7 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
     const before = entry?.data.course_task;
     if (!entry || !before || request.current) return;
     const controller = new AbortController();
-    const session = chatId ?? conversation.current;
+    const session = chatId ?? conversation.current!;
     request.current = { controller, id: 0 };
     setPending(true);
     setDraftSaveError('');
@@ -293,26 +302,36 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
       {(turns.length > 0 || canRestoreDraft) && !pending && (
         <IconButton
           label="开启新对话"
-          name="refresh-outline"
+          name="create-outline"
           tone="subtle"
-          onPress={() => {
-            conversation.current = newConversationId();
-            onNewChat();
-            setQuestion('');
-            setAttachment(undefined);
-            setImageError('');
-            setClarifyTarget(null);
-            setDraftFeedback(undefined);
-            setTurns([]);
-          }}
+          onPress={() => Alert.alert('开启新对话？', '当前消息和未发送的内容将从本页清除。', [
+            { text: '取消', style: 'cancel' },
+            { text: '新对话', onPress: () => {
+              if (request.current) return;
+              conversation.current = newConversationId();
+              onNewChat();
+              composer.current?.clear();
+              setAttachment(undefined);
+              setImageError('');
+              setClarifyTarget(null);
+              setDraftFeedback(undefined);
+              setTurns([]);
+              setAway(false);
+              followTail.current = true;
+            } },
+          ])}
         />
       )}
     </View>
 
-    <ScrollView ref={history} style={s.history} contentContainerStyle={s.scrollContent} keyboardShouldPersistTaps="handled"
+    <ScrollView keyboardDismissMode="on-drag" ref={history} style={s.history} contentContainerStyle={s.scrollContent} keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false}
       scrollEventThrottle={32} onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
-        followTail.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 100;
+        const nearEnd = contentSize.height - contentOffset.y - layoutMeasurement.height < 100;
+        if (nearEnd !== followTail.current) {
+          followTail.current = nearEnd;
+          setAway(!nearEnd);
+        }
       }}
       onContentSizeChange={() => { if (turns.length && followTail.current) history.current?.scrollToEnd({ animated: false }); }}>
 
@@ -408,6 +427,15 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
       </StatusBox>}
     </ScrollView>
 
+    {away && turns.length > 0 && <MotionPressable testID="chat-jump-latest" accessibilityRole="button"
+      style={s.jump} onPress={() => {
+        followTail.current = true;
+        setAway(false);
+        history.current?.scrollToEnd({ animated: false });
+      }}>
+      <Icon name="arrow-down" color={colors.forest} size={16} />
+      <Text style={s.jumpLabel}>回到最新消息</Text>
+    </MotionPressable>}
     {!pending && !clarifyTarget && !focused && latestTurn?.status === 'answered' && !latestTurn.data.authorization_required
       && !latestTurn.data.warnings.some(warning => warning.code === 'CONVERSATION_STORAGE_DEGRADED')
       && !latestTurn.data.course_task && latestTurn.data.leave_action?.kind !== 'DRAFT'
@@ -417,8 +445,7 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
           key={index} accessibilityRole="button" accessibilityLabel={choice.label} testID={'clarification-choice-' + index}
           style={[s.choice, choice.kind === 'EDIT' && s.editChoice]} scaleTo={0.985} onPress={() => {
             if (choice.kind === 'EDIT') {
-              setQuestion(choice.message);
-              setTimeout(() => input.current?.focus(), 60);
+              composer.current?.edit(choice.message);
             } else {
               void send(choice.message, undefined, undefined, true);
             }
@@ -441,7 +468,30 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
     {preparingImage && <Text style={[styles.subtitle, { paddingHorizontal: 20 }]}>准备图片…</Text>}
     {!!imageError && <Text style={[styles.subtitle, { paddingHorizontal: 20, paddingBottom: 4 }]} accessibilityLiveRegion="polite">{imageError}</Text>}
 
-    {/* Floating Capsule Composer */}
+    <ChatComposer ref={composer} name={persona.name} focused={focused} onFocusChange={setFocused}
+      pending={pending} preparingImage={preparingImage} hasImage={!!attachment} pick={pick}
+      submit={text => { void send(text, undefined, attachment, false); }} />
+  </View>;
+}
+
+type ComposerHandle = { clear: () => void; edit: (text: string) => void };
+
+/** Keep each keystroke local so it cannot re-render the Markdown, cards or companion WebView. */
+function ChatComposer({ ref, name, focused, onFocusChange, pending, preparingImage, hasImage, pick, submit }: {
+  ref: Ref<ComposerHandle>; name: string; focused: boolean; onFocusChange: (next: boolean) => void;
+  pending: boolean; preparingImage: boolean; hasImage: boolean;
+  pick: (camera: boolean) => Promise<void>; submit: (text: string) => void;
+}) {
+  const [question, setQuestion] = useState('');
+  const input = useRef<TextInput>(null);
+  useImperativeHandle(ref, () => ({
+    clear: () => setQuestion(''),
+    edit: text => {
+      if (text) setQuestion(text);
+      input.current?.focus();
+    },
+  }), []);
+  return (
     <View style={s.composerOuter}>
       <View style={[s.composer, focused && s.composerFocused]}>
         <IconButton label="添加图片" name="add" tone="subtle" disabled={pending || preparingImage} testID="chat-attachment"
@@ -451,14 +501,14 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
             { text: '取消', style: 'cancel' },
           ])} />
         <TextInput ref={input} value={question} onChangeText={setQuestion} maxLength={1000} multiline
-          accessibilityLabel="输入消息" placeholder={`发消息给${persona.name}…`} testID="chat-input"
-          onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+          accessibilityLabel="输入消息" placeholder={`发消息给${name}…`} testID="chat-input"
+          onFocus={() => onFocusChange(true)} onBlur={() => onFocusChange(false)}
           placeholderTextColor={colors.muted} style={s.input} />
-        <IconButton label="发送" name="arrow-up" testID="chat-send" strong disabled={pending || preparingImage || (!question.trim() && !attachment)}
-          onPress={() => { void send(question, undefined, attachment); }} />
+        <IconButton label="发送" name="arrow-up" testID="chat-send" strong disabled={pending || preparingImage || (!question.trim() && !hasImage)}
+          onPress={() => submit(question)} />
       </View>
     </View>
-  </View>;
+  );
 }
 
 /** Render Agent prose as text and use verified structured rows for notice navigation. */
@@ -585,7 +635,7 @@ const s = StyleSheet.create({
   headerTitle: { fontSize: 16.5, lineHeight: 22, fontWeight: '800', color: colors.ink, letterSpacing: -0.2, flexShrink: 1 },
   switchBtn: {
     flexDirection: 'row', alignItems: 'center', gap: 4,
-    paddingHorizontal: 10, paddingVertical: 7, borderRadius: 15,
+    minHeight: 42, minWidth: 42, justifyContent: 'center', borderRadius: 21,
     backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line,
   },
   statusDot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: colors.teal },
@@ -636,6 +686,9 @@ const s = StyleSheet.create({
   previewThumb: { width: 48, height: 48, borderRadius: 10 },
   attachmentLabel: { flex: 1, fontSize: 12.5, color: colors.muted },
   thumbnail: { width: 92, height: 92, borderRadius: 10, marginBottom: 6 },
+  jump: { alignSelf: 'center', flexDirection: 'row', gap: 6, alignItems: 'center', paddingHorizontal: 16, minHeight: 42,
+    borderRadius: 22, backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line, marginVertical: 4 },
+  jumpLabel: { color: colors.forest, fontSize: 13, fontWeight: '600' },
   composerOuter: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 6 },
   composer: {
     flexDirection: 'row', alignItems: 'flex-end', gap: 8,
@@ -650,7 +703,7 @@ const s = StyleSheet.create({
   },
   input: {
     flex: 1, paddingHorizontal: 8, paddingVertical: 9,
-    minHeight: 42, maxHeight: 104, fontSize: 14.5, color: colors.ink,
+    minHeight: 44, maxHeight: 120, fontSize: 16, color: colors.ink,
   },
   turn: { gap: 10 },
   noticeGroup: { gap: 6 },

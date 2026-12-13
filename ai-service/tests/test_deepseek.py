@@ -139,7 +139,7 @@ def test_availability_uses_verified_schedule_before_filtering_activities(schedul
 
 
 @pytest.mark.parametrize(("question", "safe_text"), [
-    ("我今天有什么课？", "还没取到校园数据"),
+    ("我今天到底有什么课？", "还没取到校园数据"),
     ("帮我加一节实验课，今天在明德楼A302，课程叫实验。", "开始和结束时间"),
 ])
 def test_unverified_model_prose_cannot_claim_private_facts(question, safe_text):

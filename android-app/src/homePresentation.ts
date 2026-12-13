@@ -11,6 +11,17 @@ export function coursesForDay(window: z.infer<typeof timetable>, day: string) {
   return { state: 'ready', rows } as const;
 }
 
+/**
+ * Prioritize ongoing and upcoming classes, without hiding overlaps or dropping the day's history.
+ * Input has already been filtered and ordered by coursesForDay.
+ */
+export function agendaPreview(rows: CourseOccurrence[], now: number) {
+  const remaining = rows.filter(({ course }) => Date.parse(course.date + 'T' + course.endTime + '+08:00') > now);
+  const current = remaining.filter(({ course }) => Date.parse(course.date + 'T' + course.startTime + '+08:00') <= now);
+  if (!remaining.length) return { visible: rows.slice(-1), title: '今日课程已结束' };
+  return { visible: remaining.slice(0, Math.max(2, current.length)), title: current.length ? '正在上课' : '接下来' };
+}
+
 /** Format period numbers only when the course supplies a valid start period. */
 export function coursePeriods({ course: { startUnit, endUnit } }: CourseOccurrence) {
   if (startUnit == null || !Number.isInteger(startUnit) || startUnit < 1) return undefined;
@@ -21,6 +32,7 @@ export function coursePeriods({ course: { startUnit, endUnit } }: CourseOccurren
 
 /** Choose an even shortcut grid from available screen width and system text scale. */
 export function shortcutColumns(width: number, fontScale: number) {
+  if (width >= 380 && fontScale <= 1.1) return 4;
   return width >= 350 && fontScale < 1.35 ? 3 : 2;
 }
 

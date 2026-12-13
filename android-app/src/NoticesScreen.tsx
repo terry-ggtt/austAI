@@ -3,7 +3,8 @@ import { ActivityIndicator, FlatList, Keyboard, Modal, Pressable, ScrollView, St
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { errorMessage, initialNotices, mergeNotices, type CampusApi, type Filters } from './api';
 import type { College, Coverage, Notice } from './contracts';
-import { c, Chip, Field, Panel, validDay } from './campusUi';
+import { CalendarField } from './CalendarField';
+import { c, campusDay, shiftDay, Chip, Field, validDay } from './campusUi';
 import { MotionPressable } from './motion';
 import { Button, colors, Heading, Icon, IconButton, NoticeRow, StatusBox, styles } from './ui';
 import { useRemote } from './useRemote';
@@ -94,7 +95,14 @@ export function NoticesScreen({ api, open }: { api: CampusApi; open: (id: number
 
   function search() {
     Keyboard.dismiss();
-    if (datesValid) refresh({ ...filters, ...criteria, keyword: input.trim() });
+    refresh({ ...filters, keyword: input.trim() });
+  }
+
+  function openFilters() {
+    Keyboard.dismiss();
+    const { category, startDate, endDate, sourceCode } = filters;
+    setCriteria({ category, startDate, endDate, sourceCode });
+    setMoreFilters(true);
   }
 
   async function loadNext() {
@@ -154,45 +162,63 @@ export function NoticesScreen({ api, open }: { api: CampusApi; open: (id: number
         <Text numberOfLines={1} style={s.filterText}>{college?.name ?? '全部学院'}</Text>
         <Icon name="chevron-down" size={14} color={colors.muted} />
       </MotionPressable>
-      <Chip text="更多筛选" selected={moreFilters} onPress={() => setMoreFilters(value => !value)} />
+      <Chip text={filters.category || filters.startDate || filters.endDate || filters.sourceCode ? '已筛选' : '更多筛选'}
+        selected={!!(filters.category || filters.startDate || filters.endDate || filters.sourceCode)} onPress={openFilters} />
       {feed.type === 'ready' && !noSource && <Text style={styles.meta} testID="notice-total">来源共 {feed.total} 条</Text>}
     </View>
 
     <View style={{ flexGrow: 0 }}><ScrollView horizontal showsHorizontalScrollIndicator={false}
       contentContainerStyle={s.topicStrip} keyboardShouldPersistTaps="handled">
       <Chip text="学生栏目" selected={!all && !filters.sourceCode} onPress={() => {
-        setAll(false); setCriteria(previous => ({ ...previous, sourceCode: undefined }));
+        setAll(false);
         refresh({ ...filters, sourceCode: undefined });
       }} />
       {topics.filter(topic => configured.has(topic.code)).map(topic => <Chip key={topic.code} text={topic.label}
         selected={filters.sourceCode === topic.code} onPress={() => {
-          setCriteria(previous => ({ ...previous, sourceCode: topic.code })); refresh({ ...filters, sourceCode: topic.code });
+          refresh({ ...filters, sourceCode: topic.code });
         }} />)}
       <Chip text="全部公告" selected={all && !filters.sourceCode} onPress={() => {
-        setAll(true); setCriteria(previous => ({ ...previous, sourceCode: undefined }));
+        setAll(true);
         refresh({ ...filters, sourceCode: undefined });
       }} />
     </ScrollView></View>
-    {moreFilters && <View style={{ paddingHorizontal: 20, paddingBottom: 10 }}>
-      <Panel>
+    {moreFilters && <Modal visible animationType="slide" onRequestClose={() => setMoreFilters(false)}>
+      <SafeAreaView style={[styles.root, { paddingHorizontal: 18, paddingVertical: 12, gap: 12 }]}>
         <View style={c.row}>
-          <Field style={c.grow} accessibilityLabel="开始日期" placeholder="开始 YYYY-MM-DD" value={criteria.startDate ?? ''}
-            onChangeText={startDate => setCriteria(value => ({ ...value, startDate }))} maxLength={10} />
-          <Field style={c.grow} accessibilityLabel="结束日期" placeholder="结束 YYYY-MM-DD" value={criteria.endDate ?? ''}
-            onChangeText={endDate => setCriteria(value => ({ ...value, endDate }))} maxLength={10} />
+          <Text accessibilityRole="header" style={[styles.title, c.grow]}>筛选公告</Text>
+          <IconButton label="取消筛选" name="close" onPress={() => setMoreFilters(false)} />
         </View>
-        <Field accessibilityLabel="公告类别" placeholder="输入官方公告类别" value={criteria.category ?? ''}
-          onChangeText={category => setCriteria(value => ({ ...value, category: category.trim() }))} maxLength={100} />
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 12, paddingBottom: 18 }} keyboardShouldPersistTaps="handled">
+          <View style={c.row}>
+            {[7, 30].map(days => <Chip key={days} text={'近 ' + days + ' 天'} onPress={() => {
+              const endDate = campusDay();
+              setCriteria(old => ({ ...old, startDate: shiftDay(endDate, 1 - days), endDate }));
+            }} />)}
+          </View>
+          <CalendarField label="开始日期" value={criteria.startDate ?? ''} onChange={startDate => setCriteria(old => ({ ...old, startDate }))} />
+          <CalendarField label="结束日期" value={criteria.endDate ?? ''} fallback={criteria.startDate}
+            onChange={endDate => setCriteria(old => ({ ...old, endDate }))} />
+          <Field accessibilityLabel="公告类别" placeholder="输入官方公告类别" value={criteria.category ?? ''}
+            onChangeText={category => setCriteria(value => ({ ...value, category }))} maxLength={100} />
+          <View style={c.row}>
+            <Chip text="全部来源" selected={!criteria.sourceCode} onPress={() => setCriteria(value => ({ ...value, sourceCode: undefined }))} />
+            {feed.type === 'ready' && feed.coverage.sources.map(({ source }) =>
+              <Chip key={source.code} text={source.name} selected={criteria.sourceCode === source.code}
+                onPress={() => setCriteria(value => ({ ...value, sourceCode: source.code }))} />)}
+          </View>
+        </ScrollView>
+        {!datesValid && <Text style={styles.subtitle}>请输入有效日期，结束日期不能早于开始日期。</Text>}
         <View style={c.row}>
-          <Chip text="全部来源" selected={!criteria.sourceCode} onPress={() => setCriteria(value => ({ ...value, sourceCode: undefined }))} />
-          {feed.type === 'ready' && feed.coverage.sources.map(({ source }) =>
-            <Chip key={source.code} text={source.name} selected={criteria.sourceCode === source.code}
-              onPress={() => setCriteria(value => ({ ...value, sourceCode: source.code }))} />)}
+          <Button title="重置" quiet onPress={() => setCriteria({})} />
+          <View style={c.grow}><Button title="应用筛选" disabled={!datesValid} onPress={() => {
+            Keyboard.dismiss();
+            setMoreFilters(false);
+            refresh({ ...filters, keyword: input.trim(), sourceCode: criteria.sourceCode, category: criteria.category?.trim(),
+              startDate: criteria.startDate, endDate: criteria.endDate });
+          }} /></View>
         </View>
-        {!datesValid && <Text style={styles.subtitle}>请输入有效日期，并确认结束日期在开始日期之后。</Text>}
-        <Button title="应用筛选" onPress={search} />
-      </Panel>
-    </View>}
+      </SafeAreaView>
+    </Modal>}
 
     <FlatList data={items} keyExtractor={item => String(item.id)} keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false}
@@ -228,7 +254,6 @@ export function NoticesScreen({ api, open }: { api: CampusApi; open: (id: number
     <CollegePicker api={api} visible={picking} current={filters.collegeId} close={() => setPicking(false)} apply={selected => {
       setPicking(false);
       setCollege(selected);
-      setCriteria(previous => ({ ...previous, sourceCode: undefined }));
       refresh({ ...filters, collegeId: selected?.id ?? null, sourceCode: undefined });
     }} />
   </View>;
@@ -243,7 +268,7 @@ const s = StyleSheet.create({
     boxShadow: '0 1px 4px rgba(24,24,27,0.025)',
   },
   searchInput: { minHeight: 44, flex: 1, fontSize: 14.5, color: colors.ink, paddingHorizontal: 4 },
-  filterLine: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', gap: 10, paddingHorizontal: 20, paddingVertical: 11 },
+  filterLine: { flexWrap: 'wrap', alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', gap: 10, paddingHorizontal: 20, paddingVertical: 11 },
   filter: {
     minHeight: 36, maxWidth: '58%', alignItems: 'center', flexDirection: 'row', gap: 6,
     paddingHorizontal: 12, paddingVertical: 6, borderRadius: 18,

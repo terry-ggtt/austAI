@@ -1,9 +1,9 @@
-import { Fragment, useCallback, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Fragment, useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
+import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Line, Path } from 'react-native-svg';
 import type { CampusApi } from './api';
 import type { GradeOverview, GradeRow } from './contracts';
-import { Chip, Field, InfoRow, LinkCard, Panel, ReadError, c, sourceTime } from './campusUi';
+import { Chip, Field, InfoRow, LinkCard, Panel, ReadError, c, sourceTime, useScreenBack } from './campusUi';
 import { colors, IconButton, StatusBox, styles } from './ui';
 import { DIRECTORY_REFRESH, useRetainedRead } from './useRetainedRead';
 
@@ -17,7 +17,9 @@ function metric(value: Decimal) {
 
 /** Orders and filters course rows, leaving unranked text grades at the end. */
 export function presentGrades(rows: GradeRow[], query: string, sort: 'default' | 'score' | 'gp') {
-  const matches = rows.filter(row => !query.trim() || (row.name ?? '').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const needle = query.trim().toLocaleLowerCase();
+  const matches = rows.filter(row => !needle || (row.name ?? '').toLocaleLowerCase().includes(needle)
+    || row.code?.toLocaleLowerCase().includes(needle));
   if (sort === 'default') return matches;
   return matches.sort((a, b) => {
     const av = (sort === 'score' ? a.numericScore : a.gp)?.value;
@@ -92,18 +94,36 @@ export function GradeCenter({ api, scope, currentId, project, active = true, onS
   const data = overview.state.type === 'ready' ? overview.state.data : null;
   const [visibleRows, setVisibleRows] = useState(20);
   const currentGrade = currentId ? data?.years.flatMap(year => year.semesters).find(item => item.id === currentId) : undefined;
-  const chooseTerm = (id: string) => { setVisibleRows(20); setSelected(null); setSemester(id); };
+  const list = useRef<ScrollView>(null);
+  const deferredSearch = useDeferredValue(search);
+  const position = useRef(0);
+  const previous = useRef({ overview: 0, semester: 0 });
+  function enter(level: 'overview' | 'semester') {
+    previous.current[level] = position.current;
+    Keyboard.dismiss();
+    list.current?.scrollTo({ y: 0, animated: false });
+  }
+  const chooseTerm = (id: string) => { enter('overview'); setVisibleRows(20); setSearch(''); setSelected(null); setSemester(id); };
   const rows = useMemo(() => term.state.type === 'ready' && term.state.data.summary.id === semester
-    ? presentGrades(term.state.data.courses, search, sort) : [], [term.state, semester, search, sort]);
+    ? presentGrades(term.state.data.courses, deferredSearch, sort) : [], [term.state, semester, deferredSearch, sort]);
   const close = () => {
+    Keyboard.dismiss();
+    const y = selected ? previous.current.semester : previous.current.overview;
+    requestAnimationFrame(() => list.current?.scrollTo({ y, animated: false }));
     if (selected) setSelected(null);
     else if (semester) { setSemester(null); setSearch(''); setSort('default'); }
   };
-  return <ScrollView style={styles.root} testID="grade-center" onScrollBeginDrag={onScrollActivity} contentContainerStyle={[styles.content, { paddingBottom: 80 }]} keyboardShouldPersistTaps="handled"
+  useScreenBack(active && !!semester, close);
+  const showing = semester ? term : overview;
+  return <ScrollView ref={list} onScroll={event => { position.current = event.nativeEvent.contentOffset.y; }}
+    scrollEventThrottle={100} style={styles.root} testID="grade-center" onScrollBeginDrag={onScrollActivity} contentContainerStyle={[styles.content, { paddingBottom: 80 }]} keyboardShouldPersistTaps="handled"
     showsVerticalScrollIndicator={false}>
-    <View style={[c.row, { paddingTop: 8 }]}>{semester && <IconButton label="返回成绩总览" name="arrow-back" onPress={close} />}
+    <View style={[c.row, { paddingTop: 8 }]}>{semester && <IconButton label={selected ? "返回学期成绩" : "返回成绩总览"} name="arrow-back" onPress={close} />}
       <Text style={[styles.sectionTitle, c.grow]}>{selected ? '课程成绩' : semester ? '学期成绩' : '我的成绩'}</Text>
+      <IconButton name="refresh" label="刷新成绩" tone="ghost" disabled={showing.refreshing} onPress={showing.retry} />
     </View>
+    {showing.refreshing && showing.state.type === 'ready' && <Text style={styles.subtitle}>正在更新成绩…</Text>}
+    {showing.refreshError && <Text style={styles.subtitle}>刷新失败，仍显示上次读取的成绩。</Text>}
     {!semester && <>
       {overview.state.type === 'loading' && <StatusBox title="正在读取教务成绩" busy />}
       {overview.state.type === 'error' && <ReadError error={overview.state.message} retry={overview.retry} />}
@@ -127,6 +147,7 @@ export function GradeCenter({ api, scope, currentId, project, active = true, onS
             </View>
           </View>
           <InfoRow label="当前学期绩点" value={currentGrade ? metric(currentGrade.gp) : '未提供'} />
+          {currentGrade?.id && <Chip text="查看本学期课程成绩" onPress={() => chooseTerm(currentGrade.id!)} />}
           <Text style={styles.subtitle}>教务数据读取时间 {sourceTime(data.fetchedAt)}</Text>
         </Panel>
         <Panel><Text style={styles.sectionTitle}>学期绩点走势</Text><GradeTrend years={data.years} onSelect={chooseTerm} /></Panel>
@@ -156,7 +177,12 @@ export function GradeCenter({ api, scope, currentId, project, active = true, onS
       {term.state.type === 'loading' && <StatusBox title="正在读取学期成绩" busy />}
       {term.state.type === 'error' && <ReadError error={term.state.message} retry={term.retry} />}
       {term.state.type === 'ready' && !selected && <Panel>
-        <Field value={search} onChangeText={setSearch} maxLength={120} placeholder="搜索课程名称" accessibilityLabel="搜索课程名称" />
+        <View style={c.row}>
+          <Field style={{ flex: 1 }} value={search} onChangeText={text => { setVisibleRows(20); setSearch(text); }}
+            maxLength={120} placeholder="搜索课程名称或代码" accessibilityLabel="搜索课程名称或代码" />
+          {!!search && <IconButton name="close" label="清除课程搜索" tone="ghost" onPress={() => setSearch('')} />}
+        </View>
+        <Text style={styles.subtitle}>{search !== deferredSearch ? '筛选中…' : '共 ' + rows.length + ' 门课程'}</Text>
         <View style={c.row}>
           <Chip text="教务顺序" selected={sort === 'default'} onPress={() => setSort('default')} />
           <Chip text="按成绩" selected={sort === 'score'} onPress={() => setSort('score')} />
@@ -165,7 +191,7 @@ export function GradeCenter({ api, scope, currentId, project, active = true, onS
         {rows.length === 0 && <Text style={styles.subtitle}>没有匹配的课程。</Text>}
         {rows.slice(0, visibleRows).map(row => <LinkCard key={row.ordinal} title={row.name ?? '课程名称未提供'}
           meta={'成绩 ' + (row.score ?? '未提供') + ' · 学分 ' + metric(row.credits) + ' · 绩点 ' + metric(row.gp)
-            + (row.courseType ? ' · ' + row.courseType : '')} onPress={() => setSelected(row)} />)}
+            + (row.courseType ? ' · ' + row.courseType : '')} onPress={() => { enter('semester'); setSelected(row); }} />)}
         {rows.length > visibleRows && <Chip text="显示更多课程" onPress={() => setVisibleRows(limit => limit + 20)} />}
       </Panel>}
     </>}

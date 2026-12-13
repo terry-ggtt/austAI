@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, Keyboard, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { errorMessage } from './api';
 import { activityBrowseKey, activityStatus, canEnroll, creditLabels, detectActivityCampus, emptyActivityFilters, formatCampusLocation, type ActivityCampus } from './activityPresentation';
 import { cancellationMessage, enrollmentMessage, newRequestUuid, participationAction, participationState, readActivityParticipation } from './enrollment';
 import type { CampusApi } from './api';
-import { c, Chip, Field, InfoRow, Panel, ReadError, SegmentedTabs, sourceTime, StatusBadge, validDay } from './campusUi';
+import { CalendarField } from './CalendarField';
+import { c, campusDay, shiftDay, useScreenBack, Chip, Field, InfoRow, Panel, ReadError, SegmentedTabs, sourceTime, StatusBadge, validDay } from './campusUi';
 import { ACTIVITY_REFRESH, DIRECTORY_REFRESH, type RetainedRead, useRetainedRead } from './useRetainedRead';
 import type { RetainedReadCache } from './retainedReadCache';
 import { AppError } from './network';
@@ -94,7 +95,7 @@ export function enrollmentWindow(item: Activity, now = Date.now()) {
 
 /** Single unified editorial card for an activity (no double-nested borders). */
 export function ActivityCard({ item, open, eligibility }: {
-  item: Activity; open: (id: string) => void;
+  item: Activity; open: (id: string, allowed?: boolean) => void;
   eligibility?: NonNullable<CampusCard['eligibility']>;
 }) {
   const reason = eligibility?.reasons.map(code => ({
@@ -118,7 +119,7 @@ export function ActivityCard({ item, open, eligibility }: {
     && typeof limit === 'number' && Number.isInteger(limit) && limit > 0 ? Math.max(0, limit - enrolled) : null;
 
   return (
-    <MotionPressable accessibilityRole="button" onPress={() => open(item.id)} testID={'activity-' + item.id}
+    <MotionPressable accessibilityRole="button" onPress={() => open(item.id, eligibility?.canEnroll)} testID={'activity-' + item.id}
       style={[s.card, campus === '合肥校区' && eligibility?.canEnroll && s.cardHefei]} scaleTo={0.985}>
       <Text style={s.cardTitle} numberOfLines={2}>{item.name}</Text>
       <View style={s.cardTop}>
@@ -158,6 +159,9 @@ export function ActivityCard({ item, open, eligibility }: {
     </MotionPressable>
   );
 }
+
+// Draft filter edits leave the published activity data and eligibility unchanged.
+const BrowseActivityCard = memo(ActivityCard);
 
 /** Render the assistant's evaluated activity, including every published credit category and campus tag. */
 export function RecommendedActivityCard({ card, open }: { card: CampusCard; open: () => void }) {
@@ -227,6 +231,40 @@ export function ActivitiesScreen({ api, signed, active, authorize, open, openPor
     if (mine && showScores) scores.retry();
     if (!mine && showBrowseFilters) choices.retry();
   }
+  const list = useRef<ScrollView>(null);
+  useEffect(() => { list.current?.scrollTo({ y: 0, animated: false }); }, [page, view, appliedFilters]);
+  function closeFilters() {
+    Keyboard.dismiss();
+    setDraftFilters({ ...appliedFilters, search: draftFilters.search });
+    setFilterError('');
+    setShowBrowseFilters(false);
+  }
+  useScreenBack(enabled && !mine && showBrowseFilters, closeFilters);
+  function applyFilters() {
+    Keyboard.dismiss();
+    const { start, end } = draftFilters;
+    if ((start && !validDay(start)) || (end && !validDay(end)) || (start && end && start > end)) {
+      setFilterError('请输入有效的日期范围，结束日期不能早于开始日期。');
+      return;
+    }
+    const next = { ...draftFilters, search: draftFilters.search.trim(), organization: draftFilters.organization.trim() };
+    setDraftFilters(next);
+    setAppliedFilters(next);
+    setFilterError('');
+    setShowBrowseFilters(false);
+    setPage(1);
+  }
+  function clearFilters() {
+    Keyboard.dismiss();
+    setDraftFilters(emptyBrowseFilters);
+    setAppliedFilters(emptyBrowseFilters);
+    setCampusFilter('');
+    setEventState('all');
+    setPage(1);
+    setFilterError('');
+    setShowBrowseFilters(false);
+  }
+  const advancedCount = Object.entries(appliedFilters).filter(([key, value]) => key !== 'search' && value).length;
   const filteredBrowseItems = browse.state.type === 'ready'
     ? browse.state.data.items.filter(({ activity }) => {
         if (view === 'all' && eventState !== 'all') {
@@ -258,7 +296,7 @@ export function ActivitiesScreen({ api, signed, active, authorize, open, openPor
       <View style={s.quickAction}><Button title="官方平台" icon="globe-outline" quiet onPress={openPortal} testID="second-open-portal" /></View>
     </View>
 
-    <ScrollView contentContainerStyle={[styles.content, { paddingBottom: 80 }]} onScrollBeginDrag={onScrollActivity} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}
+    <ScrollView ref={list} contentContainerStyle={[styles.content, { paddingBottom: 80 }]} onScrollBeginDrag={onScrollActivity} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}
       refreshControl={signed ? <RefreshControl refreshing={refreshing} onRefresh={refresh} /> : undefined}>
       <SegmentedTabs items={viewTabs} value={view} onChange={next => { if (next !== view) { setView(next); setPage(1); } }} />
 
@@ -308,54 +346,52 @@ export function ActivitiesScreen({ api, signed, active, authorize, open, openPor
           </View>
         </> : <View testID="activity-filters" style={s.filterStrip}>
           <View style={c.row}>
-            <Chip text={showBrowseFilters ? '收起筛选' : '搜索与筛选'} selected={showBrowseFilters}
-              onPress={() => setShowBrowseFilters(value => !value)} />
-            {!!appliedFilters.search && <Text style={styles.subtitle}>{appliedFilters.search}</Text>}
-          </View>
-          {showBrowseFilters && <Panel>
-            <Field value={draftFilters.search} placeholder="活动关键词" accessibilityLabel="活动关键词" maxLength={80}
+            <Field style={{ flex: 1, minWidth: 96 }} value={draftFilters.search} placeholder="搜索活动" accessibilityLabel="活动关键词"
+              maxLength={80} returnKeyType="search" onSubmitEditing={applyFilters}
               onChangeText={search => setDraftFilters(old => ({ ...old, search }))} />
+            <IconButton label="搜索活动" name="search-outline" onPress={applyFilters} />
+            <Chip text={showBrowseFilters ? '收起' : advancedCount ? '筛选 · ' + advancedCount : '筛选'}
+              selected={showBrowseFilters || advancedCount > 0}
+              onPress={showBrowseFilters ? closeFilters : () => setShowBrowseFilters(true)} />
+          </View>
+          {!showBrowseFilters && (!!appliedFilters.search || advancedCount > 0 || !!campusFilter || (view === 'all' && eventState !== 'all')) &&
+            <View style={c.row}>
+              {!!appliedFilters.search && <Text style={[styles.subtitle, { flexShrink: 1 }]}>关键词 · {appliedFilters.search}</Text>}
+              <Chip text="清空筛选" onPress={clearFilters} />
+            </View>}
+          {showBrowseFilters && <Panel>
             <Field value={draftFilters.organization} placeholder="主办组织" accessibilityLabel="主办组织" maxLength={80}
               onChangeText={organization => setDraftFilters(old => ({ ...old, organization }))} />
-            <Field value={draftFilters.start} placeholder="活动日期起 YYYY-MM-DD" accessibilityLabel="活动日期起" maxLength={10}
-              onChangeText={start => setDraftFilters(old => ({ ...old, start }))} />
-            <Field value={draftFilters.end} placeholder="活动日期止 YYYY-MM-DD" accessibilityLabel="活动日期止" maxLength={10}
-              onChangeText={end => setDraftFilters(old => ({ ...old, end }))} />
+            <View style={c.row}>
+              {[1, 7].map(days => <Chip key={days} text={days === 1 ? '今天' : '未来 7 天'} onPress={() => {
+                const start = campusDay();
+                setDraftFilters(old => ({ ...old, start, end: shiftDay(start, days - 1) }));
+                setFilterError('');
+              }} />)}
+            </View>
+            <CalendarField label="开始日期" value={draftFilters.start} onChange={start => setDraftFilters(old => ({ ...old, start }))} />
+            <CalendarField label="结束日期" value={draftFilters.end} fallback={draftFilters.start}
+              onChange={end => setDraftFilters(old => ({ ...old, end }))} />
             {choices.state.type === 'ready' && <>
               <Text style={s.filterLabel}>平台排序</Text>
               <ScrollView horizontal contentContainerStyle={s.filterScroll} showsHorizontalScrollIndicator={false}>
                 {choices.state.data.sortArray.map(item => <Chip key={item.id} text={item.name} selected={draftFilters.sortType === item.id}
-                  onPress={() => setDraftFilters(old => ({ ...old, sortType: item.id }))} />)}
+                  onPress={() => setDraftFilters(old => ({ ...old, sortType: old.sortType === item.id ? '' : item.id }))} />)}
               </ScrollView>
               <Text style={s.filterLabel}>活动分类</Text>
               <ScrollView horizontal contentContainerStyle={s.filterScroll} showsHorizontalScrollIndicator={false}>
                 {choices.state.data.filterArray.map(item => <Chip key={item.id} text={item.name} selected={draftFilters.categoryId === item.id}
-                  onPress={() => setDraftFilters(old => ({ ...old, categoryId: item.id }))} />)}
+                  onPress={() => setDraftFilters(old => ({ ...old, categoryId: old.categoryId === item.id ? '' : item.id }))} />)}
               </ScrollView>
             </>}
             {choices.state.type === 'error' && <Text style={styles.subtitle}>平台分类和排序暂不可用。</Text>}
             {!!filterError && <Text style={s.reasonText}>{filterError}</Text>}
             <View style={c.row}>
-              <Chip text="应用筛选" selected onPress={() => {
-                const { start, end } = draftFilters;
-                if ((start && !validDay(start)) || (end && !validDay(end)) || (start && end && start > end)) {
-                  setFilterError('请输入有效的日期范围。');
-                  return;
-                }
-                setFilterError('');
-                setAppliedFilters({ ...draftFilters, search: draftFilters.search.trim(), organization: draftFilters.organization.trim() });
-                setPage(1);
-                setShowBrowseFilters(false);
-              }} />
-              <Chip text="清空" onPress={() => {
-                setDraftFilters(emptyBrowseFilters);
-                setAppliedFilters(emptyBrowseFilters);
-                setFilterError('');
-                setPage(1);
-              }} />
+              <Chip text="应用筛选" selected onPress={applyFilters} />
+              <Chip text="清空" onPress={clearFilters} />
             </View>
           </Panel>}
-          <Text style={s.filterLabel}>活动地点</Text>
+          <Text style={s.filterLabel}>{view === 'all' ? '本页筛选 · 地点与状态' : '本页筛选 · 地点'}</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.filterScroll}>
             {campusFilters.map(([id, label]) => (
               <Chip key={id || 'all'} text={label} selected={campusFilter === id}
@@ -364,7 +400,7 @@ export function ActivitiesScreen({ api, signed, active, authorize, open, openPor
           </ScrollView>
           {view === 'all' && <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.filterScroll}>
             {([['all', '全部状态'], ['upcoming', '待开始'], ['ongoing', '进行中'], ['ended', '已结束']] as const).map(([id, label]) =>
-              <Chip key={id} text={label} selected={eventState === id} onPress={() => { setEventState(id); setPage(1); }} />)}
+              <Chip key={id} text={label} selected={eventState === id} onPress={() => setEventState(id)} />)}
           </ScrollView>}
         </View>}
         <>
@@ -378,7 +414,7 @@ export function ActivitiesScreen({ api, signed, active, authorize, open, openPor
               {browse.state.data.query.issues.some(issue => issue !== 'PAGE_LIMIT') &&
                 <Text style={styles.subtitle}>部分活动的资格或详情暂未核实。</Text>}
               {filteredBrowseItems.length ? filteredBrowseItems.map(({ activity, eligibility }) =>
-                <ActivityCard key={activity.id} item={activity} eligibility={eligibility} open={id => open(id, eligibility.canEnroll)} />)
+                <BrowseActivityCard key={activity.id} item={activity} eligibility={eligibility} open={open} />)
                 : <StatusBox title={hasNext ? '本页暂无匹配活动，可调整筛选或查看下一页' : '当前筛选下暂无匹配活动'} />}
             </>}
           {result.type === 'ready' && <View style={s.pagination}>
