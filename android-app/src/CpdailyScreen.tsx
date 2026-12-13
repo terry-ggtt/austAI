@@ -21,7 +21,7 @@ import {
   openCpdailyLeaveApp,
 } from './CpdailyWidgets';
 import { AppError } from './network';
-import { ccPersonLabel, formatLeaveDuration, leaveApproverId, leaveReasonShortcuts, selectLeaveType } from './cpdailyPresentation';
+import { ccPersonLabel, chooseLeaveReason, expandLeaveReason, formatLeaveDuration, leaveApproverId, leaveReasonShortcuts, selectLeaveType } from './cpdailyPresentation';
 import { currentCpdailyLocation } from './cpdailyLocation';
 import { CpdailyAuthPanel } from './PlatformLogin';
 import { Button, colors, Icon, IconButton, StatusBox, styles } from './ui';
@@ -484,6 +484,16 @@ function Apply({ api, reconnect, form, update, intent, complete, records }: Page
   const reasonLen = Array.from(form.reason.trim()).length;
   const selected = resource.state.type === 'ready' ? selectLeaveType(resource.state.data, form.type, intent) : undefined;
   const selectedCode = selected?.code;
+  const minimumReasonLength = Math.max(10, selected?.reasonMin ?? 10);
+  const reasonSuggestions = reasonLen < minimumReasonLength
+    ? expandLeaveReason(form.reason).filter(reason => {
+      const length = Array.from(reason).length;
+      return length >= minimumReasonLength && length <= 300;
+    }) : [];
+  const fillReason = (options: readonly string[]) => {
+    const reason = chooseLeaveReason(options, form.reason, minimumReasonLength);
+    if (reason) update({ reason });
+  };
   const loadRules = useCallback(async (signal: AbortSignal) => {
     if (selectedCode === undefined) throw new Error('请先选择请假类型。');
     return { type: selectedCode, rules: await api.cpdailyLeaveFormRules(selectedCode, signal) };
@@ -513,7 +523,7 @@ function Apply({ api, reconnect, form, update, intent, complete, records }: Page
   const out = form.out || !!selected?.mustOut;
   const destinationValid = !out || /^[^/]+\/[^/]+\/[^/]+\/.+/.test(form.destination.trim());
   const valid = !!selected && !!policy && !policy.officialReason && !!duration
-    && reasonLen >= selected.reasonMin && reasonLen <= 300 && destinationValid
+    && reasonLen >= minimumReasonLength && reasonLen <= 300 && destinationValid
     && (!out || !form.phone.trim() || /^[+0-9 -]{6,30}$/.test(form.phone.trim()))
     && (!out || !policy.chooseAttendance || form.attendance != null)
     && attachments.length <= maxAttachments && (!policy.attachmentRequired || attachments.length > 0);
@@ -709,11 +719,14 @@ function Apply({ api, reconnect, form, update, intent, complete, records }: Page
           </View>}
         </>}
         <Text style={c.label}>请假原因 *</Text>
-        <View style={s.wrapRow}>
-          {leaveReasonShortcuts.map(({ label, reason }) => <Button key={label} title={label} quiet disabled={busy}
-            onPress={() => update({ reason })} />)}
-        </View>
-        <Field accessibilityLabel="请假原因" placeholder={'请输入请假原因' + (selected ? '（至少 ' + selected.reasonMin + ' 字）' : '')}
+        {!policy?.officialReason && <View style={s.wrapRow}>
+          {leaveReasonShortcuts.map(({ label, reasons }) => <Button key={label} title={label} quiet
+            disabled={busy || !reasons.some(reason => Array.from(reason).length >= minimumReasonLength)}
+            onPress={() => fillReason(reasons)} />)}
+          {reasonSuggestions.length > 0 && <Button title="补全理由" quiet disabled={busy}
+            onPress={() => fillReason(reasonSuggestions)} />}
+        </View>}
+        <Field accessibilityLabel="请假原因" placeholder={`请输入请假原因（至少 ${minimumReasonLength} 字）`}
           value={form.reason} editable={!busy} onChangeText={reason => update({ reason })} multiline
           maxLength={300} style={{ minHeight: 78, textAlignVertical: 'top' }} />
         <Text style={[styles.subtitle, { alignSelf: 'flex-end' }]}>{reasonLen}/300</Text>

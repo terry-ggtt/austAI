@@ -76,3 +76,24 @@ test('official exam reads bind semester and project, force refresh, and trust fi
   response = { semesterId: '300', tasks: [] };
   await assert.rejects(api.examSchedule('280', 'project-1', true));
 });
+
+test('a matched exam chat with verified evidence passes the Android SSE response checks', async () => {
+  const question = '我的考试';
+  const card = { kind: 'ACADEMIC_INFO', id: 'get_exam_schedule', title: '教务考试安排' };
+  const payload = { answer: '学期 340 共 1 条符合条件的考试。', notices: [], citations: [],
+    warnings: [], coverage: { status: 'NOT_CHECKED' }, request_id: 'exam-fixture',
+    outcome: 'MATCHES', error_code: null, composition: 'DATA_ONLY', campus_cards: [card] };
+  const events = [
+    'event: card\ndata: ' + JSON.stringify(card) + '\n\n',
+    'event: done\ndata: ' + JSON.stringify({ status: 200, response: payload }) + '\n\n',
+  ].join('');
+  const api = createApi({ java: 'http://localhost:8080', agent: 'http://localhost:8000' }, async (_, init) => {
+    assert.equal(JSON.parse(String(init?.body)).question, question);
+    return new Response(events, { headers: { 'Content-Type': 'text/event-stream' } });
+  });
+  api.setSession('x'.repeat(43));
+  const response = await api.ask(question, 'exam-fixture', undefined, undefined, undefined,
+    undefined, undefined, { receive: () => {} });
+  assert.deepEqual(response.campus_cards, [card]);
+  assert.equal(response.answer, payload.answer);
+});

@@ -1,4 +1,6 @@
 """Exercise the FastAPI exam tools through the normal chat endpoint with a Java fixture."""
+import json
+
 import httpx
 from fastapi.testclient import TestClient
 
@@ -70,6 +72,19 @@ def test_exam_queries_select_terms_courses_and_official_completion():
         assert "当前学期 340" in chat(client, "查询学期列表")["answer"]
         lessons = chat(client, "上学期未安排课程")["answer"]
         assert "测试未排课" in lessons and "测试已排课" not in lessons, lessons
+        response = chat(client, "我的考试")
+        assert response["outcome"] == "MATCHES"
+        assert response["campus_cards"][0]["kind"] == "ACADEMIC_INFO"
+        assert response["campus_cards"][0]["id"] == "get_exam_schedule"
+        assert "计算机操作系统" in response["answer"]
+
+        stream = client.post("/api/v1/agent/chat", headers={"Authorization": BEARER, "Accept": "text/event-stream"},
+                             json={"question": "我的考试", "session_id": "exam-stream"})
+        final = next(frame for frame in stream.text.split("\n\n") if frame.startswith("event: done\n"))
+        streamed = json.loads(final.split("data: ", 1)[1])["response"]
+        assert streamed["outcome"] == "MATCHES"
+        assert streamed["campus_cards"] == response["campus_cards"]
+
         mode = "undated"
         assert chat(client, "下学期有哪些考试？")["outcome"] == "CLARIFY"
         mode = "rollover"

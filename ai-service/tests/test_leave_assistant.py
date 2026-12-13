@@ -148,12 +148,17 @@ def test_leave_draft_accepts_multi_turn_fields_and_starts_fresh_on_an_explicit_n
         first = ask("我要申请校内请假")
         assert first["leave_action"]["step"] == "REASON"
         second = ask("牙疼")
-        assert second["leave_action"]["reason"] == "牙疼"
+        reason = second["leave_action"]["reason"]
+        assert "牙疼" in reason and len(reason) >= 10
+        assert not any(word in reason for word in ("医院", "医生", "诊断"))
         assert second["leave_action"]["step"] == "TIME"
         third = ask("明天14:35至16:21")
         assert third["leave_action"]["start"] == "2026-12-08 14:35"
         assert third["leave_action"]["end"] == "2026-12-08 16:21"
-        assert third["leave_action"]["reason"] == "牙疼"
+        assert third["leave_action"]["reason"] == reason
+        changed = ask("原因改成牙疼")
+        assert "牙疼" in changed["leave_action"]["reason"]
+        assert changed["leave_action"]["reason"] != reason
         fresh = ask("重新申请校内请假")
         assert fresh["leave_action"]["reason"] is None and fresh["leave_action"]["start"] is None
         cancelled = ask("取消请假草稿")
@@ -189,7 +194,8 @@ def test_sick_tomorrow_afternoon_classes_prefills_timetable_without_approval_cho
             assert len(act["matched_courses"]) == 2
         else:
             assert act["start"] is None and act["end"] is None and act["matched_courses"] == []
-        assert act["reason"] == "生病了"
+        assert len(act["reason"]) >= 10
+        assert "身体" in act["reason"]
         assert "approvers" not in act
         assert r1["clarification_options"] == []
 

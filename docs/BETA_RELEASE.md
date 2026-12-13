@@ -257,3 +257,27 @@ Android Beta 14（2.1.0-beta.14，versionCode 17）已发布。备案 v2 签名�
 生产 Java 从 `258d8bc` 构建并切换到 `sha256:50a79ba23c353bcd9d9d42cab45947bbce6bc2dac87e23e72310584c0973c536`。已批准或已完成的本人假条可返回官方转发链接。Agent 镜像保持原版本，Agent 和网关随 Java 切换重新接入容器网络。三服务健康，数据库与 Flyway V23 保持可读。数据库备份为 `/opt/aust-ai/backups/aust-ai-20261209T121040Z-UKRwu48h`，应用回滚快照为 `/opt/aust-ai/backups/cutover-beta16-AnY7djVw`。
 
 Android Beta 16（`2.1.0-beta.16`，`versionCode 19`）已发布。应用显示待审假条的撤回入口，审批通过后提供官方假条网页和今日校园 App 两个入口。沿用包名 `dev.austai.campus` 与原备案证书。APK 大小 104,901,268 字节，SHA-256 `024073927260c16ceff68c3c8fb0a61636a0f5cafe935421b8927d1b16960a38`。新旧安装包分段请求均返回 206，新版公网完整下载及摘要复核通过。旧更新清单保存在 `/opt/aust-ai/backups/ota-beta16-OdP0aDJl`。真实校园假条打开、真实撤回和真机安装待验收。[Beta 16 公网安装包](https://43.143.94.32/updates/beta/qingtu-19-024073927260c16ceff68c3c8fb0a61636a0f5cafe935421b8927d1b16960a38.apk)
+
+### 2026-12-09 Beta 16 撤回权限热修复
+
+Java 按今日校园的字段语义处理待审批假条，`condition.allowWithdraw=0` 允许撤回，`1` 保留拦截。使用 Beta 16 发布源码加补丁构建，生产镜像为 `sha256:769dec4073bfe477984732ad8fa42b1f6750c20fc1c997b5ce2e82466ea2374a`。请假专项 22 项通过，线上 Java、Agent 和网关健康，运行 JAR 摘要与发布包一致。公网匿名请假详情返回 401，OTA 仍为 versionCode 19。真实假条撤回待验收。
+
+切换回滚快照位于 `/opt/aust-ai/backups/cutover-withdraw-6Gu9Kyid`，已校验数据库备份位于 `/opt/aust-ai/backups/aust-ai-20261209T124250Z-v42RCw2R`。
+
+
+### 2026-12-09 Beta 16 今日校园授权过期热修复
+
+今日校园以 HTTP 200、`code=0` 和 `datas.WEC-HASLOGIN=false` 返回未登录状态。Java 现在将该状态转换为 `409 CPDAILY_SESSION_REQUIRED`，按现有流程失效旧会话并让青途显示授权入口。
+
+生产 Java 镜像为 `sha256:80cbe0a31452c057efd79c6f27fd6977e92f214817f224b3910cad9e6ec4d061`。Java 专项 24 项和 Android 请假专项 10 项通过。Java、Agent 和网关健康，公网学院接口返回 200，匿名请假列表返回 401。OTA 清单仍为 versionCode 19。真实账号重新授权及列表读取待验收。
+
+回滚快照位于 `/opt/aust-ai/backups/cutover-cpdaily-session-x0SIYxFP`，已校验数据库备份位于 `/opt/aust-ai/backups/aust-ai-20261210T041909Z-Bvs9VSBc`。
+
+
+### 2026-12-09 聊天考试与请假理由 Agent 热修复
+
+生产 Agent 镜像为 `sha256:e51d8214011b06e016cece145c7682642bf497190796642fffbce16f0ff2c530`。有匹配结果的教务考试查询返回 Android 已支持的教务结果卡。请假助手在草稿中补全简短理由，同类措辞随机选择，保留具体事由。Agent 健康，生产镜像在隔离网络中通过合成教务数据的 JSON、SSE 和请假草稿验证。公网学院接口返回 200，匿名 Agent 接口返回 401。真实账号和真机待验收。
+
+Agent 回滚快照位于 `/opt/aust-ai/backups/cutover-agent-exams-870A1t7a`，已校验数据库备份位于 `/opt/aust-ai/backups/aust-ai-20261210T043321Z-ZDjfoAZ6`。
+
+Android Beta 17（`2.1.0-beta.17`，`versionCode 20`）已完成备案签名并切换 OTA。包名为 `dev.austai.campus`，包含四种 ABI，大小为 105,065,449 字节，SHA-256 为 `ee58addbc181d59555923ed815b6015bd9e232c287f25692a3978374b97d5693`。公网新旧 APK 均支持分段下载。Beta 17 完整断点续传下载的 SHA-256 与签名包一致。更新客户端验证 Beta 16 可发现 Beta 17，Beta 17 不重复提示。上一版清单保存在 `/opt/aust-ai/backups/ota-beta17-id0YVx9f/latest.json`。实体设备安装待验收。[Beta 17 安装包](https://43.143.94.32/updates/beta/qingtu-20-ee58addbc181d59555923ed815b6015bd9e232c287f25692a3978374b97d5693.apk)

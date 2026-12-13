@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import re
 from datetime import date, datetime, timedelta
 from typing import Literal
@@ -34,7 +35,7 @@ RECORDS = re.compile(r"请假.{0,8}(?:记录|进度|状态|审批|通过了吗)|
 APPLY = re.compile(r"请(?:个|一天|半天|两天|一节课|两节课)?假|申请.{0,5}假条|填.{0,6}(?:请假单|假条)|开.{0,4}假条")
 APPLY_CUE = re.compile(
     r"申请|帮我|我要|我想|想要|替我|填|今天|明天|后天|大后天|周[一二三四五六日天]|星期[一二三四五六日天]|"
-    r"[0-9一二三四五六七八九十两]点|第?[0-9一二三四五六七八九十]+节|生病|发烧|感冒|不舒服|医院|就医|有事|因为|由于|[:：]"
+    r"[0-9一二三四五六七八九十两]点|第?[0-9一二三四五六七八九十]+节|生病|发烧|感冒|身体不适|不舒服|医院|就医|有事|个人事务|家庭事务|因为|由于|[:：]"
 )
 
 REASON_EXPLICIT = re.compile(r"(?:因为|由于|(?:请假)?(?:事由|原因)(?:改为|改成|是|为|[:：]))\s*([^。\n；;！!？?]+)")
@@ -53,6 +54,27 @@ SECTION_RANGE = re.compile(r"第?\s*([一二三四五六七八九十\d]{1,2})\s*
 COLLOQUIAL_ILLNESS = re.compile(
     r"(?:我|今天|昨晚|突然|有点|身体)?(生病了?|发烧了?|感冒了?|头疼|头痛|肚子疼|胃疼|胃痛|牙疼|牙痛|身体不适|不舒服|去(?:校)?医院[^\s，,。；;]{0,10})"
 )
+GENERAL_LEAVE_REASON = re.compile(r"临时有事|个人事务|个人有事|家里有事|家中有事|家庭事务|有事")
+REASON_TEMPLATES = {
+    "health": (
+        "因身体不适，现提交本次请假申请。",
+        "目前身体状况不佳，特申请请假。",
+        "因个人身体原因，申请这段时间请假。",
+        "身体有些不适，现申请本次请假。",
+    ),
+    "personal": (
+        "有个人事务需要处理，现申请请假。",
+        "因个人事务安排，申请这段时间请假。",
+        "这段时间需处理个人事务，特此请假。",
+        "个人事务需要处理，现提交本次请假申请。",
+    ),
+    "family": (
+        "有家庭事务需要处理，现申请请假。",
+        "因家中事务安排，申请这段时间请假。",
+        "这段时间需处理家中事务，特此请假。",
+        "家中有事务需要处理，现提交本次请假申请。",
+    ),
+}
 OTHER_TOPIC = re.compile(r"加课|添加课程|课程草稿|天气|带伞|下雨|气温|空教室|自习室|成绩|绩点|GPA|培养方案|公告|通知|二课|第二课堂|学时|比赛|竞赛官网|课表|食堂|图书馆|长期备注")
 TRAVEL = re.compile(r"校内请假|离开本市|出市|(?:不|需要|想要|要)?离校|不出校|出校门")
 DATE_WORD = re.compile(r"今天|今日|明天|明日|后天|(?:下)?(?:周|星期)[一二三四五六日天]")
@@ -167,7 +189,7 @@ def _is_leave_follow_up(text: str, prior_leave: dict) -> bool:
     if OTHER_TOPIC.search(text):
         return False
     step = prior_leave.get("step")
-    if step == "REASON" and re.match(r"^(?:家里|家中|家人|个人|身体|因|有(?:事|急事)|临时有事)", text) and not text.endswith(("?", "？")):
+    if step == "REASON" and re.match(r"^(?:家里|家中|家人|家庭|个人|身体|因|有(?:事|急事)|临时有事)", text) and not text.endswith(("?", "？")):
         return True
     if step == "DESTINATION" and "/" in text:
         return True
@@ -225,6 +247,27 @@ def looks_like_follow_up(text: str) -> bool:
         return True
     return bool(re.fullmatch(r"(?:(?:我的话|我|因为|因|要|需要|想|得|身体|有点)\s*)*"
                             r"(?:生病了?|发烧了?|感冒了?|[头胃牙肚子]{1,2}疼|身体不适|不舒服|去(?:校)?医院(?:看病|复诊|检查|就诊)?)(?:了)?[。！! ]*", text))
+
+
+def complete_leave_reason(reason: str, previous: str | None = None) -> str:
+    phrase = reason.strip(" ，,。；;！!？?")
+    if not phrase:
+        return ""
+    if phrase in {"生病", "生病了", "身体不适", "不舒服", "身体不舒服"}:
+        options = REASON_TEMPLATES["health"]
+    elif phrase in {"家里有事", "家中有事", "家庭事务"}:
+        options = REASON_TEMPLATES["family"]
+    elif phrase in {"有事", "临时有事", "个人有事", "个人事务"}:
+        options = REASON_TEMPLATES["personal"]
+    else:
+        # Keep specific details verbatim and only add language about the leave request.
+        options = (
+            f"本次请假原因是{phrase}，现提交请假申请。",
+            f"因{phrase}，申请在所填时段内请假。",
+            f"因{phrase}，特提出本次请假申请。",
+            f"现申请在所填时段请假，事由为{phrase}。",
+        )
+    return random.choice([option for option in options if option != previous])
 
 
 def _extract_target_date(question: str, now: datetime) -> date | None:
@@ -304,7 +347,9 @@ def fallback(question: str, now: datetime, prior_step: str | None = None, prior_
         raw_reason = part
     elif m_ill := COLLOQUIAL_ILLNESS.search(question):
         raw_reason = m_ill[1].strip()
-    elif prior_step == "REASON" and re.match(r"^(?:家里|家中|家人|个人|身体|有(?:事|急事)|临时有事)", question):
+    elif APPLY.search(question) and (general := GENERAL_LEAVE_REASON.search(question)):
+        raw_reason = general[0]
+    elif prior_step == "REASON" and re.match(r"^(?:家里|家中|家人|家庭|个人|身体|有(?:事|急事)|临时有事)", question):
         stripped = question.strip()
         if not APPLY.fullmatch(stripped) and not TIME_RANGE.search(stripped) and not FULL_RANGE.search(stripped):
             raw_reason = stripped
@@ -598,8 +643,10 @@ async def action(
         start, end, courses = await _resolve_course_window(question, target_day, private)
         if start and end:
             patch.update(start=start, end=end)
-    patch.update(dict.fromkeys(clear))
     old = prior.model_dump(include=set(LeaveDraftFields.model_fields)) if prior else {}
+    if "reason" not in clear and (reason := patch.get("reason", old.get("reason"))) and len(reason.strip()) < 10:
+        patch["reason"] = complete_leave_reason(reason, old.get("reason"))
+    patch.update(dict.fromkeys(clear))
     fields = LeaveDraftFields.model_validate(old | patch)
     invalid_time = bool(fields.start and fields.end and fields.start >= fields.end)
     if invalid_time:

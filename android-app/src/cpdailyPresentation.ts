@@ -1,10 +1,46 @@
 import type { CpdailyApprover, CpdailyCcPerson, CpdailyLeaveType, LeaveDraftAction } from './contracts';
 
 export const leaveReasonShortcuts = [
-  { label: '身体不适', reason: '因身体不适，需要休息调整。' },
-  { label: '个人事务', reason: '因个人事务需要处理，申请请假。' },
-  { label: '家庭事务', reason: '因家庭事务需要处理，申请请假。' },
+  { label: '身体不适', reasons: [
+    '因身体不适，现提交本次请假申请。',
+    '目前身体状况不佳，特申请请假。',
+    '因个人身体原因，申请这段时间请假。',
+    '身体有些不适，现申请本次请假。',
+  ] },
+  { label: '个人事务', reasons: [
+    '有个人事务需要处理，现申请请假。',
+    '因个人事务安排，申请这段时间请假。',
+    '这段时间需处理个人事务，特此请假。',
+    '个人事务需要处理，现提交本次请假申请。',
+  ] },
+  { label: '家庭事务', reasons: [
+    '有家庭事务需要处理，现申请请假。',
+    '因家中事务安排，申请这段时间请假。',
+    '这段时间需处理家中事务，特此请假。',
+    '家中有事务需要处理，现提交本次请假申请。',
+  ] },
 ] as const;
+
+export function chooseLeaveReason(reasons: readonly string[], current: string, minimum: number): string | undefined {
+  const eligible = reasons.filter(reason => {
+    const length = Array.from(reason).length;
+    return length >= minimum && length <= 300;
+  });
+  const alternatives = eligible.filter(reason => reason !== current.trim());
+  const choices = alternatives.length ? alternatives : eligible;
+  return choices[Math.floor(Math.random() * choices.length)];
+}
+
+export function expandLeaveReason(value: string): string[] {
+  const reason = value.trim().replace(/^[，,。；;！!？?\s]+|[，,。；;！!？?\s]+$/g, '');
+  if (!reason) return [];
+  return [
+    `本次请假原因是${reason}，现提交请假申请。`,
+    `因${reason}，申请在所填时段内请假。`,
+    `因${reason}，特提出本次请假申请。`,
+    `现申请在所填时段请假，事由为${reason}。`,
+  ];
+}
 
 export function selectLeaveType(types: CpdailyLeaveType[], current: number | null, intent: LeaveDraftAction['leave_type']) {
   if (current !== null) return types.find(type => type.code === current);

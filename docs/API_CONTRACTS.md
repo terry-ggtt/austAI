@@ -54,6 +54,8 @@
 |GET /notices/{id}、/notices/sources、/notices/coverage|详情、来源新鲜度、来源覆盖，后两者不可用搜索空列表替代|同上|
 |GET /colleges、/colleges/{id}；GET /campus/services|教学单位和校园服务目录|[CollegeController](../backend-java/backend-java/src/main/java/dev/austai/backend/college/CollegeController.java)、[CampusServicesController](../backend-java/backend-java/src/main/java/dev/austai/backend/campus/CampusServicesController.java)|
 
+Agent 的考试、学期目录及学期课程查询有匹配结果时，在 JSON 和 SSE 最终响应中返回 `ACADEMIC_INFO` 结果卡与文本，沿用 Android 对 `MATCHES` 响应的校验。
+
 旧 `/api/v1/schedule` 与本地教务调试路由仍存在；新移动端主链路用上表academic路径。需要兼容维护时读 [Java专项目录](../backend-java/backend-java/docs)，不要仅凭旧文档判断网关可访问性。
 
 教务公开前端的学期对象读取 id、name、year 和 start_date，项目对象读取 id 和 name。请求使用同一会话中的 Token 与 DynamicSecret，Token 随签名表单发送并复制到 token 请求头。[教务主脚本](https://jwglyd.aust.edu.cn/app-web/main.26d579a83d81d72a3288.js)
@@ -157,6 +159,6 @@ Java 路由前缀 `/api/v1/cpdaily`，全部使用本人青途应用会话。今
 请假申请、撤回、审批流、抄录人检索及 OBS 附件使用原有业务 Cookie JSON 流程。销假和查寝定位写入必须携带当前手机坐标、`coordSystem: "WGS84"`、`accuracyMeters` 和 ISO 8601 `capturedAt`。Android 只在用户确认办理时请求前台精确 GPS，拒绝系统标记的模拟位置。Java 拒绝精度超过 50 米、过期或格式无效的坐标，并将样本转换为 BD-09 后与校方围栏比较。校园接口拒绝定位时，青途提示用户在今日校园 App 核对办理。
 
 Agent 的 `POST /api/v1/agent/chat` 支持多轮与单轮 `leave_action` 编排（响应采用 `no-store`，查询需本人授权时返回 `authorization_required: "CPDAILY"`）：
-- `DRAFT`：抽取假种、起止时间、原因、离校与目的地，按明确课表指代预填，支持会话内续写和取消草稿。请假在 `CpdailyScreen` 填写并经 Java 核对与明确确认。草稿响应不生成快捷选项，也不查询审批人。旧草稿字段 `reason_completed`、`phone`、`approver_id`、`approvers` 和 `cc_people` 已移除。
+- `DRAFT`：抽取假种、起止时间、原因、离校与目的地，按明确课表指代预填，支持会话内续写和取消草稿。Agent 将简短原因补足至至少 10 个字符，具体事由沿用用户提供的信息。正式表单提供同类随机措辞和「补全理由」，按至少 10 字及学校配置要求校验，用户可编辑后预览并明确确认。草稿响应不生成快捷选项，也不查询审批人。旧草稿字段 `reason_completed`、`phone`、`approver_id`、`approvers` 和 `cc_people` 已移除。
 - `REPORT`：读取本人待销假假条和校方围栏名称。用户在对话卡片确认后，由 Android 读取手机实时位置并提交。Agent 不生成定位值。
 - `RECORDS` / `CHECKIN`：查询本人最近假条审批进度或今日查寝待签任务汇总，并提供页面直达入口。

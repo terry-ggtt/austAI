@@ -216,13 +216,26 @@ class CpdailyServiceTest {
     }
 
     @Test
-    void withdrawAndReportEnforceOwnershipStatusAndGeofence() {
+    void withdrawRespectsSchoolProhibition() {
         service.login(user, new Login("synthetic-password"));
         response("leave/stu/detailOther", """
                 {"detail":{"id":"pending-1","userId":"synthetic-student","status":"1"},"condition":{"allowWithdraw":1}}
                 """);
+        assertFalse(service.detail(user, "pending-1").canWithdraw());
+        assertEquals("CPDAILY_NOT_WITHDRAWABLE", assertThrows(AuthFailure.class, () ->
+                service.withdraw(user, "pending-1", new WithdrawInput(true))).getMessage());
+        verify(api, never()).withdraw(any(), any());
+    }
+
+    @Test
+    void withdrawAndReportEnforceOwnershipStatusAndGeofence() {
+        service.login(user, new Login("synthetic-password"));
+        response("leave/stu/detailOther", """
+                {"detail":{"id":"pending-1","userId":"synthetic-student","status":"1"},"condition":{"allowWithdraw":0}}
+                """);
         when(api.withdraw(eq(session), any())).thenReturn(json.readTree("{\"id\":\"pending-1\"}"));
         assertEquals("WITHDRAWN", service.withdraw(user, "pending-1", new WithdrawInput(true)).get("status"));
+        verify(api).withdraw(session, Map.of("id", "pending-1", "type", 1, "operType", 1));
 
         response("leave/stu/listOther", """
                 {"totalSize":1,"rows":[{"id":"active-1","leaveType":"校内请假","status":"3","startTime":"12-07 14:00","endTime":"12-07 16:00","leaveReason":"合成原因至少十个字以上"}]}

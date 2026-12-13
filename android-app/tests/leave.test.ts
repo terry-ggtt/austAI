@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createApi } from '../src/api';
 import { chat, cpdailyLeaveDetail, integrations, restoreLeaveForm, type LeaveDraftAction } from '../src/contracts';
-import { formatLeaveDuration, leaveApproverId, selectLeaveType } from '../src/cpdailyPresentation';
+import { chooseLeaveReason, expandLeaveReason, formatLeaveDuration, leaveApproverId,
+  leaveReasonShortcuts, selectLeaveType } from '../src/cpdailyPresentation';
 
 test('keeps the selected school approver only while the approval flow still includes them', () => {
   const counselor = { id: 'counselor', name: '测试辅导员', role: '辅导员', counselor: true };
@@ -254,5 +255,22 @@ test('attachment JSON uses authenticated XHR and reports the actual bytes sent',
     assert.deepEqual(reported, [30, 100]);
   } finally {
     globalThis.XMLHttpRequest = original;
+  }
+});
+
+
+test('leave reasons vary within the selected category without repeating the existing suggestion', () => {
+  for (const { reasons } of leaveReasonShortcuts) {
+    assert.ok(new Set(reasons).size >= 4);
+    assert.ok(reasons.every(reason => Array.from(reason).length >= 10));
+    const result = chooseLeaveReason(reasons, reasons[0], 10);
+    assert.ok(result && reasons.some(reason => reason === result));
+    assert.notEqual(result, reasons[0]);
+    assert.equal(chooseLeaveReason(reasons, '', 300), undefined);
+  }
+  assert.deepEqual(expandLeaveReason('   '), []);
+  for (const reason of expandLeaveReason('牙疼')) {
+    assert.match(reason, /牙疼/);
+    assert.doesNotMatch(reason, /医生|医院|诊断/);
   }
 });

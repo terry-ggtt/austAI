@@ -301,8 +301,11 @@ public class CpdailyService {
         var status = value(detail, "status");
         var leaveType = data.path("leaveType");
         var row = leaveRow(detail);
-        boolean canWithdraw = "1".equals(status) && (!data.path("condition").isObject()
-                || data.path("condition").path("allowWithdraw").asInt(1) == 1);
+        var withdrawFlag = data.path("condition").path("allowWithdraw");
+        // The campus page shows the withdrawal action when allowWithdraw is false (0).
+        boolean canWithdraw = "1".equals(status)
+                && (withdrawFlag.isMissingNode() || withdrawFlag.isNull() || "0".equals(withdrawFlag.asText())
+                        || (withdrawFlag.isBoolean() && !withdrawFlag.asBoolean()));
         var reportRule = autoReport ? "AUTO" : switch (value(leaveType, "reportApply")) {
             case "0" -> "SELF";
             case "1" -> "APPROVAL";

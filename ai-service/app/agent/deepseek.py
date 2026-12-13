@@ -600,7 +600,14 @@ async def execute(name: str, args: Empty, state: State, context: Context) -> Cha
     cards = []
     if name in {"get_exam_schedule", "get_semesters", "get_unscheduled_lessons"}:
         answer, outcome = await academic_reads.run(name, args, campus, today, state["request"].question)
-        return reply(state, answer, outcome=outcome, composition="DATA_ONLY")
+        if outcome == "MATCHES":
+            title = {
+                "get_exam_schedule": "教务考试安排",
+                "get_semesters": "教务学期目录",
+                "get_unscheduled_lessons": "学期课程安排",
+            }[name]
+            cards = [CampusCard(kind="ACADEMIC_INFO", id=name, title=title, summary=answer)]
+        return reply(state, answer, campus_cards=cards, outcome=outcome, composition="DATA_ONLY")
     if name == "search_competitions":
         return await context.notices(args.question, competition=True)
     if name == "search_notices":

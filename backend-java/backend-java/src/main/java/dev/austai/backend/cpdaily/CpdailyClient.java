@@ -274,7 +274,12 @@ class CpdailyClient {
             }
             var data = parse(response);
             var code = data.path("code").asText("");
-            if (code.equals("0")) return data.path("datas");
+            var payload = data.path("datas");
+            var loggedIn = payload.path("WEC-HASLOGIN");
+            if (loggedIn.isBoolean() && !loggedIn.asBoolean()) {
+                throw new AuthFailure(409, "CPDAILY_SESSION_REQUIRED");
+            }
+            if (code.equals("0")) return payload;
             if (status == 200) {
                 throw switch (code) {
                     case "2210060000", "2210070006" -> new AuthFailure(404, "CPDAILY_RECORD_MISSING");

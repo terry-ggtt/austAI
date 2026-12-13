@@ -16,6 +16,8 @@
 - 2026-12-08 Agent `ac5190c` 已部署，新增请假草稿独立保留和加课草稿按组改名。JSON 与 SSE 烟测和公网鉴权探测通过。Android Beta 13（versionCode 16）已发布，公开下载校验通过，Beta 12 可发现更新。应用发布与回滚证据见 [Beta 发布记录](BETA_RELEASE.md#2026-12-08-beta-13-草稿与二课扫码)。
 - 2026-12-09 Android Beta 14（versionCode 17）已发布。Java 和 Agent 已部署，图片问答完整 JSON、加课选填项和请假审批人及定位链路已更新。线上健康和下载校验通过，真机和真实校园提交待验收。见 [发布记录](BETA_RELEASE.md#2026-12-09-beta-14-图片问答加课和请假表单)。
 
+- 2026-12-09 Android Beta 17（versionCode 20）已发布。考试聊天返回教务结果卡，短请假理由在草稿中自动补全，表单支持同类随机措辞。真实账号和真机安装待验收。见 [发布记录](BETA_RELEASE.md#2026-12-09-聊天考试与请假理由-agent-热修复)。
+
 ## 恢复与验收
 
 - 重构基准为 `e450f743536152b09a76f1a7405b2081d03ceaf1`。分支 `codex/austai-core-simplification` 位于独立 worktree，原工作区及嵌套 Java Git 工作区可继续使用。
