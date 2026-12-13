@@ -191,7 +191,7 @@ export function TimetableScreen({ api, signed, active, authorize, ask, open, cha
   const liveWeek = cache.current.get(cacheKey) ?? (read.state.type === 'ready' && read.state.data.cacheKey === cacheKey
     ? read.state.data.data : undefined);
   const denied = [sync.state, read.state].some(state => state.type === 'error'
-    && (state.kind === 'authentication' || state.kind === 'forbidden'));
+    && ['authentication', 'forbidden', 'binding', 'expired'].includes(state.kind ?? ''));
   const diskWeek = !denied && cached?.owner === owner && cached?.sync.term?.id === term?.id
     ? cached?.weeks.find(week => week.start === start) : undefined;
   const showCached = !!diskWeek && (!liveWeek || liveWeek.status === 'SYNC_STALE');
@@ -335,6 +335,7 @@ export function TimetableScreen({ api, signed, active, authorize, ask, open, cha
       {snapshot && (snapshot.status === 'FAILED' || snapshot.errorCode) && <Text style={s.warning}>{syncMessage(snapshot.errorCode ?? snapshot.status)}</Text>}
       {!!feedback && <Text accessibilityLiveRegion="polite" style={[styles.subtitle, { paddingHorizontal: 8 }]}>{feedback}</Text>}
       {sync.state.type === 'error' && <ReadError error={sync.state.message} retry={retryStatus} />}
+      {offline && !currentWeek && <StatusBox title="本周暂无本机课表缓存">联网查看该周课表后可离线使用。</StatusBox>}
       {!offline && term && !currentWeek && read.state.type !== 'error' && <StatusBox title={inProgress ? '正在逐周同步课表' : '读取教务课表'} busy />}
       {read.state.type === 'error' && <ReadError error={read.state.message} retry={retry} />}
       {(currentWeek || exams.length > 0) && <>

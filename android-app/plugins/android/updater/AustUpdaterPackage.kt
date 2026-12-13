@@ -12,6 +12,10 @@ import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.*
 import com.facebook.react.uimanager.ViewManager
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
@@ -69,39 +73,77 @@ class AustUpdater(private val context: ReactApplicationContext) : ReactContextBa
     context.emitDeviceEvent("AustUpdateProgress", progress)
   }
 
-  private fun download(url: URL, destination: File, size: Long, authorization: String, onProgress: (Long) -> Unit) {
+  private fun fetch(url: URL, part: File, first: Long, last: Long, size: Long, authorization: String,
+                    progress: (Long) -> Unit) {
+    val offset = first + part.length()
+    if (offset > last) return
     val connection = url.openConnection() as HttpsURLConnection
     try {
       connection.instanceFollowRedirects = false
       connection.connectTimeout = 10_000
-      connection.readTimeout = 15_000
+      connection.readTimeout = 20_000
       if (authorization.isNotEmpty()) connection.setRequestProperty("Authorization", authorization)
       connection.setRequestProperty("Accept-Encoding", "identity")
-      check(connection.responseCode == 200)
-      val deadline = SystemClock.elapsedRealtime() + 600_000
+      connection.setRequestProperty("Range", "bytes=$offset-$last")
+      check(connection.responseCode == 206 &&
+        connection.getHeaderField("Content-Range") == "bytes $offset-$last/$size")
       connection.inputStream.use { input ->
-        destination.outputStream().use { out ->
+        FileOutputStream(part, true).use { out ->
           val buffer = ByteArray(65536)
-          var written = 0L
-          var nextProgressAt = SystemClock.elapsedRealtime() + 200
-          while (true) {
-            val count = input.read(buffer)
-            if (count < 0) break
-            written += count
-            val now = SystemClock.elapsedRealtime()
-            check(written <= size && now < deadline)
+          var remaining = last - offset + 1
+          while (remaining > 0) {
+            val count = input.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
+            if (count < 0) throw IOException("Incomplete range")
             out.write(buffer, 0, count)
-            if (written == size || now >= nextProgressAt) {
-              onProgress(written)
-              nextProgressAt = now + 200
-            }
+            remaining -= count
+            progress(count.toLong())
           }
-          check(written == size)
         }
       }
     } finally {
       connection.disconnect()
     }
+  }
+
+  // Each digest has its own partial files. Resume only at a verified range boundary.
+  private fun download(url: URL, destination: File, size: Long, authorization: String, onProgress: (Long) -> Unit) {
+    val count = if (size < 4_000_000) 1 else 4
+    val parts = List(count) { File(destination.parentFile, "${url.path.substringAfterLast('/')}.part$it") }
+    parts.forEachIndexed { i, part ->
+      if (part.length() > size * (i + 1) / count - size * i / count) check(part.delete())
+    }
+    var written = parts.sumOf { it.length() }
+    var next = 0L
+    fun progress(delta: Long) = synchronized(parts) {
+      written += delta
+      val now = SystemClock.elapsedRealtime()
+      if (written == size || now >= next) {
+        onProgress(written)
+        next = now + 200
+      }
+    }
+    progress(0)
+    val pool = Executors.newFixedThreadPool(count)
+    try {
+      val tasks = parts.mapIndexed { i, part -> Callable {
+        for (attempt in 0..2) {
+          try {
+            fetch(url, part, size * i / count, size * (i + 1) / count - 1, size, authorization, ::progress)
+            break
+          } catch (e: IOException) {
+            if (attempt == 2) throw e
+            Thread.sleep(500L * (attempt + 1))
+          }
+        }
+      } }
+      pool.invokeAll(tasks).forEach { it.get() }
+    } finally {
+      pool.shutdownNow()
+    }
+    destination.outputStream().use { output ->
+      parts.forEach { part -> part.inputStream().use { it.copyTo(output, 65536) } }
+    }
+    parts.forEach { it.delete() }
   }
 
   /** Open the installer only after the length, digest, version and signing identity are verified. */

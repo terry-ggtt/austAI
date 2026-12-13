@@ -12,7 +12,12 @@ import { ACTIVITY_REFRESH, useRetainedRead } from './useRetainedRead';
 import { activityBrowseKey, emptyActivityFilters } from './activityPresentation';
 import type { RetainedReadCache } from './retainedReadCache';
 
+import { useSnapshot } from './useSnapshot';
+import type { AcademicCache } from './academicCache';
+import { timetable } from './contracts';
+
 type Props = {
+  cache?: AcademicCache; restoring?: boolean; cachedExams?: boolean;
   api: CampusApi; keyboard?: boolean; refreshVersion?: number; active: boolean; signed: boolean; ask: () => void; list: () => void; open: (id: number) => void;
   campusScope: unknown; activityRevision: number;
   activityCache: RetainedReadCache<Awaited<ReturnType<CampusApi['browseActivities']>>>;
@@ -31,7 +36,7 @@ function formatHeaderDate(day: string) {
 }
 
 /** Read the current timetable, activity page and public notices through their existing campus APIs. */
-export function HomeScreen({ api, keyboard, campusScope, activityRevision, activityCache, refreshVersion, active, signed, ask, list, open, schedule, second, rooms, account, services, plan, leave, checkin, courseDetail, activityDetail, officialExams, manualExams, openExams, refreshExams }: Props) {
+export function HomeScreen({ cache, restoring, cachedExams, api, keyboard, campusScope, activityRevision, activityCache, refreshVersion, active, signed, ask, list, open, schedule, second, rooms, account, services, plan, leave, checkin, courseDetail, activityDetail, officialExams, manualExams, openExams, refreshExams }: Props) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!active) return;
@@ -63,7 +68,8 @@ export function HomeScreen({ api, keyboard, campusScope, activityRevision, activ
   const readNotices = useCallback((signal: AbortSignal) => api.notices({ collegeId: null, keyword: '' }, 0, 3, signal), [api]);
   const notices = useRetainedRead(active, 'home-notices', readNotices, ACTIVITY_REFRESH, api);
   const readCourses = useCallback((signal: AbortSignal) => api.timetable(day, day, undefined, signal), [api, day]);
-  const today = useRetainedRead(active && signed, `${day}:${refreshVersion ?? 0}`, readCourses, ACTIVITY_REFRESH, campusScope);
+  const today = useSnapshot(cache, 'today-' + day, timetable,
+    useRetainedRead(active && signed, `${day}:${refreshVersion ?? 0}`, readCourses, ACTIVITY_REFRESH, campusScope));
   const readActivities = useCallback((signal: AbortSignal) =>
     api.browseActivities({ ...emptyActivityFilters, page: 1, category: '', status: 'ELIGIBLE' }, signal), [api]);
   const secondFeed = useRetainedRead(active && signed, activityBrowseKey(activityRevision, 'ELIGIBLE', 1, emptyActivityFilters),
@@ -117,7 +123,7 @@ export function HomeScreen({ api, keyboard, campusScope, activityRevision, activ
         <IconButton name="person-outline" label={signed ? '我的账号' : '登录'} onPress={account} testID="home-account" />
       </View>
 
-      {(today.refreshError || secondFeed.refreshError || notices.refreshError) && <Text style={styles.subtitle}
+      {((!today.cached && today.refreshError) || secondFeed.refreshError || notices.refreshError) && <Text style={styles.subtitle}
         accessibilityLiveRegion="polite">部分内容刷新失败，保留上次结果。下拉可重试。</Text>}
       {/* Today's Agenda Section */}
       <MotionSurface active={active} style={s.section} testID="home-today">
@@ -129,7 +135,8 @@ export function HomeScreen({ api, keyboard, campusScope, activityRevision, activ
           </View>
           <SectionAction label="完整课表" open={schedule} />
         </View>
-        {!signed ? <HomeState icon="calendar-outline" title="登录后查看今日课程"
+        {(today.cached || cachedExams) && <Text style={styles.subtitle}>部分课程或考试来自本机缓存</Text>}
+        {restoring ? <HomeState title="正在恢复登录" busy /> : !signed ? <HomeState icon="calendar-outline" title="登录后查看今日课程"
           detail="连接教务账号，自动同步本学期课表。" onPress={account} action="前往登录" />
           : today.state.type === 'loading' ? <HomeState title="正在读取今日课程" busy />
           : today.state.type === 'error' ? <ReadError error={today.state.message} retry={today.retry} />

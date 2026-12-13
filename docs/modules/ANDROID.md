@@ -10,7 +10,10 @@
 - [ChatScreen](../../android-app/src/ChatScreen.tsx) 把图片准备为不超过 3 MiB 的 JPEG，并保留原图预览。加课草稿按组使用 [CourseClarifyModal](../../android-app/src/CourseClarifyModal.tsx) 的结构化字段，精确补时间时携带草稿修订号与稳定组 ID。请假聊天卡只展示摘要和打开/取消草稿，实际字段、学校预检及确认集中于 [CpdailyScreen](../../android-app/src/CpdailyScreen.tsx)。
 - [CourseBatchCard](../../android-app/src/CourseBatchCard.tsx) 按组分行显示星期、节次、时间、周次、地点、教师和实际日期，并标出待补字段与冲突。点击待补提示或「选择节次/时间」「弹出修改」可唤起 [CourseClarifyModal](../../android-app/src/CourseClarifyModal.tsx) 底部弹窗按组选择节次预设、周次单双周或课程信息。确认调用 Java 后回读本学期课表，核验课次和来源并定位到首课周。聊天附件使用 Expo ImagePicker 和原生上传进度。
 - [ChatScreen](../../android-app/src/ChatScreen.tsx) 在收到澄清响应或加课缺项时自动弹出 [CourseClarifyModal](../../android-app/src/CourseClarifyModal.tsx) 底部面板：候选卡右侧采用无对勾「选择 ›」胶囊避免已选中误解，底部内置可直接编辑并手动点击「发送」的内联输入框（不会因点击切换而自动发消息），节次预设与钟点胶囊改为选中/填入后由用户点击确认发送。关闭面板后保留输入框上方的「弹出选项面板」按钮与快捷回复项。
-- 应用会话通过 Java 重验后从 SecureStore 恢复同一个聊天 ID，恢复会话时不在欢迎页展示草稿横幅，右上角对话选项中的「查找加课草稿」可取回待办。开启新对话生成另一 ID，登出清除本地会话记录。设备本地保存的是会话信息和聊天 ID。
+- 应用会话通过 Java 重验后从 SecureStore 恢复同一个聊天 ID，恢复会话时不在欢迎页展示草稿横幅，右上角对话选项中的「查找加课草稿」可取回待办。开启新对话生成另一 ID，登出清除本地会话记录。公开网关启动不再经过试用账号页，自动检查更新延后 3 秒。覆盖安装后沿用有效的应用会话，授权失效时仍需登录。
+- [academicCache](../../android-app/src/academicCache.ts) 与 [useSnapshot](../../android-app/src/useSnapshot.ts) 按网关和账号隔离保存今日课表、学期目录、考试和已读成绩，最多 20 条，最长 14 天。启动重验超过 1.2 秒或遇到网络故障时，仅最近 24 小时验证过的账号可进入只读缓存页。完整周课表沿用 TimetableCache。退出时清除学业缓存。
+- 空教室支持日期滚轮和双节筛选，两节均未排课才匹配。AI 请假草稿默认附上预览时取得的位置，审批人从当前候选中匹配该账号在本机记住的选择。公告无正文及附件时在应用内加载学校 HTTPS 原文。
+- 更新器按版本与摘要保存下载分片，支持四路 Range 请求和断点续传，安装前仍校验大小、摘要、包名、版本和签名。
 - [GradeCenter](../../android-app/src/GradeCenter.tsx)从「我的成绩」或聊天导航进入，先读汇总，再读所选学期，支持课程名搜索及成绩/绩点排序。
 - [TimetableScreen](../../android-app/src/TimetableScreen.tsx)、[timetableGrid](../../android-app/src/timetableGrid.ts) 及 [ManualCourse](../../android-app/src/ManualCourse.tsx)：周表固定在可用高度内，横向拖动切周，列表可上下滚动。七日课表对跨节次课程（如 `18:00–21:00` 覆盖第 9 节与第 10–11 节，或第 1–4 节覆盖上午两段）填充全部重叠节次行；手动加课采用分区表单、星期胶囊、12 节次及半天/全天预设下拉弹窗、周次步进与每周/单双周切换。
 - [ActivitiesScreen](../../android-app/src/ActivitiesScreen.tsx) 与 [activityPresentation.ts](../../android-app/src/activityPresentation.ts)：活动列表保留校区、活动状态筛选和学时标签。详情用两行显示活动时段和报名时段。[enrollment.ts](../../android-app/src/enrollment.ts) 在本人报名列表中匹配活动 ID 后读取参与详情。完整列表中缺席才显示未报名，缺页或请求失败时等待核实。报名与取消申请共用一个操作位，二者继续使用明确确认。`ACKNOWLEDGED` 表示平台受理，重新查到本人报名记录后才出现取消入口。我的报名将可折叠的成绩单和报名记录分别显示。
@@ -38,7 +41,7 @@ V1.3 的课程生命周期、二课筛选、授权交互和验证见 [交付与�
 
 形象展厅和聊天空状态复用透明学伴立绘及原生点击动效。六款形象 ID 与本地保存键沿用旧版。二课官方门户继续使用自己的 WebView。
 
-全局视觉由 `src/ui.tsx` 与 `src/campusUi.tsx` 提供暖白纸感色板（`#F7F7F4`）、细边卡片、`SegmentedTabs` 分段切换器与 `InfoRow` 键值行。`src/personaCatalog.ts` 与 `src/personas.tsx` 提供 6 款本地持久化（`SecureStore`）的高清透明 AI 学伴（软萌系「星奈」、卡通萌宠「芝士柴」、高级极光智核「AURA」、女性向清朗学长「陆星河」、男性向温柔学姐「林知夏」、科技潮玩「NOVA」），`PersonaPickerModal.tsx` 提供实时预览展厅，可从聊天页顶栏「切换形象」、首页浮窗长按或个人工作台装扮卡片随时切换。`src/AiCharacter.tsx` 结合高清立绘、SVG 主题光环、呼吸浮动及 `idle / happy / thinking / speaking / alert` 情绪徽章，并在减少动态效果或后台时自动静止。
+全局视觉由 `src/ui.tsx` 与 `src/campusUi.tsx` 提供暖白纸感色板（`#F7F7F4`）、细边卡片、`SegmentedTabs` 分段切换器与 `InfoRow` 键值行。`src/personaCatalog.ts` 与 `src/personas.tsx` 提供 6 款本地持久化（`SecureStore`）的高清透明 AI 学伴（软萌系「星奈」、卡通萌宠「芝士柴」、高级极光智核「AURA」、清朗学长「陆星河」、温柔学姐「林知夏」、科技潮玩「NOVA」），`PersonaPickerModal.tsx` 提供实时预览展厅，可从聊天页顶栏「切换形象」、首页浮窗长按或个人工作台装扮卡片随时切换。`src/AiCharacter.tsx` 结合高清立绘、SVG 主题光环、呼吸浮动及 `idle / happy / thinking / speaking / alert` 情绪徽章，并在减少动态效果或后台时自动静止。
 
 二课推荐/全部活动使用分段切换器与单行横向学时种类筛选，单层卡片消除嵌套边框；选择种类重置分页。我的报名和成绩单入口仍独立，网页按钮位于标题栏右上角。
 

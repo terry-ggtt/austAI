@@ -1,3 +1,4 @@
+import { WebView } from 'react-native-webview';
 import { useCallback } from 'react';
 import { Alert, Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { CampusApi } from './api';
@@ -25,12 +26,21 @@ export function DetailScreen({ api, id, back }: { api: CampusApi; id: number; ba
   const load = useCallback((signal: AbortSignal) => api.detail(id, signal), [api, id]);
   const { state, retry } = useRemote(true, load);
   const result = state.type === 'ready' ? state.data : null;
+  const original = result && !result.content?.trim() && !result.attachments.length
+    ? externalUrl(result.sourceUrl, true) : null;
   return <View style={styles.root} testID="detail-screen">
     <View style={s.top}>
       <IconButton name="arrow-back" label="返回" testID="detail-back" onPress={back} />
       <Text style={s.topTitle} accessibilityRole="header">公告正文</Text>
     </View>
-    <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+    {original?.startsWith('https://') ? <>
+      <WebView key={original} source={{ uri: original }} javaScriptEnabled={false} allowFileAccess={false}
+        thirdPartyCookiesEnabled={false} mixedContentMode="never" originWhitelist={['*']}
+        onShouldStartLoadWithRequest={({ url }) => url.startsWith('https://') && !!externalUrl(url, true)}
+        startInLoadingState renderLoading={() => <StatusBox title="正在读取学校原文" busy />}
+        renderError={() => <StatusBox title="学校网页暂时无法访问" action={{ title: '重试', run: retry }} />} />
+      <Button title="用浏览器打开学校原文" icon="open-outline" onPress={() => { void openLink(original, true); }} />
+    </> : <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
       {state.type === 'loading' && <StatusBox title="正在读取公告详情" busy />}
       {state.type === 'error' && <StatusBox title="未能获取公告" action={{ title: '重试', run: retry }}>{state.message}</StatusBox>}
       {result && <>
@@ -63,7 +73,7 @@ export function DetailScreen({ api, id, back }: { api: CampusApi; id: number; ba
           ))}
         </>}
       </>}
-    </ScrollView>
+    </ScrollView>}
     {result && <View style={s.bottom}>
       <Button title="打开官网原文" icon="open-outline" testID="open-official" onPress={() => { void openLink(result.sourceUrl, true); }} />
     </View>}

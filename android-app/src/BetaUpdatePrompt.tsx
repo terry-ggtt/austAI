@@ -35,7 +35,7 @@ export function BetaUpdatePrompt({ api, currentVersion, manualCheck }: {
       setMetadata(null);
       setMessage('');
     }
-    void api.latestBetaUpdate(currentVersion, controller.signal).then(update => {
+    const check = () => void api.latestBetaUpdate(currentVersion, controller.signal).then(update => {
       if (controller.signal.aborted) return;
       setMetadata(update);
       if (update) { setMessage(''); setVisible(true); }
@@ -43,7 +43,9 @@ export function BetaUpdatePrompt({ api, currentVersion, manualCheck }: {
     }).catch(error => {
       if (manual && !controller.signal.aborted) setMessage(errorMessage(error) || '暂时无法检查更新。');
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
+    const timer = manual ? undefined : setTimeout(check, 3000);
+    if (manual) check();
+    return () => { clearTimeout(timer); controller.abort(); };
   }, [api, currentVersion, manualCheck]);
 
   useEffect(() => {

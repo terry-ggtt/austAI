@@ -1,3 +1,6 @@
+import { gradeOverview, semesterGrades } from './contracts';
+import type { AcademicCache } from './academicCache';
+import { useSnapshot } from './useSnapshot';
 import { Fragment, useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Line, Path } from 'react-native-svg';
@@ -78,17 +81,19 @@ function GradeTrend({ years, onSelect }: { years: GradeOverview['years']; onSele
 }
 
 /** Opens the official cumulative overview, then loads the student's selected semester. */
-export function GradeCenter({ api, scope, currentId, project, active = true, onScrollActivity }: {
-  api: CampusApi; scope: unknown; currentId?: string | null; project?: string; active?: boolean; onScrollActivity?: () => void;
+export function GradeCenter({ api, cache, offline = false, scope, currentId, project, active = true, onScrollActivity }: {
+  api: CampusApi; cache?: AcademicCache; offline?: boolean; scope: unknown; currentId?: string | null; project?: string; active?: boolean; onScrollActivity?: () => void;
 }) {
   const [semester, setSemester] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<'default' | 'score' | 'gp'>('default');
   const [selectedGrade, setSelected] = useState<GradeRow | null>(null);
   const loadOverview = useCallback((signal: AbortSignal) => api.gradeOverview(signal, project), [api, project]);
-  const overview = useRetainedRead(active, 'overview', loadOverview, GRADE_REFRESH, scope, undefined, DIRECTORY_REFRESH);
+  const overview = useSnapshot(cache, JSON.stringify(['overview', project]), gradeOverview,
+    useRetainedRead(active && !offline, 'overview', loadOverview, GRADE_REFRESH, scope, undefined, DIRECTORY_REFRESH), offline);
   const load = useCallback((signal: AbortSignal) => api.semesterGrades(semester!, signal, project), [api, semester, project]);
-  const term = useRetainedRead(active && semester != null, semester ?? '', load, GRADE_REFRESH, scope, undefined, DIRECTORY_REFRESH);
+  const term = useSnapshot(cache, semester ? JSON.stringify(['grades', project, semester]) : '', semesterGrades,
+    useRetainedRead(active && !offline && semester != null, semester ?? '', load, GRADE_REFRESH, scope, undefined, DIRECTORY_REFRESH), offline);
   const selected = selectedGrade && term.state.type === 'ready' ? term.state.data.courses.find(row =>
     row.ordinal === selectedGrade.ordinal && row.code === selectedGrade.code && row.name === selectedGrade.name) : undefined;
   const data = overview.state.type === 'ready' ? overview.state.data : null;
@@ -120,16 +125,16 @@ export function GradeCenter({ api, scope, currentId, project, active = true, onS
     showsVerticalScrollIndicator={false}>
     <View style={[c.row, { paddingTop: 8 }]}>{semester && <IconButton label={selected ? "返回学期成绩" : "返回成绩总览"} name="arrow-back" onPress={close} />}
       <Text style={[styles.sectionTitle, c.grow]}>{selected ? '课程成绩' : semester ? '学期成绩' : '我的成绩'}</Text>
-      <IconButton name="refresh" label="刷新成绩" tone="ghost" disabled={showing.refreshing} onPress={showing.retry} />
+      {!offline && <IconButton name="refresh" label="刷新成绩" tone="ghost" disabled={showing.refreshing} onPress={showing.retry} />}
     </View>
     {showing.refreshing && showing.state.type === 'ready' && <Text style={styles.subtitle}>正在更新成绩…</Text>}
-    {showing.refreshError && <Text style={styles.subtitle}>刷新失败，仍显示上次读取的成绩。</Text>}
+    {showing.refreshError && <Text style={styles.subtitle}>{showing.cached ? '本机缓存 · 以教务最新成绩为准' : '刷新失败，仍显示上次读取的成绩。'}</Text>}
     {!semester && <>
       {overview.state.type === 'loading' && <StatusBox title="正在读取教务成绩" busy />}
-      {overview.state.type === 'error' && <ReadError error={overview.state.message} retry={overview.retry} />}
+      {overview.state.type === 'error' && (offline ? <StatusBox title={overview.state.message} /> : <ReadError error={overview.state.message} retry={overview.retry} />)}
       {data && <>
         <Panel>
-          <Text style={c.eyebrow}>学业总览 · 教务核验</Text>
+          <Text style={c.eyebrow}>学业总览 · {overview.cached ? '本机缓存' : '教务核验'}</Text>
           <View style={s.kpiGrid}>
             <View style={s.kpiItem}>
               <Text style={s.kpiLabel}>平均绩点</Text>
@@ -175,7 +180,7 @@ export function GradeCenter({ api, scope, currentId, project, active = true, onS
     </Panel>}
     {semester && <>
       {term.state.type === 'loading' && <StatusBox title="正在读取学期成绩" busy />}
-      {term.state.type === 'error' && <ReadError error={term.state.message} retry={term.retry} />}
+      {term.state.type === 'error' && (offline ? <StatusBox title={term.state.message} /> : <ReadError error={term.state.message} retry={term.retry} />)}
       {term.state.type === 'ready' && !selected && <Panel>
         <View style={c.row}>
           <Field style={{ flex: 1 }} value={search} onChangeText={text => { setVisibleRows(20); setSearch(text); }}

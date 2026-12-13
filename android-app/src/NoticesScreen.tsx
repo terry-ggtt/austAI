@@ -53,7 +53,7 @@ function CollegePicker({ api, visible, current, close, apply }: {
 /** Search, scope and page the Java announcement feed while keeping NO_SOURCE distinct. */
 export function NoticesScreen({ api, open }: { api: CampusApi; open: (id: number) => void }) {
   const [college, setCollege] = useState<College | null>(null);
-  const [all, setAll] = useState(false);
+  const [all, setAll] = useState(true);
   const [input, setInput] = useState('');
   const [filters, setFilters] = useState<Filters>({ collegeId: null, keyword: '' });
   const [revision, setRevision] = useState(0);

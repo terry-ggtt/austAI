@@ -10,7 +10,11 @@ import { AssistantCourseHistory } from './src/AssistantCourseHistory';
 import { z } from 'zod';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BackHandler, Keyboard, KeyboardAvoidingView, StyleSheet, Text, View } from 'react-native';
+import { AcademicCache, recentVerification } from './src/academicCache';
+import { useSnapshot } from './src/useSnapshot';
+import { examSchedule, semesters } from './src/contracts';
+import { Chip, Panel, c } from './src/campusUi';
+import { AppState, BackHandler, ScrollView, Keyboard, KeyboardAvoidingView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { createApi, errorMessage, type CampusApi } from './src/api';
 import { HomeAiAssistant } from './src/HomeAiAssistant';
@@ -25,7 +29,6 @@ import type { CampusCard, CourseOccurrence, LeaveAction, LeaveDraftAction, Leave
 import { canEnroll } from './src/activityPresentation';
 import { CampusCardDetail, CampusServices, ClassroomBrowser, ClassroomDirectory, TrainingCourse, TrainingPlan } from './src/CampusBrowse';
 import { DetailScreen } from './src/DetailScreen';
-import { GatewaySignIn } from './src/GatewaySignIn';
 import { BetaUpdatePrompt } from './src/BetaUpdatePrompt';
 import { HomeScreen } from './src/HomeScreen';
 import { AppError, connectionUrls } from './src/network';
@@ -66,7 +69,7 @@ function initialize() {
       usbJava: process.env.EXPO_PUBLIC_USB_JAVA_URL,
       usbAgent: process.env.EXPO_PUBLIC_USB_AGENT_URL,
     });
-    return profile === 'production' ? { endpoints } as const : { api: createApi(endpoints) } as const;
+    return { api: createApi(endpoints) } as const;
   } catch (error) {
     return { message: errorMessage(error) } as const;
   }
@@ -75,23 +78,21 @@ function initialize() {
 /** Resolves gateway transport and wraps the campus navigation in keyboard avoidance and safe areas. */
 export default function App() {
   const [connection] = useState(initialize);
-  const [signedIn, setSignedIn] = useState<CampusApi | null>(null);
   const [manualCheck, setManualCheck] = useState(0);
   const beta = Constants.expoConfig?.extra?.connectionProfile === 'beta';
   const currentVersion = Constants.expoConfig?.android?.versionCode;
-  const api = 'api' in connection ? connection.api : signedIn;
+  const api = connection.api;
   return <SafeAreaProvider>
     <MotionProvider><PersonaProvider>
     <StatusBar style="dark" />
     <KeyboardAvoidingView style={styles.root} behavior="padding">
     <SafeAreaView style={styles.root}>
-      {'message' in connection ? <>
+      {!api ? <>
         <Heading title="AUST AI" subtitle="校园智能助手" />
         <View style={styles.content}><StatusBox title="未连接校园服务">{connection.message}</StatusBox></View>
-      </> : api ? <CampusShell api={api} checkForUpdate={beta ? () => setManualCheck(value => value + 1) : undefined} />
-        : connection.endpoints && <GatewaySignIn endpoints={connection.endpoints} onSignIn={setSignedIn} />}
-      {beta && signedIn && currentVersion != null &&
-        <BetaUpdatePrompt api={signedIn} currentVersion={currentVersion} manualCheck={manualCheck} />}
+      </> : <CampusShell api={api} checkForUpdate={beta ? () => setManualCheck(value => value + 1) : undefined} />}
+      {beta && api && currentVersion != null &&
+        <BetaUpdatePrompt api={api} currentVersion={currentVersion} manualCheck={manualCheck} />}
       <PersonaPickerModal />
     </SafeAreaView>
     </KeyboardAvoidingView>
@@ -111,7 +112,12 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
   const [offlineOwner, setOfflineOwner] = useState<string>();
   const [restoreAttempt, setRestoreAttempt] = useState(0);
   const timetableCache = useMemo(() => new TimetableCache(SecureStore, api.sessionStorageKey + '.timetable'), [api]);
-  const exams = useExams(api.sessionStorageKey, session?.user.id);
+  const ownerId = session?.user.id ?? offlineOwner;
+  const academicKey = api.sessionStorageKey + '.academic';
+  const cache = useMemo(() => ownerId ? new AcademicCache(SecureStore, academicKey, ownerId) : undefined, [academicKey, ownerId]);
+  const [offlineTab, setOfflineTab] = useState<'schedule' | 'grades' | 'exams'>('schedule');
+  const restoring = useRef<AbortController | null>(null);
+  const exams = useExams(api.sessionStorageKey, ownerId);
   const [restoredChat, setRestoredChat] = useState(false);
   const leaveForm = useRef<{ chatId: string; snapshot: LeaveFormSnapshot } | undefined>(undefined);
   const leaveCompletionRequest = useRef<AbortController | null>(null);
@@ -154,21 +160,23 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
   const showExams = !!access && !masked && (tab === 'home' || tab === 'exams');
   const academicPage = showExams || (!!access && !masked && tab === 'grades');
   const loadSemesters = useCallback((signal: AbortSignal) => api.semesters(project, signal), [api, project]);
-  const semesterCatalog = useRetainedRead(academicPage, project ?? '', loadSemesters, DIRECTORY_REFRESH, campusScope);
+  const semesterCatalog = useSnapshot(cache, JSON.stringify(['catalog', project]), semesters,
+    useRetainedRead(academicPage, project ?? '', loadSemesters, DIRECTORY_REFRESH, campusScope), !!offlineOwner);
   const catalog = semesterCatalog.state.type === 'ready' ? semesterCatalog.state.data : undefined;
   const semester = catalog?.currentSemesterId;
   const loadExams = useCallback((signal: AbortSignal, manual: boolean) =>
     api.examSchedule(semester!, project, manual, signal), [api, project, semester]);
-  const officialExams = useRetainedRead(showExams && !!semester, JSON.stringify([project, semester]),
-    loadExams, ACTIVITY_REFRESH, campusScope);
+  const officialExams = useSnapshot(cache, semester ? JSON.stringify(['exams', project, semester]) : '', examSchedule,
+    useRetainedRead(showExams && !!semester && !semesterCatalog.cached, JSON.stringify([project, semester]),
+      loadExams, ACTIVITY_REFRESH, campusScope), !!offlineOwner);
   const examState = officialExams.state;
   const retryCatalog = semesterCatalog.retry;
   useEffect(() => {
     if (examState.type === 'error' && examState.kind === 'selection') retryCatalog();
   }, [examState, retryCatalog]);
   const refreshExams = () => {
-    if (!semester) retryCatalog();
-    if (semester) officialExams.retry();
+    if (!semester || semesterCatalog.cached) retryCatalog();
+    else officialExams.retry();
   };
   const activityCache = useMemo(() => new RetainedReadCache<Awaited<ReturnType<CampusApi['browseActivities']>>>(), [campusScope]);
   const campusBinding = useRetainedRead(!!session && !masked && (tab === 'activities' || tab === 'account'),
@@ -177,13 +185,32 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
   /** Restores the app session against Java independently of school authorization. */
   useEffect(() => {
     const controller = new AbortController();
+    restoring.current = controller;
+    let slow: ReturnType<typeof setTimeout> | undefined;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const reconnect = () => {
+      if (!controller.signal.aborted && AppState.currentState === 'active') setRestoreAttempt(value => value + 1);
+    };
+    const foreground = AppState.addEventListener('change', state => {
+      if (retryTimer && state === 'active') reconnect();
+    });
     async function restore() {
       let cached: z.infer<typeof savedSession> | undefined;
       try {
         const value = await SecureStore.getItemAsync(api.sessionStorageKey);
-        if (!value || controller.signal.aborted) return;
+        if (controller.signal.aborted) return;
+        if (!value) { setOfflineOwner(undefined); return; }
         cached = savedSession.parse(JSON.parse(value));
         api.setSession(cached.accessToken);
+        const localOwner = cached.ownerId;
+        if (localOwner && recentVerification(cached.verifiedAt)) {
+          slow = setTimeout(() => {
+            if (controller.signal.aborted) return;
+            timetableCache.activate(localOwner);
+            setOfflineOwner(localOwner);
+            setChecked(true);
+          }, 1200);
+        }
         const owner = await api.me(controller.signal);
         if (controller.signal.aborted) return;
         timetableCache.activate(owner.id);
@@ -192,34 +219,41 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
         setSession({ ...cached, chatId: cached.chatId ?? newConversationId(), user: owner, verifiedAt: Date.now() });
       } catch (error) {
         if (!controller.signal.aborted) {
+          clearTimeout(slow);
           api.setSession(null);
           if (error instanceof AppError && ['authentication', 'forbidden'].includes(error.kind)) {
             setOfflineOwner(undefined);
+            await SecureStore.deleteItemAsync(academicKey).catch(() => {});
             await timetableCache.clear().catch(() => {});
             await SecureStore.deleteItemAsync(api.sessionStorageKey).catch(() => {});
-          } else if (error instanceof AppError && ['network', 'timeout'].includes(error.kind)
-            && cached?.ownerId && cached.verifiedAt && Date.now() >= cached.verifiedAt
-            && Date.now() - cached.verifiedAt < 86_400_000) {
+          } else if (error instanceof AppError && ['network', 'timeout', 'server'].includes(error.kind)
+            && cached?.ownerId && recentVerification(cached.verifiedAt)) {
             timetableCache.activate(cached.ownerId);
-            if (await timetableCache.read(cached.ownerId) && !controller.signal.aborted) setOfflineOwner(cached.ownerId);
-            else if (!controller.signal.aborted) setOfflineOwner(undefined);
+            setOfflineOwner(cached.ownerId);
+            retryTimer = setTimeout(reconnect, Math.min(60_000, 5000 * 2 ** Math.min(restoreAttempt, 4)));
           } else {
             setOfflineOwner(undefined);
           }
         }
       } finally {
+        clearTimeout(slow);
         if (!controller.signal.aborted) setChecked(true);
       }
     }
     void restore();
-    return () => controller.abort();
-  }, [api, timetableCache, restoreAttempt]);
+    return () => {
+      clearTimeout(slow);
+      clearTimeout(retryTimer);
+      foreground.remove();
+      controller.abort();
+    };
+  }, [api, academicKey, timetableCache, restoreAttempt]);
 
   /** Persist the current chat ID alongside its verified application token. */
   useEffect(() => {
     if (!session) return;
     const { accessToken, chatId } = session;
-    void SecureStore.setItemAsync(api.sessionStorageKey, JSON.stringify({ accessToken, chatId })).catch(() => {});
+    void SecureStore.setItemAsync(api.sessionStorageKey, JSON.stringify({ accessToken, chatId, ownerId: session.user.id, verifiedAt: session.verifiedAt })).catch(() => {});
   }, [api, session]);
 
   const push = (route: Overlay) => {
@@ -262,6 +296,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
     if (next) {
       const sameSession = session?.user.id === next.user.id && session.accessToken === next.accessToken;
       if ((session?.user.id ?? offlineOwner) && (session?.user.id ?? offlineOwner) !== next.user.id) {
+        void cache?.clear();
         void timetableCache.clear().catch(() => {});
       }
       timetableCache.activate(next.user.id);
@@ -286,8 +321,11 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
 
   /** Clears private UI, removes the device token and returns to the academic login gate. */
   function clearSession() {
+    restoring.current?.abort();
+    void cache?.clear();
     ++attempt.current; api.setSession(null); setSession(null); setAuth(null); setResume(undefined);
     setOfflineOwner(undefined);
+    setOfflineTab('schedule');
     void timetableCache.clear().catch(() => {});
     setLastActivity(undefined);
     leaveForm.current = undefined;
@@ -346,21 +384,35 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
   }, []);
 
   if (checked && offlineOwner && !session) return <View style={styles.root}>
-    <View style={{ padding: 12 }}>
-      <StatusBox title="离线课表" action={{ title: '重新连接', run: () => setRestoreAttempt(value => value + 1) }}>
-        显示上次保存在此设备的课表。
+    <View style={{ padding: 12, gap: 8 }}>
+      <StatusBox title="正在显示本机缓存" action={{ title: '重新连接', run: () => setRestoreAttempt(value => value + 1) }}>
+        网络较慢或暂时不可用，请联网核对最新安排。
       </StatusBox>
-      <IconButton name="log-out-outline" label="退出并清除课表" onPress={clearSession} />
+      <View style={c.row}>
+        {(['schedule', 'exams', 'grades'] as const).map(id => <Chip key={id} selected={offlineTab === id}
+          text={{ schedule: '课表', exams: '考试', grades: '成绩' }[id]} onPress={() => setOfflineTab(id)} />)}
+        <IconButton name="log-out-outline" label="退出并清除学业缓存" onPress={clearSession} />
+      </View>
     </View>
-    <TimetableScreen key={bindingRevision} api={api} active signed offline cache={timetableCache} changed={() => {}} owner={offlineOwner}
-      exams={[]} authorize={() => {}} open={() => {}} />
+    {offlineTab === 'schedule' ? <TimetableScreen api={api} active signed offline cache={timetableCache} changed={() => {}} owner={offlineOwner}
+      exams={exams.rows} authorize={() => {}} open={() => {}} />
+      : offlineTab === 'grades' ? <GradeCenter offline api={api} cache={cache} scope={campusScope} currentId={semester} />
+      : <ScrollView contentContainerStyle={styles.content}>
+        <Text style={styles.sectionTitle}>教务考试</Text>
+        {examState.type === 'ready' ? examState.data.tasks.length ? examState.data.tasks.map(task =>
+          <Panel key={task.examTaskId}><Text style={c.label}>{task.courseName}</Text>
+            <Text style={styles.subtitle}>{task.date}　{task.timeStart}–{task.timeEnd}　{task.placeName}</Text></Panel>)
+          : <StatusBox title="上次同步时本学期暂无考试" /> : <StatusBox title="暂无可显示的教务考试缓存" />}
+        {exams.rows.map(item => <Panel key={item.id}><Text style={c.label}>个人提醒 · {item.name}</Text>
+          <Text style={styles.subtitle}>{item.day}　{item.start}–{item.end}　{item.room}</Text></Panel>)}
+      </ScrollView>}
   </View>;
 
   return <>
-    <View style={masked ? s.hidden : styles.root} importantForAccessibility={masked ? 'no-hide-descendants' : 'auto'}>
+    <View pointerEvents={checked ? 'auto' : 'none'} style={masked && checked ? s.hidden : styles.root} importantForAccessibility={masked ? 'no-hide-descendants' : 'auto'}>
       <View key={revision} style={styles.root}>
-        <MotionSurface active={tab === 'home' && !masked} style={tab === 'home' ? styles.root : s.hidden}>
-          <HomeScreen keyboard={keyboardVisible} api={api} campusScope={campusScope} activityRevision={activityRevision} activityCache={activityCache} refreshVersion={courseChange?.revision} signed={!!session} active={tab === 'home' && !masked}
+        <MotionSurface active={tab === 'home' && (!checked || !masked)} style={tab === 'home' ? styles.root : s.hidden}>
+          <HomeScreen cache={cache} restoring={!checked} cachedExams={officialExams.cached} keyboard={keyboardVisible} api={api} campusScope={campusScope} activityRevision={activityRevision} activityCache={activityCache} refreshVersion={courseChange?.revision} signed={!!session} active={tab === 'home' && (!checked || !masked)}
             ask={() => navigate('chat')} list={() => push({ kind: 'notices' })} open={id => push({ kind: 'notice', id })}
             schedule={() => navigate('schedule')} second={() => navigate('activities')} rooms={() => push({ kind: 'rooms' })}
             services={() => push({ kind: 'services' })} plan={() => push({ kind: 'plan' })}
@@ -404,13 +456,13 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
             pickProject={id => { if (access) setAcademicProject({ access, id }); }} exams={exams} onEditorVisibility={setAssistantSuppressed} signed={!!session} active={tab === 'exams' && !masked} authorize={() => authorize('ACADEMIC')} />
         </MotionSurface>}
         {visited.has('grades') && <MotionSurface active={tab === 'grades' && !masked} style={tab === 'grades' ? styles.root : s.hidden}>
-          {session ? <GradeCenter key={JSON.stringify([project, bindingRevision])} api={api} scope={campusScope} project={project} currentId={catalog?.currentSemesterId} active={tab === 'grades' && !masked} /> : <>
+          {session ? <GradeCenter cache={cache} key={JSON.stringify([project, bindingRevision])} api={api} scope={campusScope} project={project} currentId={catalog?.currentSemesterId} active={tab === 'grades' && !masked} /> : <>
             <Heading title="我的成绩" /><View style={styles.content}><StatusBox title="登录后查看成绩"
               action={{ title: '前往登录', run: () => authorize('ACADEMIC') }} /></View>
           </>}
         </MotionSurface>}
         {visited.has('account') && <MotionSurface active={tab === 'account' && !masked} style={tab === 'account' ? styles.root : s.hidden}>
-          <AccountScreen api={api} scope={campusScope} binding={campusBinding} onAuthorizationChanged={() => setBindingRevision(value => value + 1)}
+          <AccountScreen api={api} scope={campusScope} binding={campusBinding} onAuthorizationChanged={() => { void cache?.clear(); void timetableCache.clear(); if (ownerId) timetableCache.activate(ownerId); setBindingRevision(value => value + 1); }}
             checkForUpdate={checkForUpdate} session={session} active={tab === 'account' && !masked} authorize={authorize}
             onLogout={clearSession} openGrades={() => navigate('grades')} openExams={() => navigate('exams')} openTimetable={() => navigate('schedule')}
             openSecond={() => { setMyActivitiesRequest(value => value + 1); navigate('activities'); }} openLeave={() => push({ kind: 'cpdaily', section: 'leave' })} openCheckin={() => push({ kind: 'cpdaily', section: 'checkin' })} openAssistant={() => push({ kind: 'assistant-history' })} />
@@ -437,7 +489,6 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
         </View>
       </View>}
     </View>
-    {!checked && <View style={styles.content}><StatusBox title="正在检查登录状态" busy /></View>}
     {credential && <PlatformLogin key={credential} api={api} platform={credential} identity={session?.user.studentId}
       academicLogin={finishAuthorization} secondLogin={finishAuthorization} cpdailyLogin={finishAuthorization}
       back={auth ? () => setAuth(null) : undefined} guest={!auth && !session ? () => setGuest(true) : undefined} />}
@@ -450,7 +501,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
     {current?.kind === 'second-portal' && <SecondClassPortal api={api} back={back} authorize={() => { back(); authorizeSecond(); }} />}
     {current?.kind === 'second-qr-scanner' && <SecondClassQrScanner back={back} openPortal={() => setStack(previous =>
       previous.at(-1)?.kind === 'second-qr-scanner' ? [...previous.slice(0, -1), { kind: 'second-portal' }] : previous)} />}
-    {current?.kind === 'cpdaily' && <CpdailyScreen key={current.section + ':' + (session?.user.id ?? 'guest')} section={current.section} entry={current.action} api={api} signed={!!session} studentId={session?.user.studentId}
+    {current?.kind === 'cpdaily' && <CpdailyScreen key={current.section + ':' + (session?.user.id ?? 'guest')} owner={session?.user.id} section={current.section} entry={current.action} api={api} signed={!!session} studentId={session?.user.studentId}
       savedForm={leaveForm.current?.chatId === chatId ? leaveForm.current?.snapshot : undefined}
       onDraftFormChange={rememberLeaveForm} onDraftSubmitted={submittedLeave}
       authorize={() => authorize(session ? 'CPDAILY' : 'ACADEMIC')} back={back} />}

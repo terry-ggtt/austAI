@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Alert, AppState, Image, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
 import * as ImagePicker from 'expo-image-picker';
 import { type CampusApi, errorMessage } from './api';
 import { prepareUploadImage } from './uploadImage';
@@ -79,8 +80,8 @@ function Result<T>({ resource, reconnect, children }: {
   return children(state.data);
 }
 
-export function CpdailyScreen({ api, section, entry, signed, studentId, authorize, back, savedForm, onDraftFormChange, onDraftSubmitted }: {
-  api: CampusApi; section: CpdailySection; entry?: LeaveAction; signed: boolean; studentId?: string;
+export function CpdailyScreen({ api, section, entry, signed, owner, studentId, authorize, back, savedForm, onDraftFormChange, onDraftSubmitted }: {
+  api: CampusApi; section: CpdailySection; entry?: LeaveAction; signed: boolean; owner?: string; studentId?: string;
   authorize: () => void; back: () => void;
   savedForm?: LeaveFormSnapshot;
   onDraftFormChange?: (snapshot: LeaveFormSnapshot) => void;
@@ -118,7 +119,7 @@ export function CpdailyScreen({ api, section, entry, signed, studentId, authoriz
         { text: '取消', style: 'cancel' }, { text: '打开今日校园', onPress: () => void openCpdailyApp() },
       ])} /> : signed && !login && <Chip text="授权管理" onPress={() => setLogin(true)} />}
     </View>
-    {fullForm ? <Apply api={api} reconnect={reconnect} form={form} update={update} intent={route.intent}
+    {fullForm ? <Apply aiDraft={entry?.kind === 'DRAFT'} preferenceKey={owner ? api.sessionStorageKey + '.approver.' + owner : undefined} api={api} reconnect={reconnect} form={form} update={update} intent={route.intent}
       complete={receipt => {
         if (entry?.kind === 'DRAFT') onDraftSubmitted?.(entry);
         setForm(restoreLeaveForm());
@@ -460,7 +461,8 @@ const leaveClock = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
 
-function Apply({ api, reconnect, form, update, intent, complete, records }: PageProps & {
+function Apply({ aiDraft, preferenceKey, api, reconnect, form, update, intent, complete, records }: PageProps & {
+  aiDraft: boolean; preferenceKey?: string;
   form: LeaveForm; update: (patch: Partial<LeaveForm>) => void; intent?: LeaveDraftAction['leave_type'];
   complete: (receipt: Receipt) => void; records: () => void;
 }) {
@@ -477,7 +479,16 @@ function Apply({ api, reconnect, form, update, intent, complete, records }: Page
   const [preview, setPreview] = useState<Awaited<ReturnType<CampusApi['cpdailyLeavePreview']>> | null>(null);
   const [approverChoice, setApproverChoice] = useState<{ key: string; id: string }>();
   const [agreed, setAgreed] = useState(false);
-  const [includePosition, setIncludePosition] = useState(false);
+  const [includePosition, setIncludePosition] = useState(aiDraft);
+  const [remembered, setRemembered] = useState('');
+  useEffect(() => {
+    if (!aiDraft || !preferenceKey) return;
+    let active = true;
+    void SecureStore.getItemAsync(preferenceKey).then(id => {
+      if (active && id) setRemembered(id);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [aiDraft, preferenceKey]);
   const [unknown, setUnknown] = useState(false);
   const [official, setOfficial] = useState(false);
   const today = campusDay();
@@ -515,10 +526,16 @@ function Apply({ api, reconnect, form, update, intent, complete, records }: Page
   const approvals = useCampusRead(canLoadApprovers, loadApprovers, false);
   const flow = canLoadApprovers && approvals.state.type === 'ready' && approvals.state.data.key === approvalKey
     ? approvals.state.data.flow : undefined;
-  const preferredApprover = approverChoice?.key === approvalKey ? approverChoice.id : '';
+  const preferredApprover = approverChoice?.key === approvalKey ? approverChoice.id : remembered;
   const chosenFlow = preview ?? flow;
   const approver = chosenFlow ? leaveApproverId(chosenFlow, preferredApprover) : '';
-  const chooseApprover = (id: string) => setApproverChoice({ key: approvalKey, id });
+  const chooseApprover = (id: string, manual = false) => {
+    setApproverChoice({ key: approvalKey, id });
+    if (manual && preferenceKey) {
+      setRemembered(id);
+      void SecureStore.setItemAsync(preferenceKey, id).catch(() => {});
+    }
+  };
   const attachments = form.attachments ?? [];
   const maxAttachments = Math.min(selected?.maxAttachments ?? 4, policy?.maxAttachments ?? 4);
   const ccPeople = form.cc ?? [];
@@ -636,7 +653,10 @@ function Apply({ api, reconnect, form, update, intent, complete, records }: Page
     setPhase('submit');
     void run(async signal => {
       const receipt = await api.cpdailyLeaveConfirm(preview.id, approver, signal, agreed);
-      if (!signal.aborted) complete(receipt);
+      if (!signal.aborted) {
+        if (preferenceKey) void SecureStore.setItemAsync(preferenceKey, approver).catch(() => {});
+        complete(receipt);
+      }
     }, error => {
       if (error instanceof AppError && (['timeout', 'network', 'response'].includes(error.kind)
           || error.code === 'CPDAILY_WRITE_UNKNOWN' || error.kind === 'server' && !error.code)) {
@@ -678,7 +698,7 @@ function Apply({ api, reconnect, form, update, intent, complete, records }: Page
             {!approver && <Text style={styles.subtitle}>审批名单已更新，请重新选择。</Text>}
             <View style={s.wrapRow}>{preview.approvers.map(person => <Chip key={person.id}
               text={[person.name, person.role].filter(Boolean).join(' · ')}
-              selected={approver === person.id} onPress={() => { if (!busyLocked) chooseApprover(person.id); }} />)}</View>
+              selected={approver === person.id} onPress={() => { if (!busyLocked) chooseApprover(person.id, true); }} />)}</View>
           </>}
         {!!preview.disclaimer && <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: agreed, disabled: busyLocked }}
           onPress={() => setAgreed(current => !current)} disabled={busyLocked} style={s.agreeRow}>
@@ -799,7 +819,7 @@ function Apply({ api, reconnect, form, update, intent, complete, records }: Page
             </Text> : flow.approvers.length > 1 ? <View style={s.wrapRow}>
               {flow.approvers.map(person => <Chip key={person.id}
                 text={[person.name, person.role].filter(Boolean).join(' · ')}
-                selected={approver === person.id} onPress={() => { if (!busyLocked) chooseApprover(person.id); }} />)}
+                selected={approver === person.id} onPress={() => { if (!busyLocked) chooseApprover(person.id, true); }} />)}
             </View> : <StatusBox title="学校未返回审批人" action={{ title: '重新读取', run: approvals.retry }} />}
           </> : approvals.state.type === 'error' ? <StatusBox title="无法读取学校审批人"
             action={approvals.state.kind === 'binding' ? { title: '去授权', run: reconnect } : { title: '重试', run: approvals.retry }}>

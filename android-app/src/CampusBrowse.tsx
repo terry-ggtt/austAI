@@ -1,7 +1,9 @@
 import { useCallback, useState, type ReactNode } from 'react';
 import { FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { freePair } from './classroomPeriods';
+import { TimePickerModal } from './CalendarField';
 import type { CampusApi } from './api';
-import { c, campusDay, Chip, Field, LinkCard, Panel, ReadError, shiftDay, sourceTime, useCampusRead, validDay } from './campusUi';
+import { c, campusDay, Chip, Field, LinkCard, Panel, ReadError, shiftDay, sourceTime, useCampusRead } from './campusUi';
 import type { CampusCard, DailyClassroom, PlanGroup, PlanSection } from './contracts';
 import { openLink } from './DetailScreen';
 import { Button, colors, Icon, IconButton, StatusBox, styles } from './ui';
@@ -86,7 +88,7 @@ export function ClassroomBrowser({ api, building, back }: Props & { building: Bu
   const [floor, setFloor] = useState<string | null>(null);
   const [unit, setUnit] = useState<number | null>(null);
   const [minimum, setMinimum] = useState('');
-  const [specifiedDay, setSpecifiedDay] = useState(day);
+  const [pickingDate, setPickingDate] = useState(false);
   const load = useCallback((signal: AbortSignal) => api.classrooms(building.id, day, signal), [api, building.id, day]);
   const remote = useCampusRead(true, load);
   const data = remote.state.type === 'ready' ? remote.state.data : null;
@@ -96,12 +98,12 @@ export function ClassroomBrowser({ api, building, back }: Props & { building: Bu
     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   const filtered = allRooms.filter(row => (!floor || row.room.floor === floor)
     && (!minimum || (row.room.capacity != null && row.room.capacity >= Number(minimum)))
-    && (!unit || row.freeUnits.some(slot => slot.unit === unit)));
+    && (!unit || freePair(row, unit)));
 
-  /** Updates the day and its editable control together. */
+  /** Reset pagination on a new date. */
   function changeDay(next: string) {
     setDay(next);
-    setSpecifiedDay(next);
+    setPickingDate(false);
     setShowAllRooms(false);
   }
 
@@ -114,6 +116,7 @@ export function ClassroomBrowser({ api, building, back }: Props & { building: Bu
         <Text style={rooms.roomMeta}>{[building.campus, floorLabel(item.room.floor),
           item.room.capacity != null ? `${item.room.capacity} 座` : null].filter(Boolean).join(' · ')}</Text>
       </View>
+      {unit && <Text style={rooms.freePair}>第 {unit}-{unit + 1} 节均未排课</Text>}
       <ClassroomGrid slots={slots} current={unit} />
     </Panel>;
   }
@@ -127,11 +130,30 @@ export function ClassroomBrowser({ api, building, back }: Props & { building: Bu
         title={showAllRooms ? '收起其余教室' : `查看剩余 ${filtered.length - 3} 间教室`}
         onPress={() => setShowAllRooms(value => !value)} /> : null}
       ListHeaderComponent={<View style={c.column}>
+        <Panel>
+          <Pressable accessibilityRole="button" accessibilityLabel="选择查询日期" style={rooms.dateButton} onPress={() => setPickingDate(true)}>
+            <Icon name="calendar-outline" size={21} color={colors.forest} />
+            <Text style={[c.label, c.grow]}>查询日期　{day}</Text>
+            <Icon name="chevron-down" size={16} color={colors.forest} />
+          </Pressable>
+          <View style={c.row}>
+            {['今天', '明天', '后天'].map((label, offset) => {
+              const date = shiftDay(campusDay(), offset);
+              return <Chip key={date} text={label} selected={day === date} onPress={() => changeDay(date)} />;
+            })}
+          </View>
+          <Text style={c.label}>未排课节次</Text>
+          <View style={c.row}>
+            {[null, 1, 3, 5, 7, 9, 11].map(first =>
+              <Chip key={first ?? 'all'} text={first ? first + '-' + (first + 1) : '全部'} selected={unit === first}
+                onPress={() => { setUnit(first); setShowAllRooms(false); }} />)}
+          </View>
+        </Panel>
         <ClassroomLegend />
         <Pressable accessibilityRole="button" accessibilityState={{ expanded: showFilters }} testID="classroom-filters"
           style={rooms.filterToggle} onPress={() => setShowFilters(value => !value)}>
           <Icon name="options-outline" size={18} color={colors.forest} />
-          <Text style={[c.label, c.grow]}>按楼层、节次与容量筛选</Text>
+          <Text style={[c.label, c.grow]}>楼层与容量筛选</Text>
           <Icon name={showFilters ? 'chevron-up' : 'chevron-down'} size={16} color={colors.muted} />
         </Pressable>
         {showFilters && <Panel>
@@ -139,30 +161,22 @@ export function ClassroomBrowser({ api, building, back }: Props & { building: Bu
           <View style={c.row}><Chip text="全部" selected={floor == null} onPress={() => { setFloor(null); setShowAllRooms(false); }} />
             {floors.map(value => <Chip key={value} text={floorLabel(value)} selected={floor === value} onPress={() => { setFloor(value); setShowAllRooms(false); }} />)}
           </View>
-          <Text style={c.label}>未排课节次</Text>
-          <View style={c.row}><Chip text="全部" selected={unit == null} onPress={() => { setUnit(null); setShowAllRooms(false); }} />
-            {Array.from({ length: 12 }, (_, index) => index + 1).map(value =>
-              <Chip key={value} text={value + '节'} selected={unit === value} onPress={() => { setUnit(value); setShowAllRooms(false); }} />)}
-          </View>
           <Field accessibilityLabel="最低容量" placeholder="最低容量（人数）" keyboardType="number-pad"
             value={minimum} maxLength={4} onChangeText={value => { setMinimum(value.replace(/[^0-9]/g, '')); setShowAllRooms(false); }} />
-          <View style={c.row}>
-            <Field style={c.grow} accessibilityLabel="指定日期" value={specifiedDay} placeholder="YYYY-MM-DD"
-              maxLength={10} onChangeText={setSpecifiedDay} />
-            <Button title="查询日期" quiet disabled={!validDay(specifiedDay)} onPress={() => changeDay(specifiedDay)} />
-          </View>
         </Panel>}
         {remote.state.type === 'error' && <ReadError error={remote.state.message} retry={remote.retry} />}
         {(remote.state.type === 'loading' || remote.state.type === 'ready' && !result) &&
           <StatusBox title="正在读取教室排课" busy />}
         {result && <>
-          <Text style={styles.subtitle}>教务排课状态 · 开放情况以现场为准{sourceTime(result.queriedAt) ? ' · 查询于 ' + sourceTime(result.queriedAt) : ''}</Text>
+          <Text style={styles.subtitle}>符合条件 {filtered.length} 间 · 开放情况以现场为准{sourceTime(result.queriedAt) ? ' · 查询于 ' + sourceTime(result.queriedAt) : ''}</Text>
           {result.dataStatus === 'EMPTY' ? <StatusBox title="教务未返回当天教室记录" />
             : !result.semanticsVerified ? <StatusBox title="部分排课状态暂无法核实" />
               : !filtered.length ? <StatusBox title="未找到符合筛选条件的教室" /> : null}
         </>}
       </View>}
     />
+    {pickingDate && <TimePickerModal kind="date" value={day} fallback={campusDay()}
+      onClose={() => setPickingDate(false)} onApply={changeDay} />}
     <View style={rooms.dates}>
       <IconButton label="前一天" name="chevron-back" onPress={() => changeDay(shiftDay(day, -1))} />
       <Text style={c.label} testID="classroom-query-date">{day === campusDay() ? '今天' : day}</Text>
@@ -187,6 +201,9 @@ const rooms = StyleSheet.create({
     flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 46, paddingHorizontal: 14,
     borderRadius: 16, backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line,
   },
+  freePair: { color: colors.forest, fontWeight: '700', fontSize: 13 },
+  dateButton: { flexDirection: 'row', gap: 10, alignItems: 'center', minHeight: 48, paddingHorizontal: 14,
+    backgroundColor: colors.soft, borderRadius: 14 },
   dates: {
     borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.line, backgroundColor: colors.white,
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 20, paddingVertical: 8,

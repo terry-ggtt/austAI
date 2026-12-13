@@ -217,7 +217,7 @@ export function AccountScreen({
         {checkForUpdate && <Chip text="检查更新" onPress={checkForUpdate} />}
       </View>
       {settings && <Panel><Text style={styles.subtitle}>{settings === 'privacy'
-        ? '教务、第二课堂和今日校园授权分别由服务端按当前会话安全隔离。设备仅保存在本机恢复应用会话所需的令牌。'
+        ? '教务、第二课堂和今日校园授权分别由服务端按当前会话安全隔离。本机加密保存登录会话、近期课表、考试、已读成绩和上次选择的审批人。退出时清除会话和学业查询缓存，个人考试提醒与审批人偏好按账号保留。'
         : `青途 ${Constants.expoConfig?.version} · 非学校官方校园智能助手`}</Text></Panel>}
       {error && <StatusBox title="账号操作未完成">{error}</StatusBox>}
       {busy && <StatusBox title="正在更新授权" busy />}
