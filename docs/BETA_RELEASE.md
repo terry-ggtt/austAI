@@ -281,3 +281,12 @@ Java 按今日校园的字段语义处理待审批假条，`condition.allowWithd
 Agent 回滚快照位于 `/opt/aust-ai/backups/cutover-agent-exams-870A1t7a`，已校验数据库备份位于 `/opt/aust-ai/backups/aust-ai-20261210T043321Z-ZDjfoAZ6`。
 
 Android Beta 17（`2.1.0-beta.17`，`versionCode 20`）已完成备案签名并切换 OTA。包名为 `dev.austai.campus`，包含四种 ABI，大小为 105,065,449 字节，SHA-256 为 `ee58addbc181d59555923ed815b6015bd9e232c287f25692a3978374b97d5693`。公网新旧 APK 均支持分段下载。Beta 17 完整断点续传下载的 SHA-256 与签名包一致。更新客户端验证 Beta 16 可发现 Beta 17，Beta 17 不重复提示。上一版清单保存在 `/opt/aust-ai/backups/ota-beta17-id0YVx9f/latest.json`。实体设备安装待验收。[Beta 17 安装包](https://43.143.94.32/updates/beta/qingtu-20-ee58addbc181d59555923ed815b6015bd9e232c287f25692a3978374b97d5693.apk)
+
+### 2026-12-12 青途 Beta 18
+
+- [实现提交 7fc90f8](https://github.com/terry-ggtt/austAI/commit/7fc90f85a2266b96f69e0615a469d21abbf12bea) 已包含 Beta 17 的线上修复。版本 `2.1.0-beta.18`，versionCode 21，沿用 `dev.austai.campus` 和备案证书。聊天处理日期改口、倒序指代、操作咨询和拒绝请求。移动端更新聊天输入、课程、考试、成绩和请假等界面。
+- 生产仅切换 Agent。镜像 `sha256:16e000811d5b3e328827ec3fe549c464a67eb05b949eb8d31bcf7624c9bfa8be`，容器内 Python 源码与发布仓库一致。原有 Java、网关、数据库、Redis 和证书挑战服务实例均保留。JSON 与 SSE 检查通过，公网学院接口 200，匿名对话 401。
+- [签名 APK](https://43.143.94.32/updates/beta/qingtu-21-e0cb46f433e9e339bd66d13728188a0414669287066af66caa69171fe2bf4d48.apk) 共 105,081,833 字节。v2 签名有效，公网完整下载 SHA-256 为 `e0cb46f433e9e339bd66d13728188a0414669287066af66caa69171fe2bf4d48`，与本地一致。新旧包 Range 均为 206。使用 App 的版本判断逻辑和实际清单验证 Beta 17 会发现更新、Beta 18 无重复提示。
+- 服务器回滚点均在 `/opt/aust-ai/backups/`，包括数据库备份 `aust-ai-20261213T014504Z-ahSIJgWj`、Agent 配置 `cutover-agent-hDREMW7B` 和上一版清单 `ota-hnd1e5B9/latest.json`。
+- Agent 最终离线回归 452 通过、5 项 Redis 跳过、17 项在线测试未选择。Android 类型检查通过，95 项测试通过，1 项联网契约跳过。未验收真机安装、真实登录或校园写入。
+- 本轮使用 [常规发布脚本](RELEASE_WORKFLOW.md) 的 `agent` 和 `ota` 命令。自动递增下一版本和拒绝重复发布已在隔离模拟中验证。

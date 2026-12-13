@@ -1,8 +1,10 @@
 # 当前状态与恢复点
 
-最后核验：2026-12-09。生产发布记录维护在 [BETA_RELEASE](BETA_RELEASE.md)，前序本地记录可在审计基准的同名文件查询。
+最后核验：2026-12-12。生产发布记录维护在 [BETA_RELEASE](BETA_RELEASE.md)，前序本地记录可在审计基准的同名文件查询。
 
 ## 当前实现
+
+- 已发布 Beta 18（版本码 21），Agent 与 App 对应提交 `7fc90f8`。回滚点及下载校验见 [发布记录](BETA_RELEASE.md#2026-12-12-青途-beta-18)。下一轮常规 Agent 和 Android 发布使用 [Release-Beta.ps1](RELEASE_WORKFLOW.md)。
 
 - 教务登录与个人会话通过 Java 验证。课表、成绩、绩点、考试和空教室继续使用本人授权及教务目录。`backend-java/backend-java` 仍是 Maven 工程。
 - Agent 对明确的今日、明日和整周课表直接调用 Java。其他请求支持结构化规划及有界回退，文本与图片在配置 Redis 时共享模型日配额。
