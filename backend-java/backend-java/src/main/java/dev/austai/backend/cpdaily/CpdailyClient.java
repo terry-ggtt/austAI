@@ -40,7 +40,7 @@ class CpdailyClient {
             + "EjcLLiyAS09mVOzhAQco84E/lM24T7rRTVID7LIgWPewyN8Nd5vzHET4Q3qTthoL8n82BwC1iXuVQIDAQAB";
     private static final Pattern LT = Pattern.compile("(?:^|&)_2lBepC=([a-zA-Z0-9]+)(?:&|$)");
     private static final Duration TIMEOUT = Duration.ofSeconds(6);
-    private static final Duration QR_POLL_TIMEOUT = Duration.ofSeconds(4);
+    private static final Duration QR_POLL_TIMEOUT = Duration.ofSeconds(32);
     private final ObjectMapper json;
 
     CpdailyClient(ObjectMapper json) {
@@ -169,8 +169,10 @@ class CpdailyClient {
                 .POST(HttpRequest.BodyPublishers.ofString("{}")).build();
         try {
             var resp = challenge.session().http().send(req, HttpResponse.BodyHandlers.ofString());
-            var data = parse(resp).path("data");
-            return new QrPollResult(data.path("status").asInt(1), data.path("redirectUrl").asText(""));
+            var root = parse(resp);
+            if (root.path("errCode").asInt(0) != 0) throw new AuthFailure(502, "CPDAILY_LOGIN_UNAVAILABLE");
+            var data = root.path("data");
+            return new QrPollResult(data.path("status").asInt(-1), data.path("redirectUrl").asText(""));
         } catch (java.net.http.HttpTimeoutException timeout) {
             // Comet long-poll holds open when no status change occurred yet.
             return new QrPollResult(1, "");

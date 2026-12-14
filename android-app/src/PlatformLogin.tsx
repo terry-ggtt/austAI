@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Image, NativeModules, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { watchCpdailyQr } from './cpdailyQr';
+import { Alert, AppState, Image, NativeModules, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { CampusApi } from './api';
 import { errorMessage } from './api';
 import { c, Field, Panel, SegmentedTabs, StatusBadge } from './campusUi';
@@ -26,7 +27,11 @@ export function CpdailyAuthPanel({ api, studentId, onConnected }: {
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [qr, setQr] = useState<{ qrId: string; imageBase64: string; status: 'WAITING' | 'SCANNED' | 'EXPIRED' } | null>(null);
+  const [qr, setQr] = useState<Awaited<ReturnType<CampusApi['cpdailyStartQr']>> | null>(null);
+  const [qrStatus, setQrStatus] = useState<'WAITING' | 'SCANNED' | 'EXPIRED' | 'FAILED'>('WAITING');
+  const watcher = useRef<ReturnType<typeof watchCpdailyQr> | null>(null);
+  const connected = useRef(onConnected);
+  useEffect(() => { connected.current = onConnected; }, [onConnected]);
   const [qrLoading, setQrLoading] = useState(false);
   const request = useRef<AbortController | null>(null);
 
@@ -51,7 +56,10 @@ export function CpdailyAuthPanel({ api, studentId, onConnected }: {
   }
 
   async function startQr() {
-    request.current?.abort();
+    if (request.current) return;
+    watcher.current?.dispose();
+    setQr(null);
+    setQrStatus('WAITING');
     const controller = new AbortController();
     request.current = controller;
     setQrLoading(true);
@@ -59,7 +67,7 @@ export function CpdailyAuthPanel({ api, studentId, onConnected }: {
     try {
       const started = await api.cpdailyStartQr(controller.signal);
       if (!controller.signal.aborted) {
-        setQr({ qrId: started.qrId, imageBase64: started.imageBase64, status: 'WAITING' });
+        setQr(started);
       }
     } catch (issue) {
       if (!controller.signal.aborted) setError(errorMessage(issue));
@@ -69,30 +77,23 @@ export function CpdailyAuthPanel({ api, studentId, onConnected }: {
   }
 
   useEffect(() => {
-    if (mode !== 'qr') return;
-    if (!qr) { void startQr(); return; }
-    if (qr.status === 'EXPIRED') return;
-    let active = true;
-    const controller = new AbortController();
-    const timer = setTimeout(async () => {
-      try {
-        const res = await api.cpdailyPollQr(qr.qrId, controller.signal);
-        if (!active || controller.signal.aborted) return;
-        if (res.connected || res.status === 'CONNECTED') {
-          onConnected();
-        } else if (res.status === 'EXPIRED') {
-          setQr(prev => prev ? { ...prev, status: 'EXPIRED' } : null);
-        } else if (res.status === 'SCANNED' && qr.status !== 'SCANNED') {
-          setQr(prev => prev ? { ...prev, status: 'SCANNED' } : null);
-        } else {
-          setQr(prev => prev ? { ...prev } : null);
-        }
-      } catch (issue) {
-        if (active && !controller.signal.aborted) setError(errorMessage(issue));
-      }
-    }, 2200);
-    return () => { active = false; controller.abort(); clearTimeout(timer); };
-  }, [mode, qr, api, onConnected]);
+    if (mode !== 'qr' || !qr) return;
+    const poll = watchCpdailyQr(api, qr.qrId, status => {
+      setError('');
+      if (status === 'CONNECTED') { connected.current(); return; }
+      setQrStatus(previous => previous === 'SCANNED' && status === 'WAITING' ? previous : status);
+    }, (issue, retrying) => {
+      if (!retrying) setQrStatus('FAILED');
+      setError(retrying ? '暂时无法查询，正在自动重试，请勿刷新二维码。' : errorMessage(issue));
+    });
+    watcher.current = poll;
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') void poll.check();
+      else poll.pause();
+    });
+    if (!AppState.currentState || AppState.currentState === 'active') void poll.check();
+    return () => { subscription.remove(); poll.dispose(); watcher.current = null; };
+  }, [mode, qr, api]);
 
   return <Panel>
     <SegmentedTabs
@@ -101,7 +102,12 @@ export function CpdailyAuthPanel({ api, studentId, onConnected }: {
         { id: 'qr', label: 'App 扫码免密' },
       ]}
       value={mode}
-      onChange={next => { setError(''); setMode(next); }}
+      onChange={next => {
+        if (next === mode || busy || qrLoading) return;
+        setError('');
+        setMode(next);
+        if (next === 'qr' && !qr) void startQr();
+      }}
     />
 
     <View style={s.badgeRow}>
@@ -134,17 +140,21 @@ export function CpdailyAuthPanel({ api, studentId, onConnected }: {
       <View style={s.qrBox}>
         {qrLoading ? <StatusBox title="正在获取今日校园官方二维码…" busy />
           : qr ? <>
-            <Image source={{ uri: `data:image/png;base64,${qr.imageBase64}` }} style={s.qrImage} accessibilityLabel="今日校园登录二维码" />
+            {qrStatus === 'WAITING' && <Image source={{ uri: `data:image/png;base64,${qr.imageBase64}` }}
+              resizeMode="contain" style={s.qrImage} accessibilityLabel="今日校园登录二维码" />}
             <StatusBadge
-              text={qr.status === 'SCANNED' ? '已扫码 · 请在手机今日校园点击确认登录' : qr.status === 'EXPIRED' ? '二维码已过期' : '等待今日校园 App 扫码'}
-              warning={qr.status === 'EXPIRED'}
+              text={{ WAITING: '等待今日校园 App 扫码', SCANNED: '已扫码 · 请在今日校园确认登录',
+                EXPIRED: '二维码已过期，请重新生成', FAILED: '扫码授权未完成' }[qrStatus]}
+              warning={qrStatus === 'EXPIRED' || qrStatus === 'FAILED'}
             />
-            <Text style={s.hintText}>可使用另一台设备或截图后打开「今日校园 App → 扫一扫」识别授权（必须使用当前本人学号扫码）。</Text>
+            {qrStatus === 'WAITING' && <Text style={s.hintText}>截图后打开今日校园，用「扫一扫」从相册识别。请用本人账号确认登录，再返回青途，期间请勿刷新二维码。</Text>}
+            {(qrStatus === 'WAITING' || qrStatus === 'SCANNED') && <Button title="我已确认，查询结果"
+              onPress={() => { void watcher.current?.check(); }} />}
           </> : <Text style={s.hintText}>点击下方按钮生成扫码凭证</Text>}
       </View>
       {!!error && <StatusBox title="扫码授权提示">{error}</StatusBox>}
       <View style={c.row}>
-        <Button title={qr?.status === 'EXPIRED' ? '重新生成二维码' : '刷新二维码'} quiet disabled={qrLoading}
+        <Button title={!qr || qrStatus === 'EXPIRED' || qrStatus === 'FAILED' ? '重新生成二维码' : '换一张二维码'} quiet disabled={qrLoading}
           onPress={() => { void startQr(); }} />
         <Button title="打开今日校园 App" quiet onPress={() => { void launchOfficialCpdaily(); }} />
       </View>
@@ -254,5 +264,5 @@ const s = StyleSheet.create({
   shieldIcon: { width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   shieldText: { flex: 1, fontSize: 12, lineHeight: 17, color: colors.forest, fontWeight: '600' },
   qrBox: { alignItems: 'center', gap: 10, paddingVertical: 8 },
-  qrImage: { width: 188, height: 188, borderRadius: 14, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.white },
+  qrImage: { width: 224, height: 224, maxWidth: '100%', backgroundColor: colors.white },
 });

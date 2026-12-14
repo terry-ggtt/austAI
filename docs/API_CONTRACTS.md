@@ -137,7 +137,7 @@ Java 路由前缀 `/api/v1/cpdaily`，全部使用本人青途应用会话。今
 |方法|后缀|行为|
 |---|---|---|
 |GET / POST / DELETE|`/session`|读取授权状态、密码授权或清除当前用户的今日校园授权|
-|POST|`/session/qrcode`、`/session/qrcode/{qrId}`|发起今日校园官方二维码会话并轮询扫码确认，核验本人学号后绑定会话|
+|POST|`/session/qrcode`、`/session/qrcode/{qrId}`|Java 在发码后独立监听今日校园扫码结果，最长 2 分钟，校方可提前判定失效。客户端回到前台沿用原 qrId 查询。仅在本人学号核验通过且原青途会话查询当前码时绑定，换码后旧码失效|
 |GET|`/leaves?page=1`|每页 20 条假条，继续分页以学校总数为准|
 |GET|`/leaves/unreported`|本人审批已通过待销假的假条列表和校方围栏名称|
 |GET|`/leaves/{id}`|假条状态、是否离校、目的地、抄送人、是否可撤回、销假提示和校方围栏。扩展 `reportRule`、`submittedAt`、`actualPeriod`、`approvalTimeline`、`applyLocation`、`disclaimer`、`dormitory`。仅当校方状态为已批准或已完成且校方返回有效 `needApproval` 时，以假条 ID 和该字段生成官方转发页 `shareUrl`。|

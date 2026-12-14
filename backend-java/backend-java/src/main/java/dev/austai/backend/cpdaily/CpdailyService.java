@@ -42,7 +42,20 @@ public class CpdailyService {
     record SessionStatus(boolean connected, Instant verifiedAt, Instant expiresAt) {}
     record Binding(CpdailyClient.Session session, Instant verifiedAt, Instant cachedUntil, UUID generation,
                    Map<UUID, Draft> drafts, Set<String> leaveAttachments) {}
-    record PendingQr(CpdailyClient.QrChallenge challenge, Instant expires) {}
+    private static final class PendingQr {
+        final CpdailyClient.QrChallenge challenge;
+        final Instant expires;
+        final Thread worker;
+        volatile String status = "WAITING";
+        volatile AuthFailure failure;
+        volatile CpdailyClient.Session verified;
+
+        PendingQr(CpdailyClient.QrChallenge challenge, Instant expires, java.util.function.Consumer<PendingQr> watch) {
+            this.challenge = challenge;
+            this.expires = expires;
+            worker = Thread.ofVirtual().unstarted(() -> watch.accept(this));
+        }
+    }
     record Draft(Instant expires, Map<String, Object> payload, Map<String, Candidate> candidates, List<Map<String, Object>> ccHistory) {}
     record Login(@NotBlank @Size(max = 117) String password) {
         @Override
@@ -201,7 +214,7 @@ public class CpdailyService {
             var device = UUID.nameUUIDFromBytes(("qingtu-cpdaily:" + user.id()).getBytes(StandardCharsets.UTF_8));
             var session = upstream.login(student, input.password(), device);
             bind(user, session);
-            pendingQrs.remove(user.sessionId());
+            cancelQr(user.sessionId());
             return Map.of("connected", true);
         } catch (AuthFailure failure) {
             if (failure.getMessage().equals("CPDAILY_CAPTCHA")) nextLogin.put(student, now.plus(Duration.ofMinutes(30)));
@@ -210,53 +223,96 @@ public class CpdailyService {
     }
 
     QrStart startQrLogin(AuthenticatedUser user) {
-        var now = clock.instant();
         if (pendingQrs.size() >= 4096 || bindings.size() >= 4096) throw new AuthFailure(429, "CPDAILY_LOGIN_RATE");
         var challenge = upstream.startQrLogin();
-        var expires = now.plus(QR_TTL);
-        pendingQrs.put(user.sessionId(), new PendingQr(challenge, expires));
-        return new QrStart(challenge.qrId(), challenge.imageBase64(), expires);
+        var pending = new PendingQr(challenge, clock.instant().plus(QR_TTL), qr -> watchQr(user, qr));
+        var previous = pendingQrs.put(user.sessionId(), pending);
+        if (previous != null) previous.worker.interrupt();
+        pending.worker.start();
+        return new QrStart(challenge.qrId(), challenge.imageBase64(), pending.expires);
+    }
+
+    private void cancelQr(UUID id) {
+        var old = pendingQrs.remove(id);
+        if (old != null) old.worker.interrupt();
+    }
+
+    private boolean currentQr(UUID id, PendingQr qr) {
+        return pendingQrs.get(id) == qr && qr.expires.isAfter(clock.instant());
+    }
+
+    // The official app may be in the foreground for the entire validation exchange.
+    // Keep one upstream long poll per challenge. Only a matching authenticated read can bind it.
+    private void watchQr(AuthenticatedUser user, PendingQr qr) {
+        int failures = 0;
+        try {
+            while (currentQr(user.sessionId(), qr)) {
+                CpdailyClient.QrPollResult result;
+                try {
+                    result = upstream.pollQrLogin(qr.challenge);
+                    failures = 0;
+                } catch (AuthFailure failure) {
+                    if (!"CPDAILY_UPSTREAM".equals(failure.getMessage()) || ++failures > 3) throw failure;
+                    Thread.sleep(1000L * failures);
+                    continue;
+                }
+                if (!currentQr(user.sessionId(), qr)) return;
+                switch (result.status()) {
+                    case 1 -> { /* A long-poll timeout must not undo SCANNED. */ }
+                    case 2, 3 -> qr.status = "SCANNED";
+                    case 4 -> {
+                        if (result.redirectUrl().isBlank()) throw new AuthFailure(502, "CPDAILY_LOGIN_UNAVAILABLE");
+                        qr.status = "SCANNED";
+                        qr.verified = upstream.completeQrLogin(qr.challenge, result.redirectUrl(), user.user().studentId());
+                        return;
+                    }
+                    case 5 -> { qr.status = "EXPIRED"; return; }
+                    default -> throw new AuthFailure(502, "CPDAILY_LOGIN_UNAVAILABLE");
+                }
+                Thread.sleep(500);
+            }
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+        } catch (AuthFailure failure) {
+            qr.failure = failure;
+        } catch (RuntimeException failure) {
+            qr.failure = new AuthFailure(502, "CPDAILY_LOGIN_UNAVAILABLE");
+        }
     }
 
     QrStatus pollQrLogin(AuthenticatedUser user, String qrId) {
-        var now = clock.instant();
-        if (activeBinding(user) != null) {
-            return new QrStatus("CONNECTED", true);
-        }
-        var pending = pendingQrs.get(user.sessionId());
-        if (pending == null || !pending.challenge().qrId().equals(qrId) || !pending.expires().isAfter(now)) {
-            pendingQrs.remove(user.sessionId(), pending);
+        var id = user.sessionId();
+        if (activeBinding(user) != null) return new QrStatus("CONNECTED", true);
+        var qr = pendingQrs.get(id);
+        if (qr == null || !qr.challenge.qrId().equals(qrId)) return new QrStatus("EXPIRED", false);
+        if (!qr.expires.isAfter(clock.instant()) || "EXPIRED".equals(qr.status)) {
+            if (pendingQrs.remove(id, qr)) qr.worker.interrupt();
             return new QrStatus("EXPIRED", false);
         }
-        var result = upstream.pollQrLogin(pending.challenge());
-        return switch (result.status()) {
-            case 1 -> new QrStatus("WAITING", false);
-            case 2, 3 -> new QrStatus("SCANNED", false);
-            case 4 -> {
-                pendingQrs.remove(user.sessionId(), pending);
-                if (result.redirectUrl().isBlank()) throw new AuthFailure(502, "CPDAILY_LOGIN_UNAVAILABLE");
-                var session = upstream.completeQrLogin(pending.challenge(), result.redirectUrl(), user.user().studentId());
-                bind(user, session);
-                yield new QrStatus("CONNECTED", true);
-            }
-            default -> {
-                pendingQrs.remove(user.sessionId(), pending);
-                yield new QrStatus("EXPIRED", false);
-            }
-        };
+        if (qr.failure != null) throw qr.failure;
+        if (qr.verified == null) return new QrStatus(qr.status, false);
+        // Serialize the final handoff with refresh and disconnect for this session only.
+        pendingQrs.computeIfPresent(id, (key, current) -> {
+            if (current != qr || !qr.expires.isAfter(clock.instant())) return current;
+            bind(user, qr.verified);
+            return null;
+        });
+        return activeBinding(user) != null ? new QrStatus("CONNECTED", true) : new QrStatus("EXPIRED", false);
     }
 
     void disconnect(AuthenticatedUser user) {
+        cancelQr(user.sessionId());
         if (store.enabled()) store.delete(user.id());
         bindings.remove(user.sessionId());
-        pendingQrs.remove(user.sessionId());
     }
 
     @Scheduled(fixedDelay = 60_000)
     void expire() {
         var now = clock.instant();
         bindings.values().removeIf(binding -> !binding.cachedUntil().isAfter(now));
-        pendingQrs.values().removeIf(qr -> !qr.expires().isAfter(now));
+        pendingQrs.forEach((id, qr) -> {
+            if (!qr.expires.isAfter(now) && pendingQrs.remove(id, qr)) qr.worker.interrupt();
+        });
         nextLogin.values().removeIf(expiry -> !expiry.isAfter(now));
         uncertainWrites.values().removeIf(expiry -> !expiry.isAfter(now));
         pendingReceipts.values().removeIf(receipt -> !receipt.expires().isAfter(now));

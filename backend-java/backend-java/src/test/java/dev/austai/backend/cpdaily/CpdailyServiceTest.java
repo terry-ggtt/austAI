@@ -89,21 +89,81 @@ class CpdailyServiceTest {
         assertNull(client.restoreCookies(encoded, clock.instant().plusSeconds(3_600)));
     }
 
+    private CpdailyClient.QrChallenge challenge(String id) {
+        return new CpdailyClient.QrChallenge(session, id, "https://api.campushoy.com/connect", "aW1n");
+    }
+
+    private void awaitQr(Runnable check) throws InterruptedException {
+        long deadline = System.nanoTime() + 3_000_000_000L;
+        while (true) {
+            try { check.run(); return; }
+            catch (AssertionError error) {
+                if (System.nanoTime() > deadline) throw error;
+                Thread.sleep(10);
+            }
+        }
+    }
+
     @Test
-    void qrLoginBindsOnlyToTheCurrentDeviceSessionAndVerifiesStudentIdentity() {
-        var challenge = new CpdailyClient.QrChallenge(session, "qr_test_123", "https://api.campushoy.com/connect", "aW1n");
+    void qrLoginBindsOnlyToTheCurrentDeviceSessionAndVerifiesStudentIdentity() throws Exception {
+        var challenge = challenge("qr_test_123");
+        var confirm = new java.util.concurrent.CountDownLatch(1);
         when(api.startQrLogin()).thenReturn(challenge);
+        when(api.pollQrLogin(challenge)).thenReturn(new CpdailyClient.QrPollResult(2, "")).thenAnswer(call -> {
+            confirm.await(3, java.util.concurrent.TimeUnit.SECONDS);
+            return new CpdailyClient.QrPollResult(4, "https://aust.campusphere.net/portal/login?code=ok");
+        });
+        when(api.completeQrLogin(eq(challenge), anyString(), eq("synthetic-student"))).thenReturn(session);
         var started = service.startQrLogin(user);
         assertEquals("qr_test_123", started.qrId());
-
-        when(api.pollQrLogin(challenge)).thenReturn(new CpdailyClient.QrPollResult(2, ""));
-        assertEquals("SCANNED", service.pollQrLogin(user, "qr_test_123").status());
-
-        when(api.pollQrLogin(challenge)).thenReturn(new CpdailyClient.QrPollResult(4, "https://aust.campusphere.net/portal/login?code=ok"));
-        when(api.completeQrLogin(eq(challenge), anyString(), eq("synthetic-student"))).thenReturn(session);
-        var connected = service.pollQrLogin(user, "qr_test_123");
-        assertTrue(connected.connected());
+        awaitQr(() -> assertEquals("SCANNED", service.pollQrLogin(user, started.qrId()).status()));
+        confirm.countDown();
+        // No further mobile polls while the user confirms in the official app.
+        verify(api, timeout(3000)).completeQrLogin(eq(challenge), anyString(), eq("synthetic-student"));
+        assertEquals("NOT_BOUND", service.status(user).status());
+        var other = new AuthenticatedUser(user.user(), UUID.randomUUID());
+        assertEquals("EXPIRED", service.pollQrLogin(other, started.qrId()).status());
+        awaitQr(() -> assertTrue(service.pollQrLogin(user, started.qrId()).connected()));
+        assertTrue(service.pollQrLogin(user, started.qrId()).connected());
         assertEquals("CONNECTED", service.status(user).status());
+        verify(api, times(1)).completeQrLogin(eq(challenge), anyString(), anyString());
+    }
+
+    @Test
+    void stalePollDoesNotInvalidateReplacementAndDisconnectStopsIt() throws Exception {
+        var old = challenge("qr_old_1");
+        var fresh = challenge("qr_new_2");
+        when(api.startQrLogin()).thenReturn(old, fresh);
+        when(api.pollQrLogin(old)).thenReturn(new CpdailyClient.QrPollResult(1, ""));
+        when(api.pollQrLogin(fresh)).thenReturn(new CpdailyClient.QrPollResult(3, ""));
+        service.startQrLogin(user);
+        service.startQrLogin(user);
+        assertEquals("EXPIRED", service.pollQrLogin(user, old.qrId()).status());
+        awaitQr(() -> assertEquals("SCANNED", service.pollQrLogin(user, fresh.qrId()).status()));
+        service.disconnect(user);
+        assertEquals("EXPIRED", service.pollQrLogin(user, fresh.qrId()).status());
+        verify(api, never()).completeQrLogin(any(), anyString(), anyString());
+    }
+
+    @Test
+    void unknownQrStatusIsNotExpiryAndIdentityMismatchNeverBinds() throws Exception {
+        var unknown = challenge("qr_unknown");
+        var mismatch = challenge("qr_mismatch");
+        var expired = challenge("qr_expired");
+        when(api.startQrLogin()).thenReturn(unknown, mismatch, expired);
+        when(api.pollQrLogin(unknown)).thenReturn(new CpdailyClient.QrPollResult(99, ""));
+        when(api.pollQrLogin(mismatch)).thenReturn(new CpdailyClient.QrPollResult(4, "https://aust.campusphere.net/"));
+        when(api.completeQrLogin(eq(mismatch), anyString(), anyString())).thenThrow(new AuthFailure(403, "CPDAILY_ACCOUNT_MISMATCH"));
+        when(api.pollQrLogin(expired)).thenReturn(new CpdailyClient.QrPollResult(5, ""));
+        service.startQrLogin(user);
+        awaitQr(() -> assertEquals("CPDAILY_LOGIN_UNAVAILABLE", assertThrows(AuthFailure.class,
+                () -> service.pollQrLogin(user, unknown.qrId())).getMessage()));
+        service.startQrLogin(user);
+        awaitQr(() -> assertEquals("CPDAILY_ACCOUNT_MISMATCH", assertThrows(AuthFailure.class,
+                () -> service.pollQrLogin(user, mismatch.qrId())).getMessage()));
+        service.startQrLogin(user);
+        awaitQr(() -> assertEquals("EXPIRED", service.pollQrLogin(user, expired.qrId()).status()));
+        assertEquals("NOT_BOUND", service.status(user).status());
     }
 
     @Test
