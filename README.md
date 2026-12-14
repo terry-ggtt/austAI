@@ -2,6 +2,16 @@
 
 青途是面向安徽理工大学的校园助手。Android 提供课表、学业、空教室、二课、公告和 AI 对话；Python Agent 编排查询；Java 管理校园认证、业务规则和个人数据。
 
+<p align="center">
+  <a href="https://raw.githubusercontent.com/terry-ggtt/austAI/main/docs/media/qingtu-promo-portrait-v3.mp4">
+    <img src="docs/media/qingtu-cover-portrait-v3.png" width="240" alt="青途第三版宣传片封面，点击观看完整视频">
+  </a>
+  <br>
+  <a href="https://raw.githubusercontent.com/terry-ggtt/austAI/main/docs/media/qingtu-promo-portrait-v3.mp4"><strong>▶ 观看青途宣传片 · 第三版</strong></a>
+  <br>
+  <sub>1 分 20 秒 · 1080 × 1920 · 60 帧/秒 · MP4 约 38 MB</sub>
+</p>
+
 | 模块 | 入口 |
 | --- | --- |
 | Android | [android-app](android-app)，Expo / React Native |
