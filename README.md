@@ -4,10 +4,10 @@
 
 <p align="center">
   <a href="https://raw.githubusercontent.com/terry-ggtt/austAI/main/docs/media/qingtu-promo-portrait-v3.mp4">
-    <img src="docs/media/qingtu-cover-portrait-v3.png" width="240" alt="青途第三版宣传片封面，点击观看完整视频">
+    <img src="docs/media/qingtu-cover-portrait-v3.png" width="240" alt="青途第三版宣传片封面，点击下载完整视频">
   </a>
   <br>
-  <a href="https://raw.githubusercontent.com/terry-ggtt/austAI/main/docs/media/qingtu-promo-portrait-v3.mp4"><strong>▶ 观看青途宣传片 · 第三版</strong></a>
+  <a href="https://raw.githubusercontent.com/terry-ggtt/austAI/main/docs/media/qingtu-promo-portrait-v3.mp4"><strong>下载青途宣传片 · 第三版</strong></a>
   <br>
   <sub>1 分 20 秒 · 1080 × 1920 · 60 帧/秒 · MP4 约 38 MB</sub>
 </p>
