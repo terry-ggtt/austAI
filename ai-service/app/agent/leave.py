@@ -711,7 +711,9 @@ async def action(
     if course_notice:
         answer = course_notice + answer
     elif courses:
-        answer = f"已按{fields.start[:10]}的{'、'.join(courses)}预填请假时间。" + answer
+        if missing == ["leave_type", "reason"]:
+            answer = "还需要请假类型和原因。你想请什么假？原因是什么？"
+        answer = f"已按 {fields.start[:10]} 的{'、'.join(courses)}预填请假时间。" + answer
     if invalid_time:
         answer = "结束时间须晚于开始时间。现有请假时间已保留，请重新补充。"
     draft = LeaveDraftAction(**fields.model_dump(), task_id=prior.task_id if prior else None,

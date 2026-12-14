@@ -35,7 +35,7 @@
 |---|---|---|
 |POST /auth/login；GET /auth/me；POST /auth/logout|应用登录、本人身份、撤销当前会话；登录字段按DTO，不复用学校Token|[AuthController](../backend-java/backend-java/src/main/java/dev/austai/backend/user/controller/AuthController.java)|
 |GET /integrations/status|教务/二课独立连接状态|[CampusIntegrationsController](../backend-java/backend-java/src/main/java/dev/austai/backend/academic/controller/CampusIntegrationsController.java)|
-|GET /academic/timetable|start/end为日期，semesterId可选；当前学期窗口、覆盖状态及课次，SYNC_STALE不等于无课|同上|
+|GET /academic/timetable|start/end为日期，semesterId可选；当前学期窗口、覆盖状态及课次，NO_DATA 表示已同步范围内没有课，SYNC_STALE 不等于无课|同上|
 |GET /academic/timetable/current-semester；GET /academic/timetable/{id}|整学期或本人单个课次；不能指定owner|同上|
 |GET /academic/schedule/sync-status；POST /academic/schedule/current/sync|读取状态或显式触发，POST返回202状态|同上|
 |POST /academic/schedule/manual-courses/drafts；POST /drafts/{id}/confirm（同基础路径）|先草稿/冲突，再确认；allowConflict与输入见Service records|[ManualCourseController](../backend-java/backend-java/src/main/java/dev/austai/backend/schedule/controller/ManualCourseController.java)、[ManualCourseService](../backend-java/backend-java/src/main/java/dev/austai/backend/schedule/service/ManualCourseService.java)|

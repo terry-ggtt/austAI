@@ -99,6 +99,17 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
   const request = useRef<{ controller: AbortController; id: number } | null>(null);
   const history = useRef<ScrollView>(null);
   const followTail = useRef(true);
+  const draggingHistory = useRef(false);
+
+  function revealLatest() {
+    followTail.current = true;
+    setAway(false);
+    history.current?.scrollToEnd({ animated: false });
+  }
+
+  function keepLatestVisible() {
+    if (turns.length && followTail.current) history.current?.scrollToEnd({ animated: false });
+  }
   const sequence = useRef(0);
   const lastResume = useRef<number | null>(null);
 
@@ -174,9 +185,7 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
     if (!text || request.current) return;
     Keyboard.dismiss();
     setClarifyTarget(null);
-    followTail.current = true;
-    setAway(false);
-    history.current?.scrollToEnd({ animated: false });
+    revealLatest();
     if (retryId === undefined) {
       if (!keepComposer) composer.current?.clear();
       if (image) setAttachment(undefined);
@@ -327,14 +336,21 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
 
     <ScrollView keyboardDismissMode="on-drag" ref={history} style={s.history} contentContainerStyle={s.scrollContent} keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false}
-      scrollEventThrottle={32} onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
+      onLayout={keepLatestVisible}
+      onScrollBeginDrag={() => { draggingHistory.current = true; }}
+      onScrollEndDrag={() => { draggingHistory.current = false; }}
+      onMomentumScrollBegin={() => { draggingHistory.current = true; }}
+      onMomentumScrollEnd={() => { draggingHistory.current = false; }}
+      scrollEventThrottle={16} onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
         const nearEnd = contentSize.height - contentOffset.y - layoutMeasurement.height < 100;
+        // Keyboard and composer resizing can change the distance without a user scroll.
+        if (!nearEnd && !draggingHistory.current) return;
         if (nearEnd !== followTail.current) {
           followTail.current = nearEnd;
           setAway(!nearEnd);
         }
       }}
-      onContentSizeChange={() => { if (turns.length && followTail.current) history.current?.scrollToEnd({ animated: false }); }}>
+      onContentSizeChange={keepLatestVisible}>
 
       {turns.length === 0 && <>
         <MotionSurface style={s.stageCard}>
@@ -427,11 +443,7 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
     </ScrollView>
 
     {away && turns.length > 0 && <MotionPressable testID="chat-jump-latest" accessibilityRole="button"
-      style={s.jump} onPress={() => {
-        followTail.current = true;
-        setAway(false);
-        history.current?.scrollToEnd({ animated: false });
-      }}>
+      style={s.jump} onPress={revealLatest}>
       <Icon name="arrow-down" color={colors.forest} size={16} />
       <Text style={s.jumpLabel}>回到最新消息</Text>
     </MotionPressable>}
@@ -467,7 +479,10 @@ export function ChatScreen({ api, open, openCampus, openLeave, onCourseSaved, vi
     {preparingImage && <Text style={[styles.subtitle, { paddingHorizontal: 20 }]}>准备图片…</Text>}
     {!!imageError && <Text style={[styles.subtitle, { paddingHorizontal: 20, paddingBottom: 4 }]} accessibilityLiveRegion="polite">{imageError}</Text>}
 
-    <ChatComposer ref={composer} name={persona.name} focused={focused} onFocusChange={setFocused}
+    <ChatComposer ref={composer} name={persona.name} focused={focused} onFocusChange={next => {
+      setFocused(next);
+      if (next) revealLatest();
+    }}
       pending={pending} preparingImage={preparingImage} hasImage={!!attachment} pick={pick}
       submit={text => { void send(text, undefined, attachment, false); }} />
   </View>;

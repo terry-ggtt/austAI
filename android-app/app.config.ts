@@ -44,7 +44,7 @@ export default function configure({ config }: ConfigContext): ExpoConfig {
       blockedPermissions: ['android.permission.SYSTEM_ALERT_WINDOW'],
     },
     extra: { connectionProfile: profile, betaGateway, ...(lanHost ? { localLanHost: lanHost } : {}) },
-    plugins: ['./plugins/withAustPortalPrivacy.cjs', './plugins/withAustCpdaily.cjs', ['./plugins/withAustNetwork.cjs', { local: profile === 'local', lanHost }],
+    plugins: ['./plugins/withAustLaunchTheme.cjs', './plugins/withAustPortalPrivacy.cjs', './plugins/withAustCpdaily.cjs', ['./plugins/withAustNetwork.cjs', { local: profile === 'local', lanHost }],
       ['expo-image-picker', { microphonePermission: false }],
       ['expo-camera', { cameraPermission: '允许青途使用相机扫描第二课堂二维码。', microphonePermission: false, recordAudioAndroid: false }],
       'expo-secure-store',

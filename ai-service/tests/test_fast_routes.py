@@ -66,8 +66,8 @@ def test_same_question_never_reuses_private_data_or_skips_auth():
         assert client.post(API, json=body).json()["tool_status"] == "AUTH_REQUIRED"
         replies = [client.post(API, json=body, headers={"Authorization": BEARER}).json() for _ in range(3)]
     assert [r["tool_status"] for r in replies] == ["READY", "SYNC_STALE", "NO_DATA"]
-    assert "未找到" in replies[0]["answer"] and "未完整同步" in replies[1]["answer"]
-    assert "无法确认" in replies[2]["answer"]
+    assert "今天没有课" in replies[0]["answer"] and "未完整同步" in replies[1]["answer"]
+    assert "今天没有课" in replies[2]["answer"] and replies[2]["outcome"] == "NO_MATCH"
 
 
 @pytest.mark.parametrize("text", ["不要查我的课表", "今天有什么课，顺便查成绩", "同步今天的课表",

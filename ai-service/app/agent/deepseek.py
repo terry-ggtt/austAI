@@ -770,17 +770,23 @@ async def execute(name: str, args: Empty, state: State, context: Context) -> Cha
                  else f"在查询日期和时段查到 {len(cards)} 个课次。")
         if data.status == "SYNC_STALE":
             label = "该日期课表未完整同步或较旧，不能据此确认无课。"
-        elif data.status == "NO_DATA":
-            label = "该时段暂无可用的课表数据，暂时无法确认是否有课。"
         elif not cards:
             if subject:
                 label = f"已同步的查询范围内没有找到「{subject}」的课次。"
-            elif from_time and state.get("fast_schedule"):
+            elif from_time:
                 label = f"已同步的 {first} 课表中，{from_time:%H:%M}–{to_time:%H:%M} 没有排课。"
             elif position:
                 label = f"在 {first} 的查询范围内没有找到对应安排（{position}）。"
             else:
-                label = "已同步的查询范围内未找到匹配课程。"
+                scope = f"{first} 至 {last}" if first != last else {
+                    today: "今天", today + timedelta(days=1): "明天", today + timedelta(days=2): "后天",
+                }.get(first, str(first))
+                if name == "get_current_semester_schedule":
+                    scope = "本学期"
+                elif name == "get_next_course":
+                    scope = f"从现在到 {last}"
+                scope += {"morning": "上午", "afternoon": "下午", "evening": "晚上"}.get(period, "")
+                label = f"{scope}没有课。"
         elif state.get("fast_schedule"):
             first_card = cards[0]
             location = f"，地点是{first_card.location}" if first_card.location else ""
@@ -794,7 +800,8 @@ async def execute(name: str, args: Empty, state: State, context: Context) -> Cha
                 label += "下方仅展示前 8 个课次。"
         return reply(state, label, campus_cards=cards[:8], results_truncated=len(cards) > 8,
                      course_window=(first, last) if name in {"get_today_courses", "get_courses_by_date"} else None,
-                     tool_status=data.status, composition="DATA_ONLY", outcome="MATCHES" if cards else "LIMITED_NO_MATCH")
+                     tool_status=data.status, composition="DATA_ONLY",
+                     outcome="MATCHES" if cards else "NO_MATCH" if data.status == "NO_DATA" else "LIMITED_NO_MATCH")
     if name in {"search_second_class_activities", "recommend_activities", "suggest_activities_in_free_time"}:
         schedule = None
         if name == "suggest_activities_in_free_time":
@@ -851,7 +858,7 @@ async def execute(name: str, args: Empty, state: State, context: Context) -> Cha
                 raise ToolError("UNVERIFIED_TOOL_RESPONSE")
             count = len(values["campus_cards"])
             answer = (f"以下是符合「{args.keyword}」及本次筛选条件的 {count} 项活动。" if count else
-                      f"本次已查询范围内未找到符合「{args.keyword}」及筛选条件的活动。")
+                      f"关于「{args.keyword}」，{answer}")
         event("agent.constraints", stage=name, result=values["outcome"], started=query_started,
               source_total=result.sourceTotal or 0, scanned=result.scannedCount or 0, matched=result.totalCount,
               displayed=len(values["campus_cards"]), has_next=bool(result.nextPage), topic=bool(args.keyword),
@@ -901,7 +908,11 @@ async def execute(name: str, args: Empty, state: State, context: Context) -> Cha
         if re.search(r"哪里|哪儿|在哪|地点|场地", state["request"].question):
             text = (f"「{cards[0].title}」的活动地点是{cards[0].location}。" if cards[0].location
                     else f"二课平台暂未提供「{cards[0].title}」的活动地点。")
-    if member_total is not None:
+    if member_total == 0 and not cards:
+        text = "你在这个分类下没有二课记录。"
+    elif member_total is not None and not cards:
+        text = f"第 {args.page} 页没有二课记录，该分类共有 {member_total} 条记录。"
+    elif member_total is not None:
         if re.search(r"(?:取消|退掉|退出).{0,12}(?:二课|第二课堂|报名|活动)|(?:二课|第二课堂).{0,12}(?:取消|退掉|退出)", state["request"].question):
             text = (f"共查到 {member_total} 条你的二课记录（当前第 {args.page} 页）。"
                     "聊天中不会直接替你提交取消申请；请点开下方要取消的活动卡片，点击「申请取消报名」填写原因并确认提交（平台受理申请不等于审核已完成）。")

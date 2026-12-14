@@ -100,7 +100,7 @@ def test_real_notice_patterns_keep_discipline_relevant_and_parse_registration_en
 @pytest.mark.parametrize(("question", "mode", "payload", "cards", "answer"), [
     ("最近有什么二课活动", "ELIGIBLE", evaluated_activities(excluded=[DENIED]), [], "1 项当前不可报名"),
     ("最近有什么二课活动", "ELIGIBLE", evaluated_activities(unknown=[UNKNOWN]), [], "暂未确认"),
-    ("最近有什么二课活动", "ELIGIBLE", evaluated_activities(), [], "没有返回"),
+    ("最近有什么二课活动", "ELIGIBLE", evaluated_activities(), [], "没有符合条件的二课活动"),
     ("最近有什么二课活动", "ELIGIBLE", evaluated_activities(failed=True), [], "查询失败"),
     ("查看全部二课活动", "ALL", evaluated_activities([ELIGIBLE], [DENIED], [UNKNOWN], mode="ALL"), ["1", "2", "3"], "暂未确认"),
     ("查看不能参加的二课活动", "EXCLUDED", evaluated_activities([ELIGIBLE], [DENIED], mode="EXCLUDED"), ["2"], "当前不可报名"),

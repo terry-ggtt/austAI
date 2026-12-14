@@ -106,8 +106,8 @@ def recommendation_result(result: ActivityQuery, *, visible=None, preferences=()
     warnings = []
     if result.queryStatus == "FAILED":
         answer = f"{label}查询失败，暂时无法确认有哪些活动可以报名。"
-    elif result.totalCount == 0 and result.queryStatus == "SUCCESS":
-        answer = f"二课平台在当前查询条件下没有返回{label}。"
+    elif result.totalCount == 0:
+        answer = "本次只完成了部分查询或核验。" if result.queryStatus == "PARTIAL" else ""
     else:
         answer = f"本次查到 {result.totalCount} 项{label}，其中 {result.eligibleCount} 项确认可以报名"
         answer += f"，{result.excludedCount} 项当前不可报名。" if result.excludedCount else "。"
@@ -126,6 +126,16 @@ def recommendation_result(result: ActivityQuery, *, visible=None, preferences=()
             answer += f"按「{requested_campus}」{'' if strict_campus else '（含线上）'}筛选后共 {len(candidates)} 项。"
         if len(candidates) > 8:
             answer += "下方展示前 8 项。"
+    if not candidates and result.queryStatus != "FAILED":
+        limited = result.queryStatus == "PARTIAL" or result.nextPage or "PAGE_LIMIT" in result.issues
+        scope = "已查询的范围内" if limited else ""
+        qualifier = "符合条件的"
+        if result.totalCount:
+            qualifier = {"ELIGIBLE": "已确认可报名的", "EXCLUDED": "已确认不可报名的"}.get(result.mode, qualifier)
+        if result.totalCount and (requested_campus or visible is not None):
+            scope += "按你的条件筛选后，"
+            answer = "筛选前，" + answer
+        answer = f"{scope}没有{qualifier}{label}。" + answer
     shown = candidates[:8]
     hefei_titles = [row.activity.name for row in shown if activity_campus(row.activity) == "合肥校区"]
     huainan_count = sum(1 for row in shown if activity_campus(row.activity) == "淮南校区")

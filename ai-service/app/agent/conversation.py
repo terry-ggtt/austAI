@@ -228,7 +228,7 @@ class Conversations:
             if origin and not SECRET_TEXT.search(origin):
                 groups["ACTIVITY_PAGE"] = {"question": origin, "next": result.activity_queries[0].nextPage}
         # A detail keeps the parent list's date range. Never infer dates from card text.
-        if not public and result.course_window and result.tool_status == "READY":
+        if not public and result.course_window and result.tool_status in {"READY", "NO_DATA"}:
             groups["COURSE_WINDOW"] = [day.isoformat() for day in result.course_window]
         elif result.reference_updates.get("COURSE") != "DETAIL":
             groups.pop("COURSE_WINDOW", None)

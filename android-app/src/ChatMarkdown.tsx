@@ -29,12 +29,12 @@ export function ChatMarkdown({ value, official }: { value: string; official: Rea
 
 const s = StyleSheet.create({
   root: { gap: 8 },
-  text: { color: colors.ink, fontSize: 14, lineHeight: 23, flexShrink: 1 },
+  text: { color: colors.ink, fontSize: 17, lineHeight: 27, flexShrink: 1 },
   bold: { fontWeight: '800' },
   link: { color: colors.forest, textDecorationLine: 'underline' },
   code: { fontFamily: 'monospace' },
   codeBlock: { padding: 8, backgroundColor: colors.paper, borderRadius: 8 },
   row: { flexDirection: 'row', gap: 7 },
-  marker: { color: colors.forest, minWidth: 15, lineHeight: 23 },
+  marker: { color: colors.forest, minWidth: 17, fontSize: 17, lineHeight: 27 },
   listText: { flex: 1 },
 });

@@ -62,6 +62,28 @@ def chat():
         yield ask, calls, rows, state
 
 
+def test_empty_day_then_course_then_leave(chat):
+    ask, calls, rows, state = chat
+    del rows[:2]
+    state["status"] = "NO_DATA"
+    assert ask("明天有什么课")["answer"] == "明天没有课。"
+    state["status"] = "READY"
+    assert ask("后天呢")["campus_cards"][0]["id"] == "13"
+    result = ask("这个课帮我请假")
+    draft = result["leave_action"]
+    assert "JavaEE（10:00–11:40）" in result["answer"] and "起止时间" not in result["answer"]
+    assert calls[-1] == "13" and draft["missing_fields"] == ["leave_type", "reason"]
+    assert (draft["start"], draft["end"]) == ("2026-12-15 10:00", "2026-12-15 11:40")
+
+
+def test_follow_up_period_preserves_empty_day(chat):
+    ask, _, rows, state = chat
+    del rows[:2]
+    state["status"] = "NO_DATA"
+    ask("明天有什么课")
+    assert ask("下午呢")["answer"] == "明天下午没有课。"
+
+
 def test_course_date_then_leave_and_correction(chat):
     ask, calls, *_ = chat
     assert len(ask("明天有什么课")["campus_cards"]) == 2

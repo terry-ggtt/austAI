@@ -405,7 +405,8 @@ async def collect(state: State, runtime: Runtime[Context]):
         "SYNC_STALE": "此日期的教务快照缺少覆盖或已过期，请刷新课表。", "UPSTREAM_UNAVAILABLE": "学校平台暂不可用，请稍后重试。",
         "ACCESS_DENIED": "当前平台授权无权查看此数据。", "RATE_LIMITED": "学校平台请求过于频繁，请稍后重试。",
         "INVALID_DATE": "请检查日期格式。", "INVALID_ACTIVITY": "请提供有效的活动编号。",
-        "NO_DATA": "已查询的平台返回范围内暂无可核验的匹配记录。", "READY": "已从授权的校园服务查询结果。",
+        "NO_DATA": "已查询的范围内没有符合条件的二课记录。" if activity_query else "这个时段没有课。",
+        "READY": "已从授权的校园服务查询结果。",
     }
     if combined and status == "READY":
         messages["READY"] = "这些活动的已知时间与本次已同步的课程没有交叉，报名资格以二课平台为准。"
