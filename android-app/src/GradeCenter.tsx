@@ -2,13 +2,14 @@ import { gradeOverview, semesterGrades } from './contracts';
 import type { AcademicCache } from './academicCache';
 import { useSnapshot } from './useSnapshot';
 import { Fragment, useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
-import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import Svg, { Circle, Line, Path } from 'react-native-svg';
 import type { CampusApi } from './api';
 import type { GradeOverview, GradeRow } from './contracts';
 import { Chip, Field, InfoRow, LinkCard, Panel, ReadError, c, sourceTime, useScreenBack } from './campusUi';
 import { colors, IconButton, StatusBox, styles } from './ui';
 import { DIRECTORY_REFRESH, useRetainedRead } from './useRetainedRead';
+import { creditText, stackGradeMetrics } from './gradePresentation';
 
 type Decimal = GradeOverview['totalGp'];
 const GRADE_REFRESH = 24 * 60 * 60_000;
@@ -80,6 +81,26 @@ function GradeTrend({ years, onSelect }: { years: GradeOverview['years']; onSele
   </View>;
 }
 
+function GradeMetrics({ data }: { data: GradeOverview }) {
+  const { width, fontScale } = useWindowDimensions();
+  const stacked = stackGradeMetrics(width, fontScale);
+  const items = [
+    { label: '平均绩点', value: metric(data.totalGp), id: 'grade-total-gpa' },
+    { label: '累计学分', value: creditText(data.totalCredits), id: 'grade-total-credits' },
+    { label: '已修课程', value: String(data.courseCount), id: 'grade-course-count' },
+  ];
+  return <View style={stacked ? s.kpiStack : s.kpiGrid}>
+    {items.map(({ label, value, id }, index) => <Fragment key={id}>
+      {!stacked && index > 0 && <View style={s.kpiDivider} />}
+      <View style={stacked ? s.kpiRow : s.kpiItem}>
+        <Text style={stacked ? styles.subtitle : s.kpiLabel}>{label}</Text>
+        <Text style={[s.kpiBig, stacked && s.kpiRowValue]} testID={id}
+          numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{value}</Text>
+      </View>
+    </Fragment>)}
+  </View>;
+}
+
 /** Opens the official cumulative overview, then loads the student's selected semester. */
 export function GradeCenter({ api, cache, offline = false, scope, currentId, project, active = true, onScrollActivity }: {
   api: CampusApi; cache?: AcademicCache; offline?: boolean; scope: unknown; currentId?: string | null; project?: string; active?: boolean; onScrollActivity?: () => void;
@@ -135,22 +156,7 @@ export function GradeCenter({ api, cache, offline = false, scope, currentId, pro
       {data && <>
         <Panel>
           <Text style={c.eyebrow}>学业总览 · {overview.cached ? '本机缓存' : '教务核验'}</Text>
-          <View style={s.kpiGrid}>
-            <View style={s.kpiItem}>
-              <Text style={s.kpiLabel}>平均绩点</Text>
-              <Text style={s.kpiBig} testID="grade-total-gpa">{metric(data.totalGp)}</Text>
-            </View>
-            <View style={s.kpiDivider} />
-            <View style={s.kpiItem}>
-              <Text style={s.kpiLabel}>累计学分</Text>
-              <Text style={s.kpiBig}>{metric(data.totalCredits)}</Text>
-            </View>
-            <View style={s.kpiDivider} />
-            <View style={s.kpiItem}>
-              <Text style={s.kpiLabel}>已修课程</Text>
-              <Text style={s.kpiBig}>{data.courseCount}</Text>
-            </View>
-          </View>
+          <GradeMetrics data={data} />
           <InfoRow label="当前学期绩点" value={currentGrade ? metric(currentGrade.gp) : '未提供'} />
           {currentGrade?.id && <Chip text="查看本学期课程成绩" onPress={() => chooseTerm(currentGrade.id!)} />}
           <Text style={styles.subtitle}>教务数据读取时间 {sourceTime(data.fetchedAt)}</Text>
@@ -164,7 +170,7 @@ export function GradeCenter({ api, cache, offline = false, scope, currentId, pro
           </View>
           {year.semesters.map((item, i) => item.id
             ? <LinkCard key={item.id + '-' + i} title={item.label ?? '学期 ' + item.id} testID="grade-semester"
-              meta={item.courseCount + ' 门课程 · 学分 ' + metric(item.credits) + ' · 绩点 ' + metric(item.gp)}
+              meta={item.courseCount + ' 门课程 · 学分\u00a0' + creditText(item.credits) + ' · 绩点 ' + metric(item.gp)}
               onPress={() => chooseTerm(item.id!)} />
             : <Text key={i} style={styles.subtitle}>教务未提供该学期的可查询标识。</Text>)}
         </Panel>)}
@@ -174,7 +180,7 @@ export function GradeCenter({ api, cache, offline = false, scope, currentId, pro
       <Text style={styles.sectionTitle}>{selected.name ?? '课程名称未提供'}</Text>
       <InfoRow label="总评成绩" value={selected.score ?? '未提供'} />
       <InfoRow label="课程绩点" value={metric(selected.gp)} />
-      <InfoRow label="课程学分" value={metric(selected.credits)} />
+      <InfoRow label="课程学分" value={creditText(selected.credits)} />
       {selected.code ? <InfoRow label="课程代码" value={selected.code} /> : null}
       {selected.courseType ? <InfoRow label="课程类别" value={selected.courseType} /> : null}
     </Panel>}
@@ -195,7 +201,7 @@ export function GradeCenter({ api, cache, offline = false, scope, currentId, pro
         </View>
         {rows.length === 0 && <Text style={styles.subtitle}>没有匹配的课程。</Text>}
         {rows.slice(0, visibleRows).map(row => <LinkCard key={row.ordinal} title={row.name ?? '课程名称未提供'}
-          meta={'成绩 ' + (row.score ?? '未提供') + ' · 学分 ' + metric(row.credits) + ' · 绩点 ' + metric(row.gp)
+          meta={'成绩 ' + (row.score ?? '未提供') + ' · 学分\u00a0' + creditText(row.credits) + ' · 绩点 ' + metric(row.gp)
             + (row.courseType ? ' · ' + row.courseType : '')} onPress={() => { enter('semester'); setSelected(row); }} />)}
         {rows.length > visibleRows && <Chip text="显示更多课程" onPress={() => setVisibleRows(limit => limit + 20)} />}
       </Panel>}
@@ -204,12 +210,15 @@ export function GradeCenter({ api, cache, offline = false, scope, currentId, pro
 }
 
 const s = StyleSheet.create({
+  kpiStack: { gap: 8 },
+  kpiRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  kpiRowValue: { flexShrink: 1, fontSize: 20 },
   kpiGrid: { flexDirection: 'row', alignItems: 'center', paddingVertical: 6 },
   kpiItem: { flex: 1, alignItems: 'center', gap: 3 },
   kpiDivider: { width: StyleSheet.hairlineWidth, height: 34, backgroundColor: colors.line },
   kpiLabel: { fontSize: 11.5, color: colors.muted, fontWeight: '600' },
-  kpiBig: { fontSize: 24, lineHeight: 30, fontWeight: '800', color: colors.ink, fontVariant: ['tabular-nums'] },
-  yearHeader: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' },
+  kpiBig: { maxWidth: '100%', fontSize: 24, fontWeight: '800', color: colors.ink, fontVariant: ['tabular-nums'] },
+  yearHeader: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between' },
   yearGpa: { fontSize: 12.5, fontWeight: '700', color: colors.forest },
   axis: { position: 'absolute', left: 0, fontSize: 9, color: colors.muted },
   point: { position: 'absolute', top: 0, width: 48, height: 112 },
