@@ -97,7 +97,20 @@ def clean():
     return git('rev-parse', 'HEAD')
 
 
-def prepare():
+def unchanged_agent(rev):
+    """Reuse the deployed Agent only if the exact backend source trees match."""
+    deployed = run('ssh', *SSH, HOST,
+                   'sudo -n docker inspect --format \'{{index .Config.Labels "org.opencontainers.image.revision"}}\' '
+                   'aust-ai-production-agent-1', capture=True)
+    require(re.fullmatch('[0-9a-f]{40}', deployed), 'Unverified Agent revision')
+    git('merge-base', '--is-ancestor', deployed, rev)
+    for path in ('ai-service', 'backend-java'):
+        require(git('rev-parse', deployed+':'+path) == git('rev-parse', rev+':'+path),
+                f'{path} differs from the deployed baseline. Review the backend release first.')
+    return deployed
+
+
+def prepare(app_only=False):
     rev = clean()
     git('fetch', 'origin', 'main')
     git('merge-base', '--is-ancestor', 'origin/main', rev)
@@ -106,13 +119,16 @@ def prepare():
                     (path.startswith('deployment/') and path not in ('deployment/release_beta.py', 'deployment/scripts/release-beta.sh'))
                     or path == 'ai-service/pyproject.toml' for path in changed),
             'This update needs a separate backend, infrastructure or dependency release.')
+    if app_only:
+        unchanged_agent(rev)
     current = live()['versionCode']
     require(changed or target() == current+1, 'No new commits to release')
     require(target() in (current, current+1), 'Checkout and production are not consecutive')
     if target() == current:
         VERSION.write_text(json.dumps(version(current+1), separators=(',', ':'))+'\n', encoding='utf-8')
         git('commit', '-m', f'Bump QingTu beta to {current-2}', '--', 'android-app/beta-version.json')
-    check_step('agent', sys.executable, '-m', 'pytest', '-q', '-m', 'not live_java and not live_llm', '--tb=short', cwd=ROOT/'ai-service')
+    if not app_only:
+        check_step('agent', sys.executable, '-m', 'pytest', '-q', '-m', 'not live_java and not live_llm', '--tb=short', cwd=ROOT/'ai-service')
     check_step('npm', 'npm.cmd', 'ci', '--prefer-offline', '--no-fund', '--no-audit', cwd=APP)
     for args in [('run', 'typecheck'), ('test',)]:
         check_step(args[-1], 'npm.cmd', *args, cwd=APP)
@@ -178,7 +194,7 @@ def verify(m):
     print('Verified public APK', url, m['size'], 'bytes')
 
 
-def publish(rev, previous):
+def publish(agent_rev, previous):
     manifest = UPDATES/'latest.json'
     m = validate(json.loads(manifest.read_text(encoding='utf-8-sig')))
     apk = UPDATES/filename(m)
@@ -192,16 +208,19 @@ def publish(rev, previous):
     info = run(sdk/'aapt.exe', 'dump', 'badging', apk, capture=True)
     require(info.startswith(f"package: name='{PACKAGE}' versionCode='{target()}' versionName='{m['versionName']}'")
             and 'application-debuggable' not in info, 'Unexpected APK manifest')
-    upload('ota', rev, [apk, manifest], m['sha256'], previous)
+    upload('ota', agent_rev, [apk, manifest], m['sha256'], previous)
     verify(m)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('step', choices=['check', 'run', 'agent', 'ota', 'verify'], nargs='?', default='check')
-    step = parser.parse_args().step
+    parser.add_argument('--app-only', action='store_true', help='Keep the verified unchanged Agent running')
+    args = parser.parse_args()
+    step = args.step
+    require(not args.app_only or step in ('run', 'ota'), '--app-only requires run or ota')
     if step == 'run':
-        prepare()
+        prepare(args.app_only)
     previous = live()
     print('Production', previous['versionName'], 'checkout', version(target())['versionName'], flush=True)
     if step == 'check':
@@ -211,13 +230,14 @@ def main():
         return verify(previous)
     rev = clean()
     require(target() == previous['versionCode']+1, 'Already published or production base changed')
-    if step in ('agent', 'run'):
+    agent_rev = unchanged_agent(rev) if args.app_only else rev
+    if step in ('agent', 'run') or args.app_only:
         git('push', 'origin', rev+':refs/heads/main')
     require(git('ls-remote', 'origin', 'refs/heads/main').split()[0] == rev, 'Remote HEAD changed')
-    if step in ('agent', 'run'):
+    if step in ('agent', 'run') and not args.app_only:
         deploy(rev, previous)
     if step in ('ota', 'run'):
-        publish(rev, previous)
+        publish(agent_rev, previous)
 
 
 if __name__ == '__main__':
