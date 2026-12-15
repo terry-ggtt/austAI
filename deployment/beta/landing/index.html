@@ -4,13 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#e5f5ff">
-  <title>青途 · 个人学习助手｜Android 下载</title>
+  <title>青途 · 安徽理工大学个人学习助手｜Android 下载 · austai.top</title>
+  <link rel="canonical" href="https://www.austai.top/">
+  <meta property="og:url" content="https://www.austai.top/">
   <meta name="description" content="青途是为安徽理工大学同学打造的个人学习助手。查看课表、考试和二课活动，向 AI 学伴提问。观看一分钟宣传片，下载 Android 版青途。">
   <meta property="og:title" content="青途 · 你的 AI 校园学伴">
   <meta property="og:image" content="https://www.austai.top/cover-v4.png">
   <link rel="icon" href="/icon.png">
-  <link rel="stylesheet" href="/site.css">
-  <script src="/site.js" defer></script>
+  <link rel="stylesheet" href="/site.css?v=2">
+  <script src="/site.js?v=2" defer></script>
 </head>
 <body>
   <header>
@@ -51,14 +53,16 @@
       <p id="browser-tip" hidden>请点右上角菜单，选择在浏览器中打开后下载。</p>
     </section>
     <div class="film">
-      <a class="poster" href="/film-v4.mp4" aria-label="播放青途宣传片，时长 1 分钟">
+      <button class="poster" type="button" hidden aria-label="播放青途宣传片，时长 1 分钟">
         <picture>
           <source type="image/webp" srcset="/cover-v4.webp">
           <img src="/cover-v4.png" fetchpriority="high" width="1080" height="1920" alt="青途演示，一张截图，两门课进课表">
         </picture>
         <span class="play"><svg viewBox="0 0 20 20" aria-hidden="true"><path fill="currentColor" d="M5 3q0-2 2-1l11 7q1.5 1 0 2L7 18q-2 1-2-1Z"/></svg>播放宣传片<span>01:00</span></span>
-      </a>
-      <video controls playsinline preload="none" hidden aria-label="青途宣传片"></video>
+      </button>
+      <video controls playsinline webkit-playsinline x5-playsinline controlslist="nodownload"
+        src="/film-v4.mp4" poster="/cover-v4.webp" preload="none" aria-label="青途宣传片"></video>
+      <p class="video-error" role="status" hidden>视频加载失败，请检查网络或换用系统浏览器播放。</p>
       <button class="close" type="button" aria-label="返回宣传封面" hidden>×</button>
     </div>
   </main>

@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://www.austai.top/sitemap.xml

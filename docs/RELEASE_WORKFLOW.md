@@ -19,7 +19,7 @@
 
 ## 青途下载页
 
-访问 [www.austai.top](https://www.austai.top/) 可播放宣传片、扫码或下载。页面从同域的 `/updates/beta/latest.json` 读取版本，下载按钮始终指向 [固定下载地址](https://www.austai.top/download)。生产 `beta-updates/latest.apk` 是同目录内已验签 APK 的相对符号链接。常规 OTA 在发布锁内依次切换清单和链接，并校验下载摘要。失败时恢复两者。手动回退时同时恢复旧清单和对应的相对链接，旧快照没有链接时根据清单版本码与 SHA-256 重建。
+访问 [austai.top](https://austai.top/) 会保留路径并跳转到 [www.austai.top](https://www.austai.top/)，两个域名共用证书。首页提供页内播放、扫码和下载。页面从同域的 `/updates/beta/latest.json` 读取版本，下载按钮始终指向 [固定下载地址](https://www.austai.top/download)。生产 `beta-updates/latest.apk` 是同目录内已验签 APK 的相对符号链接。常规 OTA 在发布锁内依次切换清单和链接，并校验下载摘要。失败时恢复两者。手动回退时同时恢复旧清单和对应的相对链接，旧快照没有链接时根据清单版本码与 SHA-256 重建。
 
 更新封面和视频时，在装有 FFmpeg 的 Windows 上运行 `deployment/beta/prepare-landing.ps1`。将生成的 `deployment/artifacts/landing/` 内容部署到生产 `beta-updates/site/`，保留上一版文件，先替换资源再切换首页。公网 Nginx 仅允许 [landing.conf](../deployment/beta/landing.conf) 指定的文件名。新增文件名需同步修改允许列表并通过 `nginx -t` 后平滑重载。
 

@@ -12,21 +12,28 @@ fetch('/updates/beta/latest.json', { cache: 'no-store' })
 const poster = document.querySelector('.poster');
 const video = document.querySelector('video');
 const closeFilm = document.querySelector('.close');
+const playbackError = document.querySelector('.video-error');
+// Without JS the native video stays usable. Never navigate the browser to a media URL.
+video.hidden = true;
+poster.hidden = false;
 function showCover() {
   video.pause();
-  video.hidden = closeFilm.hidden = true;
+  video.hidden = closeFilm.hidden = playbackError.hidden = true;
   poster.hidden = false;
   poster.focus({ preventScroll: true });
 }
-poster.addEventListener('click', event => {
-  event.preventDefault();
-  if (!video.src) video.src = poster.href;
+poster.addEventListener('click', () => {
+  if (video.error) video.load();
   poster.hidden = true;
   video.hidden = closeFilm.hidden = false;
   video.focus({ preventScroll: true });
-  video.play().catch(() => {
-    if (video.error && !video.hidden) showCover();
+  video.play()?.catch(() => {
+    // Native controls remain available when a browser requires a second tap.
+    if (video.error && !video.hidden) playbackError.hidden = false;
   });
+});
+video.addEventListener('error', () => {
+  if (!video.hidden) playbackError.hidden = false;
 });
 closeFilm.addEventListener('click', showCover);
 video.addEventListener('ended', showCover);

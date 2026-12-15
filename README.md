@@ -2,7 +2,7 @@
 
 青途是为安徽理工大学学生开发的 Android 校园助手。打开首页看今天的课和近期考试，也可以把实验课安排截图发给 AI 学伴，核对时间和教室后再加进课表。
 
-[青途下载页](https://www.austai.top/) · [直接下载 Android 安装包](https://www.austai.top/download)
+[青途下载页 · austai.top](https://austai.top/) · [直接下载 Android 安装包](https://www.austai.top/download)
 
 <p align="center">
   <a href="https://terry-ggtt.github.io/austAI/?v=4">

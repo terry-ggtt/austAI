@@ -4,18 +4,22 @@ set -euo pipefail
 umask 077
 cd /opt/aust-ai
 host=www.austai.top
+apex=austai.top
 tls=nginx/beta-ip
 lineage=/etc/letsencrypt/live/qingtu-www
 gateway=aust-ai-production-gateway-1
 if [[ -f $tls/domains/www.conf && -f $tls/www.pem ]] &&
+    openssl x509 -in "$tls/www.pem" -noout -checkhost "$apex" | grep -q 'does match certificate' &&
     openssl x509 -in "$tls/www.pem" -noout -checkend 1728000 >/dev/null; then
     exit 0
 fi
 # Never request a certificate for an unconfigured or misdirected domain.
-if [[ $(dig +short A "$host" | sort -u) != 43.143.94.32 || -n $(dig +short AAAA "$host") ]]; then
-    echo "Waiting for $host DNS"
-    exit 0
-fi
+for domain in "$host" "$apex"; do
+    if [[ $(dig +short A "$domain" | sort -u) != 43.143.94.32 || -n $(dig +short AAAA "$domain") ]]; then
+        echo "Waiting for $domain DNS"
+        exit 0
+    fi
+done
 exec 9>/run/lock/aust-ai-release.lock
 flock -x -w 120 9
 if [[ -n $(find /run -maxdepth 1 -name qingtu-www.attempt -mmin -360 -print -quit) ]]; then
@@ -24,9 +28,11 @@ if [[ -n $(find /run -maxdepth 1 -name qingtu-www.attempt -mmin -360 -print -qui
 fi
 touch /run/qingtu-www.attempt
 /opt/qingtu-certbot/bin/certbot certonly --non-interactive --agree-tos --keep-until-expiring \
-    --webroot -w /var/lib/qingtu-acme --cert-name qingtu-www -d "$host"
-openssl verify -CApath /etc/ssl/certs -verify_hostname "$host" \
-    -untrusted "$lineage/chain.pem" "$lineage/cert.pem"
+    --webroot -w /var/lib/qingtu-acme --cert-name qingtu-www --expand -d "$host" -d "$apex"
+for domain in "$host" "$apex"; do
+    openssl verify -CApath /etc/ssl/certs -verify_hostname "$domain" \
+        -untrusted "$lineage/chain.pem" "$lineage/cert.pem"
+done
 openssl x509 -in "$lineage/cert.pem" -noout -checkend 86400
 # The gateway already mounts this root-only directory read-only. Swap a single PEM atomically.
 tmp=$(mktemp -d "$tls/.www-XXXXXXXX")
@@ -47,6 +53,8 @@ docker exec "$gateway" nginx -t
 docker exec "$gateway" nginx -s reload
 curl --noproxy '*' --retry 5 --retry-delay 1 --retry-all-errors --max-time 8 \
     --resolve "$host:443:10.0.0.15" -fsS "https://$host/" | cmp - beta-updates/site/index.html
+[[ $(curl --noproxy '*' --retry 5 --retry-all-errors --max-time 8 --resolve "$apex:443:10.0.0.15" \
+    -fsS -o /dev/null -w '%{http_code} %{redirect_url}' "https://$apex/download") == "308 https://$host/download" ]]
 trap - EXIT
 rm -f "$tmp/previous.pem" "$tmp/previous.conf" /run/qingtu-www.attempt
 rmdir "$tmp"
