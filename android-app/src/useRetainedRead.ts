@@ -3,6 +3,7 @@ import { AppState } from 'react-native';
 import { errorMessage } from './api';
 import { AppError } from './network';
 import { RetainedReadCache } from './retainedReadCache';
+import { onReconnect } from './connectivity';
 import type { Remote } from './useRemote';
 
 export const ACTIVITY_REFRESH = 2 * 60_000;
@@ -62,14 +63,22 @@ export function useRetainedRead<T>(
       });
     }
 
+    function retryFailedRead() {
+      const last = cache.get(key);
+      if (last?.refreshError || last?.state.type === 'error' &&
+        ['network', 'timeout', 'server'].includes(last.state.kind ?? '')) cache.invalidate(key);
+      check();
+    }
+    const unsubscribe = onReconnect(retryFailedRead);
     const listener = AppState.addEventListener('change', state => {
-      if (state === 'active') check();
+      if (state === 'active') retryFailedRead();
       else clearTimeout(timer);
     });
-    check();
+    retryFailedRead();
     return () => {
       disposed = true;
       clearTimeout(timer);
+      unsubscribe();
       listener.remove();
       controller?.abort();
       if (pending.current === request) pending.current = null;

@@ -4,7 +4,7 @@
 
 ## 传输与身份
 
-- Java 直连私有接口使用应用 Bearer，用户归属由认证上下文决定。应用会话长期有效，退出、撤销或禁用账号后不能继续使用。登录响应保留兼容旧版的 expiresAt 字段。教务 Token 和动态密钥仍以学校的有效性判断为准，仅在 Java 进程内持有，服务重启后可单独重连教务。已登录设备重连本人教务时复用现有应用会话。二课授权独立。
+- Java 直连私有接口使用应用 Bearer，用户归属由认证上下文决定。应用会话长期有效，退出、撤销或禁用账号后不能继续使用。登录响应保留兼容旧版的 expiresAt 字段。配置 `AUST_SECOND_CLASSROOM_TOKEN_KEY` 后，Java 按用户、应用会话和授权版本加密保存配对的教务 Token、动态密钥与项目范围，重启后可恢复。未配置时仅在内存保存。退出应用或断开教务会清除本设备的教务凭据。重新授权复用本人应用会话。二课授权独立。
 - 当前试用网关使用Basic认证，App通过 `X-Aust-Session` 发送应用会话；[Nginx](../deployment/nginx.conf)映射为上游Authorization，[proxy-headers](../deployment/proxy-headers.conf)负责转发。不要混用两层凭据。
 - 公告/学院/校园服务在Java中可公开读，网关仍有试用入口认证；内部导入使用独立服务Bearer，仅允许回环或HTTPS，见 [NoticeSecurity](../backend-java/backend-java/src/main/java/dev/austai/backend/notice/NoticeSecurity.java)。
 - 修改任何契约同步检查Java DTO/Controller、[Python schemas](../ai-service/app/schemas.py)、[移动端contracts](../android-app/src/contracts.ts)、[api.ts](../android-app/src/api.ts)与网关HTTP方法允许列表。
@@ -132,7 +132,9 @@ Android `SecondClassPortal` 使用官方 HTTPS origin 的 HTML bootstrap，在�
 
 ## 今日校园请假与查寝
 
-Java 路由前缀 `/api/v1/cpdaily`，全部使用本人青途应用会话。今日校园 IAP 与教务、二课分别独立授权，`GET /api/v1/integrations/status` 同时返回 `cpdaily` 连接状态。密码登录和官方扫码都核验学校及当前青途学号。有配置 `AUST_SECOND_CLASSROOM_TOKEN_KEY` 的实例用独立的加密上下文按用户持久化校园 Cookie，青途重新登录或 Java 重启后可以复用。今日校园会话到期、被校方拒绝或用户解除授权后需重新授权。未配置加密密钥的本地实例继续使用两小时内存会话。密码只用于当次登录，Cookie 与密码均不返回 App。
+Java 路由前缀 `/api/v1/cpdaily`，全部使用本人青途应用会话。今日校园 IAP 与教务、二课分别独立授权。密码登录和官方扫码都核验学校及当前青途学号。配置 `AUST_SECOND_CLASSROOM_TOKEN_KEY` 后，Java 用独立的加密上下文按用户持久化校园 Cookie，未配置时使用两小时内存会话。密码仅用于当次登录，Cookie 与密码均不返回 App。
+
+`GET /api/v1/integrations/status` 的 `cpdaily.status` 在本机刚恢复授权或核验超过两分钟时返回 `UNKNOWN`。App 独立请求 `GET /api/v1/cpdaily/session` 核对本人身份，业务入口也执行同一检查。学校要求重新登录时，Java 尝试使用已有的同校单点登录会话，成功后按原授权版本有条件地保存更新后的 Cookie。仅允许重试一次只读请求。网络故障保留凭据，明确失效且无法恢复时重新授权。提交、撤回、上传、签到等写入均不自动重放。
 
 |方法|后缀|行为|
 |---|---|---|

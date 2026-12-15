@@ -6,12 +6,19 @@ const { withAndroidManifest, withMainApplication, withStringsXml, withDangerousM
 module.exports = function withAustUpdater(config, { origin }) {
   config = withAndroidManifest(config, mod => {
     const manifest = mod.modResults.manifest;
-    const permission = 'android.permission.REQUEST_INSTALL_PACKAGES';
     manifest['uses-permission'] ??= [];
-    if (!manifest['uses-permission'].some(entry => entry.$['android:name'] === permission)) {
-      manifest['uses-permission'].push({ $: { 'android:name': permission } });
+    for (const name of ['REQUEST_INSTALL_PACKAGES', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_DATA_SYNC']) {
+      const permission = 'android.permission.' + name;
+      if (!manifest['uses-permission'].some(entry => entry.$['android:name'] === permission)) {
+        manifest['uses-permission'].push({ $: { 'android:name': permission } });
+      }
     }
     const app = manifest.application[0];
+    const service = 'dev.austai.updater.AustUpdateService';
+    app.service ??= [];
+    if (!app.service.some(entry => entry.$['android:name'] === service)) app.service.push({
+      $: { 'android:name': service, 'android:exported': 'false', 'android:foregroundServiceType': 'dataSync' },
+    });
     app.provider ??= [];
     const name = 'dev.austai.updater.UpdateFileProvider';
     if (!app.provider.some(entry => entry.$['android:name'] === name)) app.provider.push({

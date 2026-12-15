@@ -57,6 +57,11 @@ test('installer receives only checked release metadata and the invitation header
   }), 'INSTALLER');
 });
 
+test('a verified background transfer can finish without launching the installer', async () => {
+  const api = createApi(endpoints);
+  assert.equal(await api.applyBetaUpdate(metadata, async () => 'READY'), 'READY');
+});
+
 test('the public Beta gateway can update without a campus or invitation credential', async () => {
   const api = createApi(endpoints, async (input, init) => {
     assert.equal(String(input), 'https://beta.example.test/updates/beta/latest.json');

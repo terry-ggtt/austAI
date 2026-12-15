@@ -58,7 +58,8 @@ Java课表先完整核验逐周同步结果，再事务发布快照；旧覆盖�
 
 |数据域|主要表|引入/演化|
 |---|---|---|
-|身份|users、auth_sessions|V3|
+|身份、按设备加密的教务授权|users、auth_sessions|V3/V22/V24|
+|今日校园授权|cpdaily_authorizations|V23|
 |课程|course_sessions、academic_schedule_day、current_schedule_sync|V1/V2/V11/V12/V14|
 |自定义课程|manual_courses、manual_course_drafts、manual_course_batch_drafts、assistant_course_operations|V12/V18/V19/V21|
 |二课|second_classroom_sessions、second_classroom_operations、second_classroom_read_snapshots|V4/V5/V13|

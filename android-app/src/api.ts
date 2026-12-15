@@ -54,6 +54,7 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
     throw new AppError('config');
   }
   let session: string | null = null;
+  let platformChanged: (() => void) | undefined;
   /** Apply the same gateway and app identity headers to fetch and native image uploads. */
   function headers(personal: boolean, json: boolean): Record<string, string> {
     return { Accept: 'application/json', ...(json ? { 'Content-Type': 'application/json' } : {}),
@@ -106,6 +107,7 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
           if (xhr.status < 200 || xhr.status >= 300) {
             const data = wire.chat.safeParse(raw);
             if (data.success) throw new AppError('server', data.data.answer, data.data.error_code ?? undefined);
+            if (raw?.code === 'CPDAILY_SESSION_REQUIRED') platformChanged?.();
             throw cpdailyFailure(xhr.status, raw?.code) ?? new AppError('server', '图片服务暂时不可用。');
           }
           resolve(schema.parse(raw));
@@ -202,7 +204,13 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
           if (payload?.code === 'DUPLICATE_COURSE') throw new AppError('server', '已有相同课程安排，请核对后重新预览。');
           if (payload?.code === 'COURSE_CONFLICT') throw new AppError('server', '课程时间冲突，请先核对。');
         }
-        if (response.status === 401) throw new AppError('authentication');
+        if (response.status === 401) {
+          if (url.endsWith('/api/v1/auth/me')) {
+            const payload = await response.json().catch(() => null);
+            if (payload?.code === 'INVALID_TOKEN') throw new AppError('authentication', undefined, 'INVALID_TOKEN');
+          }
+          throw new AppError('authentication');
+        }
         if (response.status === 403) throw new AppError('forbidden');
         if (response.status === 429) throw new AppError('rate_limited');
         if (response.status === 404) throw new AppError('missing');
@@ -222,16 +230,24 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
         if (response.status === 504) throw new AppError('timeout');
         throw new AppError('server');
       }
-      if (response.status === 204) return schema.parse(null);
+      if (response.status === 204) {
+        if (url.endsWith('/cpdaily/session')) platformChanged?.();
+        return schema.parse(null);
+      }
       let payload: unknown;
       try { payload = await response.json(); } catch { throw new AppError('response'); }
       const parsed = schema.safeParse(payload);
       if (!parsed.success) throw new AppError('response');
+      if (method === 'POST' && url.includes('/cpdaily/session') && payload && typeof payload === 'object'
+        && 'connected' in payload && payload.connected === true) platformChanged?.();
       return parsed.data;
     } catch (error) {
       if (signal?.aborted) throw new AppError('cancelled');
       if (expired) throw new AppError(delivery ? 'chat_interrupted' : 'timeout');
-      if (error instanceof AppError) throw error;
+      if (error instanceof AppError) {
+        if (error.kind === 'expired' || error.kind === 'binding') platformChanged?.();
+        throw error;
+      }
       throw new AppError(delivery ? 'chat_interrupted' : 'network');
     } finally {
       clearTimeout(timer);
@@ -244,6 +260,10 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
   }
 
   return {
+    onPlatformChanged(listener: () => void) {
+      platformChanged = listener;
+      return () => { if (platformChanged === listener) platformChanged = undefined; };
+    },
     cpdailySessionStatus(signal?: AbortSignal) {
       return cpdaily('session', wire.cpdailySessionStatus, signal);
     },
@@ -340,7 +360,7 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
     },
     /** Pass only optional gateway authorization to the fixed-origin Android installer. */
     applyBetaUpdate(update: wire.BetaUpdate, install: (code: number, size: number, digest: string,
-      header: string) => Promise<'INSTALLER' | 'PERMISSION'>) {
+      header: string) => Promise<'INSTALLER' | 'PERMISSION' | 'READY'>) {
       if (new URL(addresses.java).protocol !== 'https:') throw new AppError('config');
       const metadata = wire.betaUpdate.parse(update);
       return install(metadata.versionCode, metadata.size, metadata.sha256, authorization ?? '');

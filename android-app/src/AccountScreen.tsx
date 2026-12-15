@@ -4,8 +4,9 @@ import { Alert, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react
 import { AiCharacter } from './AiCharacter';
 import { errorMessage, type CampusApi } from './api';
 import { c, Chip, Panel, ReadError, sourceTime, StatusBadge } from './campusUi';
-import { DIRECTORY_REFRESH, type RetainedRead, useRetainedRead } from './useRetainedRead';
+import { ACTIVITY_REFRESH, type RetainedRead, useRetainedRead } from './useRetainedRead';
 import type { Login } from './contracts';
+import { platformStatus } from './sessionRecovery';
 import { AppError } from './network';
 import { MotionPressable } from './motion';
 import { Button, colors, Heading, Icon, StatusBox, styles } from './ui';
@@ -20,7 +21,7 @@ export function AccountScreen({
   openLeave, openCheckin, onScrollActivity, checkForUpdate,
 }: {
   api: CampusApi; session: Pick<Login, 'user'> | null; active: boolean; authorize: (kind: Platform) => void; onLogout: () => void;
-  scope: unknown; binding: RetainedRead<Awaited<ReturnType<CampusApi['integrations']>>>; onAuthorizationChanged: () => void;
+  scope: unknown; binding: RetainedRead<Awaited<ReturnType<CampusApi['integrations']>>>; onAuthorizationChanged: (platform: Platform) => void;
   checkForUpdate?: () => void;
   openTimetable: () => void; openGrades: () => void; openSecond: () => void; openAssistant: () => void; openExams: () => void;
   openLeave?: () => void; openCheckin?: () => void; onScrollActivity?: () => void;
@@ -33,38 +34,50 @@ export function AccountScreen({
   const pending = useRef(false);
   const data = binding.state.type === 'ready' ? binding.state.data : null;
   const connected = !!session && data?.secondClassroom.status === 'ACTIVE';
-  const profile = useRetainedRead(active && connected, 'second-profile', api.secondProfile, DIRECTORY_REFRESH, scope);
+  const profile = useRetainedRead(active && connected, 'second-profile', api.secondProfile, ACTIVITY_REFRESH, scope);
+  const academicBound = !!session && data?.academic.status === 'CONNECTED';
+  const cpdailyBound = !!session && ['UNKNOWN', 'CONNECTED'].includes(data?.cpdaily?.status ?? '');
+  const projects = useRetainedRead(active && academicBound, 'academic-projects', api.projects, ACTIVITY_REFRESH, scope);
+  const daily = useRetainedRead(active && cpdailyBound, 'cpdaily-session', api.cpdailySessionStatus, ACTIVITY_REFRESH, scope);
+  const refreshing = binding.refreshing || profile.refreshing || projects.refreshing || daily.refreshing;
   const metadata = connected && profile.state.type === 'ready' ? profile.state.data : null;
   function refresh() {
     binding.retry();
     if (connected) profile.retry();
+    if (academicBound) projects.retry();
+    if (cpdailyBound) daily.retry();
   }
 
   /** Executes one user-confirmed account operation and refreshes displayed platform statuses. */
-  async function accountAction(action: () => Promise<unknown>, logout = false) {
+  async function accountAction(action: () => Promise<unknown>, platform: Platform | 'LOGOUT') {
     if (pending.current) return;
     pending.current = true; setBusy(true); setError('');
     try {
       await action();
-      if (logout) onLogout();
-      else onAuthorizationChanged();
+      if (platform === 'LOGOUT') onLogout();
+      else onAuthorizationChanged(platform);
     } catch (failure) {
-      if (logout && failure instanceof AppError && failure.kind === 'authentication') onLogout();
+      if (platform === 'LOGOUT' && failure instanceof AppError && failure.kind === 'authentication') onLogout();
       else setError(errorMessage(failure));
     } finally { pending.current = false; setBusy(false); }
   }
 
   /** Maps the actual connection state to a stable display label. */
   function label(status?: string) {
+    if (status === 'UNKNOWN') return '待核验';
     if (status === 'CONNECTED' || status === 'ACTIVE') return '已连接';
     if (status === 'NOT_BOUND' || status === 'AUTH_REQUIRED') return '未连接';
     return status ? '已过期或需要重新授权' : '待核验';
   }
 
-  const academicConnected = data?.academic.status === 'CONNECTED';
-  const secondConnected = data?.secondClassroom.status === 'ACTIVE';
-  const cpdailyStatus = data?.cpdaily?.status ?? 'NOT_BOUND';
+  const latest = binding.refreshError ? null : data;
+  const academicStatus = platformStatus(latest?.academic.status, projects);
+  const secondStatus = platformStatus(latest?.secondClassroom.status, profile);
+  const cpdailyStatus = platformStatus(latest?.cpdaily?.status, daily, daily.state.type === 'ready' && daily.state.data.connected);
+  const academicConnected = academicStatus === 'CONNECTED';
+  const secondConnected = secondStatus === 'CONNECTED';
   const cpdailyConnected = cpdailyStatus === 'CONNECTED';
+  const pendingCheck = [academicStatus, secondStatus, cpdailyStatus].includes('UNKNOWN');
 
   const serviceRows = [
     { title: '我的课表', icon: 'calendar-outline' as const, onPress: openTimetable },
@@ -79,7 +92,7 @@ export function AccountScreen({
   return <View style={styles.root} testID="account-screen">
     <Heading title="我的" />
     <ScrollView contentContainerStyle={[styles.content, { paddingBottom: 80 }]} onScrollBeginDrag={onScrollActivity} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}
-      refreshControl={session ? <RefreshControl refreshing={binding.refreshing || profile.refreshing} onRefresh={refresh} /> : undefined}>
+      refreshControl={session ? <RefreshControl refreshing={refreshing} onRefresh={refresh} /> : undefined}>
       {/* Editorial Student Identity Card */}
       <View style={s.profileCard}>
         <View style={s.profileTop}>
@@ -121,9 +134,11 @@ export function AccountScreen({
 
       <View style={c.row}>
         <Text style={styles.sectionTitle}>平台授权</Text>
-        {session && <Button title="刷新" quiet disabled={binding.refreshing || profile.refreshing} onPress={refresh} />}
+        {session && <Button title="刷新" quiet disabled={refreshing} onPress={refresh} />}
       </View>
-      {session && (binding.refreshError || profile.refreshError) && <Text style={styles.subtitle}>暂未刷新，仍显示上次读取的数据。</Text>}
+      {session && data && pendingCheck && <Text style={styles.subtitle}>
+        {refreshing ? '正在核验平台授权…' : '部分平台暂时无法核验，已保留授权。联网后可刷新。'}
+      </Text>}
       {session && binding.state.type === 'loading' && <StatusBox title="读取授权状态" busy />}
       {binding.state.type === 'error' && <ReadError error={binding.state.message} retry={binding.retry} />}
 
@@ -139,12 +154,13 @@ export function AccountScreen({
                 ? <Text style={s.authMeta}>同步于 {sourceTime(data.academic.lastSyncedAt)}</Text>
                 : <Text style={s.authMeta}>课表、成绩与空教室排课</Text>}
             </View>
-            <StatusBadge text={session ? label(data?.academic.status) : '未连接'} warning={!!session && !academicConnected} />
+            <StatusBadge text={session ? label(academicStatus) : '未连接'} warning={!!session && !academicConnected} />
           </View>
           <View style={c.row}>
-            <Chip text={session ? '重新授权' : '前往登录'} onPress={() => authorize('ACADEMIC')} />
-            {academicConnected && <Chip text="退出教务" onPress={() => Alert.alert('退出教务授权', undefined, [
-              { text: '取消', style: 'cancel' }, { text: '退出', onPress: () => { void accountAction(api.disconnectAcademic); } },
+            {session && academicStatus === 'UNKNOWN' ? <Chip text="重新核验" onPress={refresh} />
+              : <Chip text={session ? '重新授权' : '前往登录'} onPress={() => authorize('ACADEMIC')} />}
+            {academicBound && <Chip text="退出教务" onPress={() => Alert.alert('退出教务授权', undefined, [
+              { text: '取消', style: 'cancel' }, { text: '退出', onPress: () => { void accountAction(api.disconnectAcademic, 'ACADEMIC'); } },
             ])} />}
           </View>
         </Panel>
@@ -158,12 +174,13 @@ export function AccountScreen({
               <Text style={c.label}>第二课堂</Text>
               <Text style={s.authMeta}>活动学时检索、报名核验与网页免登</Text>
             </View>
-            <StatusBadge text={session ? label(data?.secondClassroom.status) : '未连接'} warning={!!session && !secondConnected} />
+            <StatusBadge text={session ? label(secondStatus) : '未连接'} warning={!!session && !secondConnected} />
           </View>
           <View style={c.row}>
-            <Chip text={secondConnected ? '重新授权' : '前往二课登录'} onPress={() => authorize('SECOND_CLASSROOM')} />
-            {secondConnected && <Chip text="退出二课" onPress={() => Alert.alert('退出第二课堂授权', undefined, [
-              { text: '取消', style: 'cancel' }, { text: '退出', onPress: () => { void accountAction(api.disconnectSecond); } },
+            {session && secondStatus === 'UNKNOWN' ? <Chip text="重新核验" onPress={refresh} />
+              : <Chip text={secondConnected ? '重新授权' : '前往二课登录'} onPress={() => authorize('SECOND_CLASSROOM')} />}
+            {connected && <Chip text="退出二课" onPress={() => Alert.alert('退出第二课堂授权', undefined, [
+              { text: '取消', style: 'cancel' }, { text: '退出', onPress: () => { void accountAction(api.disconnectSecond, 'SECOND_CLASSROOM'); } },
             ])} />}
           </View>
         </Panel>
@@ -175,16 +192,17 @@ export function AccountScreen({
             </View>
             <View style={c.grow}>
               <Text style={c.label}>今日校园</Text>
-              {data?.cpdaily?.verifiedAt
+              {cpdailyConnected && data?.cpdaily?.verifiedAt
                 ? <Text style={s.authMeta}>已授权于 {sourceTime(data.cpdaily.verifiedAt)}</Text>
                 : <Text style={s.authMeta}>请假申请、销假办理与三通道查寝通知</Text>}
             </View>
             <StatusBadge text={session ? label(cpdailyStatus) : '未连接'} warning={!!session && !cpdailyConnected} />
           </View>
           <View style={c.row}>
-            <Chip text={cpdailyConnected ? '重新授权' : '前往今日校园授权'} onPress={() => authorize('CPDAILY')} />
-            {cpdailyConnected && <Chip text="退出今日校园" onPress={() => Alert.alert('退出今日校园授权', undefined, [
-              { text: '取消', style: 'cancel' }, { text: '退出', onPress: () => { void accountAction(() => api.cpdailyDisconnect()); } },
+            {session && cpdailyStatus === 'UNKNOWN' ? <Chip text="重新核验" onPress={refresh} />
+              : <Chip text={cpdailyConnected ? '重新授权' : '前往今日校园授权'} onPress={() => authorize('CPDAILY')} />}
+            {cpdailyBound && <Chip text="退出今日校园" onPress={() => Alert.alert('退出今日校园授权', undefined, [
+              { text: '取消', style: 'cancel' }, { text: '退出', onPress: () => { void accountAction(() => api.cpdailyDisconnect(), 'CPDAILY'); } },
             ])} />}
             {openLeave && <Chip text="进入请假/销假" onPress={openLeave} />}
           </View>
@@ -217,12 +235,12 @@ export function AccountScreen({
         {checkForUpdate && <Chip text="检查更新" onPress={checkForUpdate} />}
       </View>
       {settings && <Panel><Text style={styles.subtitle}>{settings === 'privacy'
-        ? '教务、第二课堂和今日校园授权分别由服务端按当前会话安全隔离。本机加密保存登录会话、近期课表、考试、已读成绩和上次选择的审批人。退出时清除会话和学业查询缓存，个人考试提醒与审批人偏好按账号保留。'
+        ? '服务端按设备加密保存教务会话，按账号加密保存二课和今日校园授权。三个平台均不保存密码。本机加密保存登录会话、近期课表、考试、已读成绩和上次选择的审批人。退出时清除会话和学业查询缓存，个人考试提醒与审批人偏好按账号保留。'
         : `青途 ${Constants.expoConfig?.version} · 非学校官方校园智能助手`}</Text></Panel>}
       {error && <StatusBox title="账号操作未完成">{error}</StatusBox>}
       {busy && <StatusBox title="正在更新授权" busy />}
       {session && <Button title="退出应用账号" quiet disabled={busy} onPress={() => Alert.alert('退出青途？', '再次登录后可继续查看本人校园数据。', [
-        { text: '取消', style: 'cancel' }, { text: '退出登录', style: 'destructive', onPress: () => { void accountAction(api.logout, true); } },
+        { text: '取消', style: 'cancel' }, { text: '退出登录', style: 'destructive', onPress: () => { void accountAction(api.logout, 'LOGOUT'); } },
       ])} />}
     </ScrollView>
   </View>;

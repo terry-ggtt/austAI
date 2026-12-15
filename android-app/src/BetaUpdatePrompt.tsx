@@ -6,7 +6,7 @@ import type { BetaUpdate } from './contracts';
 import { Button, colors, radius, spacing, styles } from './ui';
 
 type Installer = {
-  install(code: number, size: number, digest: string, header: string): Promise<'INSTALLER' | 'PERMISSION'>;
+  install(code: number, size: number, digest: string, header: string): Promise<'INSTALLER' | 'PERMISSION' | 'READY'>;
   canInstall(): Promise<boolean>;
 };
 const installer = NativeModules.AustUpdater as Installer | undefined;
@@ -19,6 +19,7 @@ export function BetaUpdatePrompt({ api, currentVersion, manualCheck }: {
   const [visible, setVisible] = useState(false);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [readyDigest, setReadyDigest] = useState<string>();
   const [message, setMessage] = useState('');
   const activeUpdate = useRef<BetaUpdate | null>(null);
   const [progress, setProgress] = useState<ReturnType<typeof readBetaUpdateProgress>>(null);
@@ -68,7 +69,10 @@ export function BetaUpdatePrompt({ api, currentVersion, manualCheck }: {
     setBusy(true);
     try {
       const result = await api.applyBetaUpdate(update, (...args) => installer.install(...args));
-      if (result === 'PERMISSION') {
+      setReadyDigest(update.sha256);
+      if (result === 'READY') {
+        setMessage('更新已下载并通过校验，可以安装了。');
+      } else if (result === 'PERMISSION') {
         pendingPermission.current = update;
         setMessage('请在系统设置中允许青途安装应用，返回后继续。');
       } else setMessage('已打开 Android 安装界面，请按系统提示完成更新。');
@@ -121,7 +125,8 @@ export function BetaUpdatePrompt({ api, currentVersion, manualCheck }: {
           <ActivityIndicator color={colors.forest} />
           <Text style={styles.subtitle}>正在准备更新…</Text>
         </View>)}
-        {metadata && !!installer && !busy && <Button title="立即更新"
+        {busy && progress?.phase === 'downloading' && <Text style={styles.subtitle}>可以切换到其他应用，下载完成后回到青途安装。</Text>}
+        {metadata && !!installer && !busy && <Button title={readyDigest === metadata.sha256 ? '继续安装' : '立即更新'}
           testID="install-beta-update" onPress={() => { void install(metadata); }} />}
         <Button title={metadata ? '稍后' : '关闭'} quiet disabled={busy} onPress={close} />
       </View>

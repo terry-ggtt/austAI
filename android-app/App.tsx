@@ -11,6 +11,8 @@ import { z } from 'zod';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AcademicCache, recentVerification } from './src/academicCache';
+import { onReconnect, watchConnectivity } from './src/connectivity';
+import { recoveryAfterFailure } from './src/sessionRecovery';
 import { useSnapshot } from './src/useSnapshot';
 import { examSchedule, semesters } from './src/contracts';
 import { Chip, Panel, c } from './src/campusUi';
@@ -37,7 +39,7 @@ import { PersonaPickerModal } from './src/PersonaPickerModal';
 import { PersonaProvider } from './src/personas';
 import { CourseDetail, TimetableScreen } from './src/TimetableScreen';
 import { TimetableCache } from './src/timetableCache';
-import { colors, Heading, Icon, IconButton, radius, spacing, StatusBox, styles } from './src/ui';
+import { Button, colors, Heading, Icon, IconButton, radius, spacing, StatusBox, styles } from './src/ui';
 
 const destinations = [
   { id: 'home', label: '首页', icon: 'home-outline', activeIcon: 'home' },
@@ -108,8 +110,10 @@ type LeaveCompletion = { chatId: string; taskId: string; revision: string; error
 
 /** Owns the six tabs and chat, detail stack and the lifetime of all private on-device views. */
 function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?: () => void }) {
+  useEffect(watchConnectivity, []);
   const [session, setSession] = useState<DeviceSession | null>(null);
   const [offlineOwner, setOfflineOwner] = useState<string>();
+  const [waitingForNetwork, setWaitingForNetwork] = useState(false);
   const [restoreAttempt, setRestoreAttempt] = useState(0);
   const timetableCache = useMemo(() => new TimetableCache(SecureStore, api.sessionStorageKey + '.timetable'), [api]);
   const ownerId = session?.user.id ?? offlineOwner;
@@ -151,7 +155,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
   const [courseChange, setCourseChange] = useState<{ date?: string; revision: number }>();
   const current = stack.at(-1);
   const noticesInStack = stack.some(route => route.kind === 'notices');
-  const credential = auth?.platform ?? (checked && !guest && !session ? 'ACADEMIC' : null);
+  const credential = auth?.platform ?? (checked && !guest && !session && !waitingForNetwork ? 'ACADEMIC' : null);
   const masked = Boolean(current || credential || !checked);
   const activityVisible = !credential && checked && current?.kind === 'activity';
   const detailRoute = current?.kind === 'activity' ? current : lastActivity;
@@ -179,8 +183,19 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
     else officialExams.retry();
   };
   const activityCache = useMemo(() => new RetainedReadCache<Awaited<ReturnType<CampusApi['browseActivities']>>>(), [campusScope]);
+  const [integrationRevision, setIntegrationRevision] = useState(0);
+  const integrationScope = useMemo(() => ({ campusScope, integrationRevision }), [campusScope, integrationRevision]);
   const campusBinding = useRetainedRead(!!session && !masked && (tab === 'activities' || tab === 'account'),
-    'integrations', api.integrations, ACTIVITY_REFRESH, campusScope);
+    'integrations', api.integrations, ACTIVITY_REFRESH, integrationScope);
+  const refreshBindings = campusBinding.retry;
+  useEffect(() => api.onPlatformChanged(() => {
+    // Keep a failed profile check visible. Resetting its scope here would start the same check again.
+    if (!masked && tab === 'account') refreshBindings();
+    else setIntegrationRevision(value => value + 1);
+  }), [api, masked, tab, refreshBindings]);
+  useEffect(() => {
+    if (access) return onReconnect(() => setIntegrationRevision(value => value + 1));
+  }, [access]);
 
   /** Restores the app session against Java independently of school authorization. */
   useEffect(() => {
@@ -194,12 +209,13 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
     const foreground = AppState.addEventListener('change', state => {
       if (retryTimer && state === 'active') reconnect();
     });
+    const unsubscribe = onReconnect(() => { if (retryTimer) reconnect(); });
     async function restore() {
       let cached: z.infer<typeof savedSession> | undefined;
       try {
         const value = await SecureStore.getItemAsync(api.sessionStorageKey);
         if (controller.signal.aborted) return;
-        if (!value) { setOfflineOwner(undefined); return; }
+        if (!value) { setOfflineOwner(undefined); setWaitingForNetwork(false); return; }
         cached = savedSession.parse(JSON.parse(value));
         api.setSession(cached.accessToken);
         const localOwner = cached.ownerId;
@@ -213,7 +229,9 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
         }
         const owner = await api.me(controller.signal);
         if (controller.signal.aborted) return;
+        if (cached.ownerId && cached.ownerId !== owner.id) throw new AppError('authentication', undefined, 'INVALID_TOKEN');
         timetableCache.activate(owner.id);
+        setWaitingForNetwork(false);
         setOfflineOwner(undefined);
         setRestoredChat(Boolean(cached.chatId));
         setSession({ ...cached, chatId: cached.chatId ?? newConversationId(), user: owner, verifiedAt: Date.now() });
@@ -221,15 +239,17 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
         if (!controller.signal.aborted) {
           clearTimeout(slow);
           api.setSession(null);
-          if (error instanceof AppError && ['authentication', 'forbidden'].includes(error.kind)) {
+          const recovery = recoveryAfterFailure(error, cached);
+          setWaitingForNetwork(recovery.kind === 'retry');
+          if (recovery.kind === 'revoked') {
+            setChecked(false);
             setOfflineOwner(undefined);
             await SecureStore.deleteItemAsync(academicKey).catch(() => {});
             await timetableCache.clear().catch(() => {});
             await SecureStore.deleteItemAsync(api.sessionStorageKey).catch(() => {});
-          } else if (error instanceof AppError && ['network', 'timeout', 'server'].includes(error.kind)
-            && cached?.ownerId && recentVerification(cached.verifiedAt)) {
-            timetableCache.activate(cached.ownerId);
-            setOfflineOwner(cached.ownerId);
+          } else if (recovery.kind === 'retry') {
+            if (recovery.offlineOwner) timetableCache.activate(recovery.offlineOwner);
+            setOfflineOwner(recovery.offlineOwner);
             retryTimer = setTimeout(reconnect, Math.min(60_000, 5000 * 2 ** Math.min(restoreAttempt, 4)));
           } else {
             setOfflineOwner(undefined);
@@ -244,6 +264,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
     return () => {
       clearTimeout(slow);
       clearTimeout(retryTimer);
+      unsubscribe();
       foreground.remove();
       controller.abort();
     };
@@ -322,6 +343,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
   /** Clears private UI, removes the device token and returns to the academic login gate. */
   function clearSession() {
     restoring.current?.abort();
+    setWaitingForNetwork(false);
     void cache?.clear();
     ++attempt.current; api.setSession(null); setSession(null); setAuth(null); setResume(undefined);
     setOfflineOwner(undefined);
@@ -383,6 +405,12 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
     return () => sub.remove();
   }, []);
 
+  if (checked && waitingForNetwork && !offlineOwner && !session) return <View style={styles.content}>
+    <StatusBox title="等待联网核验登录状态" action={{ title: '重新连接', run: () => setRestoreAttempt(value => value + 1) }}>
+      已保留本机登录信息，连接恢复后会自动重试。核验完成前暂不显示个人数据。
+    </StatusBox>
+    <Button title="退出本机登录" quiet onPress={clearSession} />
+  </View>;
   if (checked && offlineOwner && !session) return <View style={styles.root}>
     <View style={{ padding: 12, gap: 8 }}>
       <StatusBox title="正在显示本机缓存" action={{ title: '重新连接', run: () => setRestoreAttempt(value => value + 1) }}>
@@ -462,7 +490,14 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
           </>}
         </MotionSurface>}
         {visited.has('account') && <MotionSurface active={tab === 'account' && !masked} style={tab === 'account' ? styles.root : s.hidden}>
-          <AccountScreen api={api} scope={campusScope} binding={campusBinding} onAuthorizationChanged={() => { void cache?.clear(); void timetableCache.clear(); if (ownerId) timetableCache.activate(ownerId); setBindingRevision(value => value + 1); }}
+          <AccountScreen api={api} scope={integrationScope} binding={campusBinding} onAuthorizationChanged={platform => {
+            if (platform === 'ACADEMIC') {
+              void cache?.clear();
+              void timetableCache.clear();
+              if (ownerId) timetableCache.activate(ownerId);
+            }
+            setBindingRevision(value => value + 1);
+          }}
             checkForUpdate={checkForUpdate} session={session} active={tab === 'account' && !masked} authorize={authorize}
             onLogout={clearSession} openGrades={() => navigate('grades')} openExams={() => navigate('exams')} openTimetable={() => navigate('schedule')}
             openSecond={() => { setMyActivitiesRequest(value => value + 1); navigate('activities'); }} openLeave={() => push({ kind: 'cpdaily', section: 'leave' })} openCheckin={() => push({ kind: 'cpdaily', section: 'checkin' })} openAssistant={() => push({ kind: 'assistant-history' })} />

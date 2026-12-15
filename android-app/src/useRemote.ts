@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { errorMessage } from './api';
 import { AppError } from './network';
+import { onReconnect } from './connectivity';
 
 export type Remote<T> = { type: 'loading' } | { type: 'ready'; data: T } | { type: 'error'; message: string; kind?: AppError['kind'] };
 
@@ -19,5 +20,10 @@ export function useRemote<T>(active: boolean, load: (signal: AbortSignal) => Pro
     return () => controller.abort();
   }, [active, load, revision]);
   const retry = useCallback(() => setRevision(previous => previous + 1), []);
+  useEffect(() => {
+    if (active && state.type === 'error' && ['network', 'timeout', 'server'].includes(state.kind ?? '')) {
+      return onReconnect(retry);
+    }
+  }, [active, state, retry]);
   return { state, retry };
 }
