@@ -1,0 +1,6 @@
+[Unit]
+Description=Issue and renew the QingTu download site certificate
+After=network-online.target docker.service
+[Service]
+Type=oneshot
+ExecStart=/opt/aust-ai/beta/issue-www.sh

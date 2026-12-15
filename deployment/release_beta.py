@@ -154,14 +154,15 @@ def verify(m):
     require(live() == m, 'Public manifest mismatch')
     url = URL+filename(m)
     # Exercise the same version comparison used by the Android app.
-    run(APP/'node_modules/.bin/tsx.cmd', '-e', """
-        import {createApi} from './src/api';
+    # A .cmd wrapper can truncate multiline -e scripts and start a Node REPL on Windows.
+    run('node', '--import', 'tsx', '-e', """
+        const {createApi} = require('./src/api.ts');
         const m=JSON.parse(process.argv[1]);
         const api=createApi({java:'https://beta.example.test', agent:'https://beta.example.test'},
                             async () => Response.json(m));
         Promise.all([api.latestBetaUpdate(m.versionCode-1),api.latestBetaUpdate(m.versionCode)])
           .then(([older,current])=>{if(older?.sha256!==m.sha256 || current!==null) process.exit(1)});
-    """, json.dumps(m), cwd=APP)
+    """, json.dumps(m), cwd=APP, stdin=subprocess.DEVNULL, timeout=30)
     response = run(*CURL, '-r', '0-31', '-o', os.devnull, '-w', '%{http_code}', url, capture=True)
     require(response == '206', 'Range download unavailable')
     with tempfile.TemporaryDirectory() as temp:

@@ -119,12 +119,28 @@ PY
     "${http[@]}" "$url/updates/beta/$apk" | sha256sum | grep -F "$digest"
     snap=$(mktemp -d /opt/aust-ai/backups/ota-XXXXXXXX)
     cp -a latest.json "$snap/latest.json"
+    # Keep the public /download link on the same verified release as the app feed.
+    if [[ -L latest.apk ]]; then cp -P latest.apk "$snap/latest.apk"; fi
     echo "Previous manifest $snap/latest.json"
     tmp=$(mktemp .manifest-XXXXXXXX)
     install -m 0644 "$stage/latest.json" "$tmp"
-    trap 'cp -p "$snap/latest.json" "$tmp"; mv -Tf "$tmp" latest.json' EXIT
+    restore_feed() {
+        cp -p "$snap/latest.json" "$tmp"
+        mv -Tf "$tmp" latest.json
+        if [[ -L $snap/latest.apk ]]; then
+            rm -f -- "$tmp.link"
+            cp -P "$snap/latest.apk" "$tmp.link"
+            mv -Tf "$tmp.link" latest.apk
+        fi
+    }
+    trap restore_feed EXIT
     mv -Tf "$tmp" latest.json
     "${http[@]}" "$url/updates/beta/latest.json" | cmp - "$stage/latest.json"
+    if [[ -L latest.apk ]]; then
+        ln -s "$apk" "$tmp.link"
+        mv -Tf "$tmp.link" latest.apk
+        "${http[@]}" "$url/download" | sha256sum | grep -F "$digest"
+    fi
     trap - EXIT
     echo "Published $url/updates/beta/$apk"
     rm -f -- "$stage/$apk" "$stage/latest.json"

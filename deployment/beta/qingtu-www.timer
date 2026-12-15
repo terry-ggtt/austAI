@@ -1,0 +1,8 @@
+[Unit]
+Description=Check the QingTu site certificate twice daily
+[Timer]
+OnCalendar=*-*-* 01,13:20:00
+RandomizedDelaySec=15min
+Persistent=true
+[Install]
+WantedBy=timers.target

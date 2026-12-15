@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 360" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="far" x2="0" y2="1">
+      <stop stop-color="#97dcd8"/><stop offset="1" stop-color="#dcf5cf"/>
+    </linearGradient>
+    <linearGradient id="middle" x2=".8" y2=".3">
+      <stop stop-color="#5edfae"/><stop offset="1" stop-color="#17b7ad"/>
+    </linearGradient>
+    <linearGradient id="front" x2="0" y2="1">
+      <stop stop-color="#13b5a4"/><stop offset="1" stop-color="#007573"/>
+    </linearGradient>
+    <radialGradient id="sun">
+      <stop stop-color="#fff9c1"/><stop offset=".55" stop-color="#fff199"/><stop offset="1" stop-color="#ffe084"/>
+    </radialGradient>
+  </defs>
+  <g fill="#fff" opacity=".62">
+    <path d="M0 10Q58 9 81 68Q131 47 157 93Q193 84 233 112H0Z"/>
+    <path d="M1600 33Q1558 11 1515 63Q1458 38 1436 110Q1393 99 1368 139H1600Z"/>
+  </g>
+  <g stroke="#fff" fill="none" stroke-linecap="round">
+    <path d="M46 126h212m-30-28h72m-86 40h111M1480 155h120m-216-46h39" stroke-width="5" opacity=".73"/>
+    <path d="M587 105q15 0 23 10 7-14 23-16m-93 33q10 0 16 7 7-10 14-9" stroke-width="4"/>
+  </g>
+  <circle cx="891" cy="188" r="124" fill="#fff7bb" opacity=".29"/>
+  <circle cx="891" cy="188" r="93" fill="#fff4ae" opacity=".51"/>
+  <circle cx="891" cy="188" r="73" fill="url(#sun)"/>
+  <path d="M0 144Q184 135 435 218T895 209T1260 180T1600 108V360H0Z" fill="url(#far)"/>
+  <g transform="translate(0 28)">
+    <path fill="#56c1bb" d="M128 244v-65h17v-16h10v16h25v-28h20v-16l48-26v-18h4v18l48 26v16h20v28h23v-16h10v16h17v65Z"/>
+    <path fill="#228f9f" d="M191 136l59-30 59 30Zm-18 15h154v5H173zm-53 27h258v5H120Z"/>
+    <path d="M151 193h198m-198 14h198m-146-41h94" stroke="#d7f9d6" stroke-width="7" stroke-dasharray="9 9"/>
+    <circle cx="250" cy="143" r="6" fill="#fff7c5"/>
+  </g>
+  <path d="M0 199Q238 179 517 245C788 304 1112 172 1326 196Q1509 205 1600 149V360H0Z" fill="url(#middle)"/>
+  <path d="M0 263Q324 205 739 265T1600 202V360H0Z" fill="url(#front)"/>
+  <path d="M0 309Q295 261 493 319T1003 330T1600 274V360H0Z" fill="#036365" opacity=".4"/>
+</svg>

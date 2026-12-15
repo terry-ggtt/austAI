@@ -290,3 +290,11 @@ Android Beta 17（`2.1.0-beta.17`，`versionCode 20`）已完成备案签名并�
 - 服务器回滚点均在 `/opt/aust-ai/backups/`，包括数据库备份 `aust-ai-20261213T014504Z-ahSIJgWj`、Agent 配置 `cutover-agent-hDREMW7B` 和上一版清单 `ota-hnd1e5B9/latest.json`。
 - Agent 最终离线回归 452 通过、5 项 Redis 跳过、17 项在线测试未选择。Android 类型检查通过，95 项测试通过，1 项联网契约跳过。未验收真机安装、真实登录或校园写入。
 - 本轮使用 [常规发布脚本](RELEASE_WORKFLOW.md) 的 `agent` 和 `ota` 命令。自动递增下一版本和拒绝重复发布已在隔离模拟中验证。
+
+### 2026-12-15 青途 Beta 23
+
+- Java `eda35b4` 已上线，Flyway V24 成功。Agent 和 Android 对应 [e9a32ec](https://github.com/terry-ggtt/austAI/commit/e9a32ecd8a2776718c41363411420e16d1795bba)。修复三平台授权恢复，支持更新包后台下载。Java、Agent、网关、PostgreSQL 和 Redis 健康检查通过。
+- [Beta 23 签名 APK](https://43.143.94.32/updates/beta/qingtu-26-fdd715f461a06499933ac6709939c125155032704cbb76d0c6b39818b9439b86.apk) 版本码 26，大小 105,106,409 字节。公网 IP 和 [域名下载](https://www.austai.top/download) 均完整下载，SHA-256 为 `fdd715f461a06499933ac6709939c125155032704cbb76d0c6b39818b9439b86`，v2 签名与原证书一致。Windows 多行脚本进入交互模式后，改由 Node 直接加载 tsx，单独续跑 `verify` 通过。Beta 22 能发现更新，Beta 23 无重复提示。
+- [下载页](https://www.austai.top/) 已启用 HTTPS 和自动续期。Chrome 在 320、390、820、1440 像素宽度下检查布局，验证二维码、播放、拖动和下载。网页提供 720p 宣传片，GitHub 保留 1080p 原片。隔离测试覆盖后续 OTA 的下载链接切换、失败恢复及未部署站点的旧环境。
+- 服务器恢复点在 `/opt/aust-ai/backups/`。Java 使用 `cutover-beta23-7zsTD7xM` 和 `aust-ai-20261215T080015Z-YaEhlAI5`，Agent 使用 `cutover-agent-x8EZqXnD` 和 `aust-ai-20261215T083236Z-74dX9vm8`，上版清单为 `ota-DjDNHFIy/latest.json`，站点变更前的网关配置为 `web-9torjyxo`。
+- Agent 离线测试 466 通过、5 跳过、17 未选，Android 类型检查通过，106 项测试通过、1 项跳过。另行选跑的跨服务图片加课场景只返回识别结果，未形成草稿。真实校园账号、实体机覆盖安装及后台下载未验收。

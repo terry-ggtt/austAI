@@ -27,5 +27,6 @@
 
 ## 发布与专项验证
 
+- [青途下载页](https://www.austai.top/) · [页面源码](../deployment/beta/landing/) · [静态资源打包](../deployment/beta/prepare-landing.ps1) · [站点路由](../deployment/beta/landing.conf) · [域名证书](../deployment/beta/issue-www.sh)
 - [常规 Beta 发布](RELEASE_WORKFLOW.md) · [PowerShell 入口](../Release-Beta.ps1) · [发布控制脚本](../deployment/release_beta.py) · [服务器切换](../deployment/scripts/release-beta.sh)
 - [Agent 性能实战](AGENT_LATENCY_CASE_STUDY.md) · [学生对话回归](../ai-service/tests/test_student_dialogues.py) · [Android 体验实战](ANDROID_UX_CASE_STUDY.md)

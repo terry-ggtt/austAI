@@ -1,12 +1,11 @@
 # 当前状态与恢复点
 
-最后核验：2026-12-12。生产发布记录维护在 [BETA_RELEASE](BETA_RELEASE.md)，前序本地记录可在审计基准的同名文件查询。
+最后核验日期为 2026-12-15。生产发布记录维护在 [BETA_RELEASE](BETA_RELEASE.md)，前序本地记录可在审计基准的同名文件查询。
 
 ## 当前实现
 
-- 2026-12-14 核对公网更新清单为 Beta 22（版本码 25）。三平台授权恢复与后台更新下载改动尚未发布。Java 需要先应用 V24 并沿用原加密密钥。历史进程中未落盘的教务会话无法迁移，首次切换后可能需要重新连接一次。后台下载从安装含新更新器的客户端后生效。
-
-- 已发布 Beta 18（版本码 21），Agent 与 App 对应提交 `7fc90f8`。回滚点及下载校验见 [发布记录](BETA_RELEASE.md#2026-12-12-青途-beta-18)。下一轮常规 Agent 和 Android 发布使用 [Release-Beta.ps1](RELEASE_WORKFLOW.md)。
+- 已发布 Beta 23（版本码 26），Java 对应 `eda35b4`，Agent 和 Android 对应 `e9a32ec`。Java 已应用 V24 并沿用原加密密钥。三平台支持断网后恢复授权状态，历史进程中未落盘的教务会话首次切换后可能需要重新连接一次。后台下载从安装含新更新器的客户端后生效。
+- [青途下载页](https://www.austai.top/) 提供第四版宣传片、手机扫码和 [Android 直接下载](https://www.austai.top/download)。发布、校验和回滚见 [常规发布说明](RELEASE_WORKFLOW.md) 和 [Beta 23 记录](BETA_RELEASE.md#2026-12-15-青途-beta-23)。
 
 - 教务登录与个人会话通过 Java 验证。课表、成绩、绩点、考试和空教室继续使用本人授权及教务目录。`backend-java/backend-java` 仍是 Maven 工程。
 - Agent 对明确的今日、明日和整周课表直接调用 Java。其他请求支持结构化规划及有界回退，文本与图片在配置 Redis 时共享模型日配额。
