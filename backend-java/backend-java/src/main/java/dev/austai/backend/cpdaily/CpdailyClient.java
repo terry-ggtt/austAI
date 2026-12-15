@@ -47,19 +47,34 @@ class CpdailyClient {
         this.json = json;
     }
 
-    record Session(HttpClient http, CookieManager cookies) {}
+    record Session(HttpClient http, CookieManager cookies, Map<HttpCookie, Long> deadlines) {
+        Session(HttpClient http, CookieManager cookies) {
+            this(http, cookies, new IdentityHashMap<>());
+        }
+        @Override public String toString() { return "Session[REDACTED]"; }
+    }
     private record StoredCookie(String name, String value, String domain, String path, int version,
                                 boolean secure, boolean httpOnly, Long expiresAt) {}
     record QrChallenge(Session session, String qrId, String referer, String imageBase64) {}
     record QrPollResult(int status, String redirectUrl) {}
 
     String exportCookies(Session session, Instant now) {
-        var cookies = session.cookies().getCookieStore().get(URI.create(ORIGIN)).stream()
-                .filter(cookie -> !cookie.hasExpired())
-                .map(cookie -> new StoredCookie(cookie.getName(), cookie.getValue(), cookie.getDomain(), cookie.getPath(),
-                        cookie.getVersion(), cookie.getSecure(), cookie.isHttpOnly(), cookie.getMaxAge() < 0 ? null :
-                        now.plusSeconds(Math.min(cookie.getMaxAge(), Duration.ofDays(36_500).toSeconds())).getEpochSecond()))
-                .toList();
+        var deadlines = new IdentityHashMap<HttpCookie, Long>();
+        var cookies = new ArrayList<StoredCookie>();
+        for (var cookie : session.cookies().getCookieStore().get(URI.create(ORIGIN))) {
+            if (cookie.hasExpired()) continue;
+            if (cookie.getMaxAge() >= 0) {
+                // Re-saving an unchanged cookie must not restart its Max-Age.
+                long deadline = session.deadlines().getOrDefault(cookie, now.plusSeconds(
+                        Math.min(cookie.getMaxAge(), Duration.ofDays(36_500).toSeconds())).getEpochSecond());
+                if (deadline <= now.getEpochSecond()) continue;
+                deadlines.put(cookie, deadline);
+            }
+            cookies.add(new StoredCookie(cookie.getName(), cookie.getValue(), cookie.getDomain(), cookie.getPath(),
+                    cookie.getVersion(), cookie.getSecure(), cookie.isHttpOnly(), deadlines.get(cookie)));
+        }
+        session.deadlines().clear();
+        session.deadlines().putAll(deadlines);
         return json.writeValueAsString(cookies);
     }
 
@@ -77,9 +92,11 @@ class CpdailyClient {
             if (saved.expiresAt() != null) cookie.setMaxAge(saved.expiresAt() - now.getEpochSecond());
             manager.getCookieStore().add(origin, cookie);
         }
-        if (manager.getCookieStore().get(origin).stream().noneMatch(cookie -> cookie.getName().equals("MOD_AUTH_CAS"))) return null;
-        return new Session(HttpClient.newBuilder().cookieHandler(manager)
+        if (manager.getCookieStore().get(origin).isEmpty()) return null;
+        var session = new Session(HttpClient.newBuilder().cookieHandler(manager)
                 .connectTimeout(TIMEOUT).followRedirects(HttpClient.Redirect.NEVER).build(), manager);
+        exportCookies(session, now);
+        return session;
     }
 
     Session login(String studentId, String password, UUID device) {
@@ -111,7 +128,7 @@ class CpdailyClient {
         var ticket = checkedUri(URI.create(ORIGIN), login.path("url").asText(""));
         if (!ticket.getPath().equals("/portal/login")) throw new AuthFailure(502, "CPDAILY_LOGIN_UNAVAILABLE");
         get(session, ticket, true);
-        return verifyIdentity(session, studentId);
+        return verifyLogin(session, studentId);
     }
 
     QrChallenge startQrLogin() {
@@ -187,15 +204,36 @@ class CpdailyClient {
     Session completeQrLogin(QrChallenge challenge, String redirectUrl, String expectedStudentId) {
         var callback = checkedAllowedUri(URI.create(OAUTH_ORIGIN), redirectUrl, Set.of("aust.campusphere.net", "api.campushoy.com"));
         getAllowed(challenge.session(), callback, Set.of("aust.campusphere.net", "api.campushoy.com"));
-        return verifyIdentity(challenge.session(), expectedStudentId);
+        return verifyLogin(challenge.session(), expectedStudentId);
     }
 
-    private Session verifyIdentity(Session session, String studentId) {
+    private Session verifyLogin(Session session, String studentId) {
+        try {
+            return verifyIdentity(session, studentId);
+        } catch (AuthFailure failure) {
+            if ("CPDAILY_SESSION_REQUIRED".equals(failure.getMessage())) throw new AuthFailure(409, "CPDAILY_LOGIN_REJECTED");
+            throw failure;
+        }
+    }
+
+    // Only the existing campus SSO cookies may be used here. Never submit a login form or a write.
+    void resume(Session session, String studentId) {
+        var entry = get(session, URI.create(ORIGIN + "/iap/login?service=" + encode(ORIGIN + "/portal/login")), true);
+        if (entry.uri().getPath().startsWith("/iap/login/")) {
+            throw new AuthFailure(409, "CPDAILY_SESSION_REQUIRED");
+        }
+        verifyIdentity(session, studentId);
+    }
+
+    Session verifyIdentity(Session session, String studentId) {
         if (session.cookies().getCookieStore().get(URI.create(ORIGIN)).stream()
-                .noneMatch(cookie -> cookie.getName().equals("MOD_AUTH_CAS") && !cookie.hasExpired())) {
-            throw new AuthFailure(409, "CPDAILY_LOGIN_REJECTED");
+                .noneMatch(cookie -> cookie.getName().equals("MOD_AUTH_CAS") && !cookie.hasExpired() && !cookie.getValue().isBlank())) {
+            throw new AuthFailure(409, "CPDAILY_SESSION_REQUIRED");
         }
         var profile = leave(session, "leave/stu/getStuBasicInfo", Map.of());
+        if (profile.path("userId").asText("").isBlank() || profile.path("schoolName").asText("").isBlank()) {
+            throw new AuthFailure(502, "CPDAILY_UPSTREAM");
+        }
         if (!studentId.equals(profile.path("userId").asText()) || !"安徽理工大学".equals(profile.path("schoolName").asText())) {
             throw new AuthFailure(403, "CPDAILY_ACCOUNT_MISMATCH");
         }
@@ -271,9 +309,17 @@ class CpdailyClient {
                     .header("Origin", ORIGIN).header("X-Requested-With", "XMLHttpRequest")
                     .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build());
             int status = response.statusCode();
-            if (status / 100 == 3 || status == 401 || status == 403) {
+            if (status == 401) {
                 throw new AuthFailure(409, "CPDAILY_SESSION_REQUIRED");
             }
+            if (status / 100 == 3) {
+                var target = checkedUri(URI.create(ORIGIN), response.headers().firstValue("Location").orElse(""));
+                if (target.getPath().startsWith("/iap/login") || target.getPath().equals("/portal/login")) {
+                    throw new AuthFailure(409, "CPDAILY_SESSION_REQUIRED");
+                }
+                throw new AuthFailure(502, "CPDAILY_UPSTREAM");
+            }
+            if (status == 403) throw new AuthFailure(403, "CPDAILY_SCHOOL_REJECTED");
             var data = parse(response);
             var code = data.path("code").asText("");
             var payload = data.path("datas");

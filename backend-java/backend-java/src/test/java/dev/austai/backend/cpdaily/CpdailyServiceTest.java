@@ -61,14 +61,49 @@ class CpdailyServiceTest {
         when(store.restore(user.id(), saved, clock.instant())).thenReturn(session);
         var restarted = new CpdailyService(api, clock, store);
         var newLogin = new AuthenticatedUser(user.user(), UUID.randomUUID());
+        assertEquals("UNKNOWN", restarted.status(newLogin).status());
         assertTrue(restarted.sessionStatus(newLogin).connected());
+        verify(api).verifyIdentity(session, user.user().studentId());
         assertNull(restarted.sessionStatus(newLogin).expiresAt());
         assertFalse(restarted.sessionStatus(user("other-user", "other-student")).connected());
         when(api.leave(eq(session), eq("leave/stu/listOther"), any()))
                 .thenThrow(new AuthFailure(409, "CPDAILY_SESSION_REQUIRED"));
+        doThrow(new AuthFailure(409, "CPDAILY_SESSION_REQUIRED")).when(api).resume(session, user.user().studentId());
         assertThrows(AuthFailure.class, () -> restarted.leaves(newLogin, 1));
         verify(store).invalidate(user.id(), generation);
         verify(api, times(1)).login(anyString(), anyString(), any());
+    }
+
+    @Test
+    void offlineVerificationRetainsCookiesAndResumesOnlyThroughVerifiedSso() {
+        var saved = new CpdailySessionStore.Saved(UUID.randomUUID(), clock.instant(), "synthetic");
+        when(store.enabled()).thenReturn(true);
+        when(store.find(user.id())).thenReturn(saved);
+        when(store.restore(user.id(), saved, clock.instant())).thenReturn(session);
+        when(api.exportCookies(session, clock.instant())).thenReturn("before", "after");
+        var replacement = UUID.randomUUID();
+        when(store.refresh(user.id(), saved.generation(), "after", clock.instant())).thenReturn(replacement);
+        when(api.verifyIdentity(session, user.user().studentId()))
+                .thenThrow(new AuthFailure(502, "CPDAILY_UPSTREAM"))
+                .thenThrow(new AuthFailure(409, "CPDAILY_SESSION_REQUIRED"));
+        assertEquals("CPDAILY_UPSTREAM", assertThrows(AuthFailure.class, () -> service.sessionStatus(user)).getMessage());
+        assertEquals("UNKNOWN", service.status(user).status());
+        assertTrue(service.sessionStatus(user).connected());
+        verify(api).resume(session, user.user().studentId());
+        verify(store).refresh(user.id(), saved.generation(), "after", clock.instant());
+        verify(store, never()).invalidate(any(), any());
+        verify(api, never()).login(any(), any(), any());
+    }
+
+    @Test
+    void onlyRetriesTheReadOnceAfterSchoolRecoversSession() {
+        service.login(user, new Login("synthetic-password"));
+        when(api.leave(eq(session), eq("leave/stu/listOther"), any()))
+                .thenThrow(new AuthFailure(409, "CPDAILY_SESSION_REQUIRED"))
+                .thenReturn(json.readTree("{\"rows\":[],\"totalSize\":0}"));
+        assertTrue(service.leaves(user, 1).rows().isEmpty());
+        verify(api).resume(session, user.user().studentId());
+        verify(api, times(2)).leave(eq(session), eq("leave/stu/listOther"), any());
     }
 
     @Test
@@ -86,6 +121,7 @@ class CpdailyServiceTest {
         var restored = client.restoreCookies(encoded, clock.instant().plusSeconds(1_800));
         assertEquals(1_800, restored.cookies().getCookieStore().get(origin).getFirst().getMaxAge());
         assertTrue(restored.cookies().getCookieStore().get(origin).getFirst().getSecure());
+        assertEquals(encoded, client.exportCookies(restored, clock.instant().plusSeconds(2_400)));
         assertNull(client.restoreCookies(encoded, clock.instant().plusSeconds(3_600)));
     }
 
@@ -329,6 +365,34 @@ class CpdailyServiceTest {
         verify(api).report(eq(session), argThat(value -> value instanceof Map<?, ?> fields
                 && "0.006500".equals(fields.get("longitude")) && "0.006000".equals(fields.get("latitude"))
                 && "合成校方围栏".equals(fields.get("reportLocation"))));
+    }
+
+    @Test
+    void expiredWriteIsNotReplayedEvenWhenNextReadCanRestoreTheSession() {
+        loginAndStubRules();
+        var preview = service.preview(user, sample());
+        when(api.apply(eq(session), any())).thenThrow(new AuthFailure(409, "CPDAILY_SESSION_REQUIRED"));
+        assertEquals("CPDAILY_SESSION_REQUIRED", assertThrows(AuthFailure.class, () ->
+                service.confirm(user, new Confirm(preview.id(), "approver", true))).getMessage());
+        verify(api, never()).resume(any(), anyString());
+        when(api.verifyIdentity(eq(session), anyString())).thenThrow(new AuthFailure(409, "CPDAILY_SESSION_REQUIRED"));
+        assertTrue(service.sessionStatus(user).connected());
+        verify(api).resume(session, user.user().studentId());
+        verify(api, times(1)).apply(eq(session), any());
+    }
+
+    @Test
+    void renewalCannotOverwriteANewerAuthorizationOrUndoDisconnect() {
+        var saved = new CpdailySessionStore.Saved(UUID.randomUUID(), clock.instant(), "old");
+        when(store.enabled()).thenReturn(true);
+        when(store.find(user.id())).thenReturn(saved);
+        when(store.restore(user.id(), saved, clock.instant())).thenReturn(session);
+        when(api.exportCookies(session, clock.instant())).thenReturn("old", "rotated");
+        when(store.refresh(user.id(), saved.generation(), "rotated", clock.instant())).thenReturn(null);
+        assertEquals("CPDAILY_SESSION_REQUIRED", assertThrows(AuthFailure.class, () -> service.leaves(user, 1)).getMessage());
+        verify(store, never()).save(any(), any(), any());
+        verify(store, never()).invalidate(any(), any());
+        verify(api, never()).leave(any(), any(), any());
     }
 
     @Test

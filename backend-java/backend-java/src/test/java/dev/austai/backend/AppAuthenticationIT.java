@@ -11,6 +11,11 @@ import dev.austai.backend.academic.client.AcademicAuthClient;
 import dev.austai.backend.academic.client.AcademicScheduleClient;
 import dev.austai.backend.academic.exception.AcademicFailure;
 import dev.austai.backend.academic.model.AcademicSession;
+import dev.austai.backend.academic.service.AcademicSessionService;
+import dev.austai.backend.academic.service.AcademicSessionStore;
+import dev.austai.backend.secondclassroom.service.SecondClassroomTokenCipher;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import dev.austai.backend.schedule.service.ScheduleService;
 import dev.austai.backend.security.model.AuthFailure;
 import dev.austai.backend.security.service.AppSessionService;
@@ -301,6 +306,43 @@ class AppAuthenticationIT extends PostgresIntegrationSupport {
                 "UPDATE users SET account_status='DISABLED' WHERE id=?", active.principal().id());
         assertEquals(401, send("/api/v1/auth/me", active.accessToken(), "GET", "").statusCode());
         assertThrows(AuthFailure.class, () -> sessions.issue("a", "A", "blocked"));
+    }
+
+    @Test
+    void encryptedSchoolSessionSurvivesRestartWithoutCrossingDevicesOrRevocation() {
+        var owner = sessions.issue("a", "A", "phone").principal();
+        var other = sessions.issue("a", "A", "tablet").principal();
+        var cipher = new SecondClassroomTokenCipher("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+        var store = new AcademicSessionStore(jdbc, cipher, new tools.jackson.databind.ObjectMapper());
+        var first = new AcademicSessionService(clock, store);
+        var school = new AcademicSession("a", "A", owner.id(), "test-credential", "test-pair", List.of("1"), Instant.MAX);
+        first.bind(owner, school);
+        String encrypted = jdbc.queryForObject("SELECT academic_ciphertext FROM auth_sessions WHERE id=?",
+                String.class, owner.sessionId());
+        assertFalse(encrypted.contains("test-credential") || encrypted.contains("test-pair"));
+        var restarted = new AcademicSessionService(clock, store);
+        assertFalse(restarted.connected(other));
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(owner, null, List.of()));
+        try {
+            var restored = restarted.require(null);
+            assertEquals(school.generation(), restored.generation());
+            assertEquals(school.token(), restored.token());
+            assertEquals(school.secret(), restored.secret());
+            assertEquals(school.projects(), restored.projects());
+            restarted.bind(owner, new AcademicSession("a", "A", owner.id(), "replacement", "new-pair", List.of(), Instant.MAX));
+            first.clear(restored);
+            assertEquals("replacement", restarted.require(null).token());
+            restarted.clear(owner);
+            assertFalse(first.connected(owner));
+            first.bind(owner, school);
+            sessions.revoke(owner);
+            assertFalse(restarted.connected(owner));
+            assertNull(jdbc.queryForObject("SELECT academic_ciphertext FROM auth_sessions WHERE id=?",
+                    String.class, owner.sessionId()));
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
     }
 
     @Test

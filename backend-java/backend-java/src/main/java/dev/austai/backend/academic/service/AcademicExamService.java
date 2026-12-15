@@ -55,7 +55,9 @@ public class AcademicExamService {
             }
 
             var result = new ExamSchedule(selectedSemester, adapter.adapt(client.exams(school, bizType, selectedSemester)));
-            if (sessions.require(request) != school) throw new AcademicFailure("SCHOOL_REAUTHENTICATION_REQUIRED");
+            if (!sessions.require(request).generation().equals(school.generation())) {
+                throw new AcademicFailure("SCHOOL_REAUTHENTICATION_REQUIRED");
+            }
             Instant expires = clock.instant().plusSeconds(120);
             remember(key, new Entry(result, started, expires.isBefore(school.expires()) ? expires : school.expires()));
             return result;

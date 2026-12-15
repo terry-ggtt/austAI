@@ -18,13 +18,15 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 public class AcademicSessionService {
     private final Clock clock;
+    private final AcademicSessionStore store;
     private final ConcurrentHashMap<UUID, AcademicSession> values = new ConcurrentHashMap<>();
 
     /**
      * @param clock absolute expiry clock
      */
-    public AcademicSessionService(Clock clock) {
+    public AcademicSessionService(Clock clock, AcademicSessionStore store) {
         this.clock = clock;
+        this.store = store;
     }
 
     /**
@@ -34,10 +36,18 @@ public class AcademicSessionService {
      * @param school verified credentials
      * @throws AuthFailure on mismatched identities or cache capacity
      */
-    public synchronized void bind(AuthenticatedUser user, AcademicSession school) {
+    public void bind(AuthenticatedUser user, AcademicSession school) {
         if (!user.user().studentId().equals(school.studentId())) {
             throw new AuthFailure(401, "IDENTITY_MISMATCH");
         }
+        if (store.enabled()) {
+            store.save(user, school);
+            return;
+        }
+        bindLocal(user, school);
+    }
+
+    private synchronized void bindLocal(AuthenticatedUser user, AcademicSession school) {
         purge();
         if (values.size() >= 10000 && !values.containsKey(user.sessionId())) {
             throw new AuthFailure(503, "SCHOOL_SESSION_CAPACITY");
@@ -60,10 +70,16 @@ public class AcademicSessionService {
      */
     public AcademicSession require(HttpServletRequest request) {
         var user = current();
-        var school = values.get(user.sessionId());
+        var school = find(user);
+        if (school == null) throw new AcademicFailure("SCHOOL_REAUTHENTICATION_REQUIRED");
+        return school;
+    }
+
+    private AcademicSession find(AuthenticatedUser user) {
+        var school = store.enabled() ? store.find(user) : values.get(user.sessionId());
         if (school == null || !clock.instant().isBefore(school.expires())) {
-            if (school != null) values.remove(user.sessionId(), school);
-            throw new AcademicFailure("SCHOOL_REAUTHENTICATION_REQUIRED");
+            if (school != null) clear(user, school);
+            return null;
         }
         if (!school.owner().equals(user.id())) {
             throw new AuthFailure(403, "SESSION_OWNER_MISMATCH");
@@ -102,18 +118,23 @@ public class AcademicSessionService {
      * @param user current app identity; does not invalidate other devices
      */
     public void clear(AuthenticatedUser user) {
+        store.clear(user, null);
         values.remove(user.sessionId());
     }
 
     /** Invalidate only the authorization that produced the rejected read. */
     public void clear(AcademicSession school) {
-        values.remove(current().sessionId(), school);
+        clear(current(), school);
+    }
+
+    private void clear(AuthenticatedUser user, AcademicSession school) {
+        if (store.enabled()) store.clear(user, school.generation());
+        else values.remove(user.sessionId(), school);
     }
 
     /** Reports whether the current device has usable credentials without making a school request. */
     public boolean connected(AuthenticatedUser user) {
-        var school = values.get(user.sessionId());
-        return school != null && school.owner().equals(user.id()) && clock.instant().isBefore(school.expires());
+        return find(user) != null;
     }
 
     /** Removes expired secrets even when the client never makes another request. */

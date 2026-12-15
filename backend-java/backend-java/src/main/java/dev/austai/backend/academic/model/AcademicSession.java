@@ -3,10 +3,10 @@ package dev.austai.backend.academic.model;
 import java.time.Instant;
 import java.util.List;
 
-/** Server-memory-only credential pair. Never serialize this object. */
+/** Server-side credential pair. Never expose this object through HTTP. */
 public final class AcademicSession {
 
-    private final java.util.UUID generation = java.util.UUID.randomUUID();
+    private final java.util.UUID generation;
 
     public java.util.UUID generation() {
         return generation;
@@ -43,6 +43,12 @@ public final class AcademicSession {
             String secret,
             List<String> projects,
             Instant expires) {
+        this(studentId, name, owner, token, secret, projects, expires, java.util.UUID.randomUUID());
+    }
+
+    public AcademicSession(String studentId, String name, String owner, String token, String secret,
+                           List<String> projects, Instant expires, java.util.UUID generation) {
+        this.generation = generation;
         this.studentId = studentId;
         this.name = name;
         this.owner = owner;

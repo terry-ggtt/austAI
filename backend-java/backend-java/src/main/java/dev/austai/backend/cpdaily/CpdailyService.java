@@ -26,6 +26,7 @@ public class CpdailyService {
     private static final String DORM = "/wec-counselor-dorm-apps";
     private static final DateTimeFormatter SCHOOL_TIME = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss");
     private static final Duration SESSION_CACHE_TTL = Duration.ofHours(2);
+    private static final Duration CHECK_TTL = Duration.ofMinutes(2);
     private static final Duration WRITE_GUARD_TTL = Duration.ofHours(2);
     private static final Duration PREVIEW_TTL = Duration.ofMinutes(5);
     private static final Duration QR_TTL = Duration.ofMinutes(2);
@@ -40,7 +41,12 @@ public class CpdailyService {
 
     public record IntegrationState(String status, Instant verifiedAt) {}
     record SessionStatus(boolean connected, Instant verifiedAt, Instant expiresAt) {}
-    record Binding(CpdailyClient.Session session, Instant verifiedAt, Instant cachedUntil, UUID generation,
+    private static final class Verification {
+        volatile UUID generation;
+        volatile Instant checkedAt;
+        String snapshot;
+    }
+    record Binding(CpdailyClient.Session session, Instant verifiedAt, Instant cachedUntil, Verification verification,
                    Map<UUID, Draft> drafts, Set<String> leaveAttachments) {}
     private static final class PendingQr {
         final CpdailyClient.QrChallenge challenge;
@@ -185,15 +191,16 @@ public class CpdailyService {
     public IntegrationState status(AuthenticatedUser user) {
         var existing = activeBinding(user);
         if (existing != null) {
-            return new IntegrationState("CONNECTED", existing.verifiedAt());
+            // The shared status endpoint must not wait for an unrelated campus service.
+            return new IntegrationState(recent(existing) ? "CONNECTED" : "UNKNOWN", existing.verifiedAt());
         }
         return new IntegrationState("NOT_BOUND", null);
     }
 
     SessionStatus sessionStatus(AuthenticatedUser user) {
-        var existing = activeBinding(user);
+        var existing = checkedBinding(user);
         if (existing != null) {
-            return new SessionStatus(true, existing.verifiedAt(), existing.generation() == null ? existing.cachedUntil() : null);
+            return new SessionStatus(true, existing.verifiedAt(), existing.verification().generation == null ? existing.cachedUntil() : null);
         }
         return new SessionStatus(false, null, null);
     }
@@ -204,8 +211,8 @@ public class CpdailyService {
         }
         var student = user.user().studentId();
         var now = clock.instant();
+        if (checkedBinding(user) != null) return Map.of("connected", true);
         synchronized (nextLogin) {
-            if (activeBinding(user) != null) return Map.of("connected", true);
             if (nextLogin.getOrDefault(student, Instant.EPOCH).isAfter(now) || nextLogin.size() >= 4096
                     || bindings.size() >= 4096) throw new AuthFailure(429, "CPDAILY_LOGIN_RATE");
             nextLogin.put(student, now.plusSeconds(60));
@@ -282,8 +289,8 @@ public class CpdailyService {
 
     QrStatus pollQrLogin(AuthenticatedUser user, String qrId) {
         var id = user.sessionId();
-        if (activeBinding(user) != null) return new QrStatus("CONNECTED", true);
         var qr = pendingQrs.get(id);
+        if (qr == null && checkedBinding(user) != null) return new QrStatus("CONNECTED", true);
         if (qr == null || !qr.challenge.qrId().equals(qrId)) return new QrStatus("EXPIRED", false);
         if (!qr.expires.isAfter(clock.instant()) || "EXPIRED".equals(qr.status)) {
             if (pendingQrs.remove(id, qr)) qr.worker.interrupt();
@@ -460,7 +467,8 @@ public class CpdailyService {
             }
             return Map.of("url", url);
         } catch (AuthFailure failure) {
-            throw invalidateIfExpired(user, binding, failure);
+            if ("CPDAILY_SESSION_REQUIRED".equals(failure.getMessage())) binding.verification().checkedAt = null;
+            throw failure;
         }
     }
 
@@ -1010,20 +1018,32 @@ public class CpdailyService {
     }
 
     private JsonNode checkin(AuthenticatedUser user, Binding binding, Channel channel, String endpoint, Object data) {
-        return schoolRequest(user, binding, () -> upstream.api(binding.session(), channel.app() + channel.api() + "/" + endpoint,
+        return schoolRead(user, binding, () -> upstream.api(binding.session(), channel.app() + channel.api() + "/" + endpoint,
                 channel.app() + channel.page(), data, false));
     }
 
     private JsonNode leave(AuthenticatedUser user, String path, Object data) {
         var binding = binding(user);
-        return schoolRequest(user, binding, () -> upstream.leave(binding.session(), path, data));
+        return schoolRead(user, binding, () -> upstream.leave(binding.session(), path, data));
     }
 
-    private <T> T schoolRequest(AuthenticatedUser user, Binding binding, Supplier<T> request) {
-        try {
-            return request.get();
-        } catch (AuthFailure failure) {
-            throw invalidateIfExpired(user, binding, failure);
+    private <T> T schoolRead(AuthenticatedUser user, Binding binding, Supplier<T> request) {
+        synchronized (binding) {
+            requireCurrent(user, binding);
+            T result;
+            try {
+                result = request.get();
+            } catch (AuthFailure failure) {
+                if (!"CPDAILY_SESSION_REQUIRED".equals(failure.getMessage())) throw failure;
+                resume(user, binding);
+                try {
+                    result = request.get();
+                } catch (AuthFailure repeated) {
+                    throw invalidateIfExpired(user, binding, repeated);
+                }
+            }
+            rememberCookies(user, binding);
+            return result;
         }
     }
 
@@ -1038,9 +1058,11 @@ public class CpdailyService {
         if (uncertainWrites.putIfAbsent(key, reservation) != null) throw new AuthFailure(409, "CPDAILY_WRITE_UNKNOWN");
         boolean unknown = false;
         try {
-            return schoolRequest(user, binding, () -> request.apply(reservation));
+            // Never replay a write, even when the school asks for a new login.
+            return request.apply(reservation);
         } catch (AuthFailure failure) {
             unknown = "CPDAILY_WRITE_UNKNOWN".equals(failure.getMessage());
+            if ("CPDAILY_SESSION_REQUIRED".equals(failure.getMessage())) binding.verification().checkedAt = null;
             throw failure;
         } finally {
             var pending = pendingReceipts.get(key);
@@ -1051,8 +1073,10 @@ public class CpdailyService {
     }
 
     private AuthFailure invalidateIfExpired(AuthenticatedUser user, Binding binding, AuthFailure failure) {
-        if ("CPDAILY_SESSION_REQUIRED".equals(failure.getMessage())) {
-            if (binding.generation() != null) store.invalidate(user.id(), binding.generation());
+        binding.verification().checkedAt = null;
+        if ("CPDAILY_SESSION_REQUIRED".equals(failure.getMessage()) || "CPDAILY_ACCOUNT_MISMATCH".equals(failure.getMessage())) {
+            var generation = binding.verification().generation;
+            if (generation != null) store.invalidate(user.id(), generation);
             bindings.remove(user.sessionId(), binding);
         }
         return failure;
@@ -1061,7 +1085,9 @@ public class CpdailyService {
     private void bind(AuthenticatedUser user, CpdailyClient.Session session) {
         var verified = clock.instant();
         var generation = store.enabled() ? store.save(user.id(), session, verified) : null;
-        bindings.put(user.sessionId(), newBinding(session, verified, verified, generation));
+        var binding = newBinding(session, verified, verified, generation);
+        binding.verification().checkedAt = verified;
+        bindings.put(user.sessionId(), binding);
     }
 
     private Binding activeBinding(AuthenticatedUser user) {
@@ -1073,7 +1099,7 @@ public class CpdailyService {
         return bindings.compute(user.sessionId(), (sessionId, cached) -> {
             var saved = store.find(user.id());
             if (saved == null) return null;
-            if (cached != null && saved.generation().equals(cached.generation()) && cached.cachedUntil().isAfter(now)) {
+            if (cached != null && saved.generation().equals(cached.verification().generation) && cached.cachedUntil().isAfter(now)) {
                 return cached;
             }
             var session = store.restore(user.id(), saved, now);
@@ -1083,13 +1109,83 @@ public class CpdailyService {
         });
     }
 
-    private static Binding newBinding(CpdailyClient.Session session, Instant verifiedAt, Instant now, UUID generation) {
-        return new Binding(session, verifiedAt, now.plus(SESSION_CACHE_TTL), generation,
+    private Binding newBinding(CpdailyClient.Session session, Instant verifiedAt, Instant now, UUID generation) {
+        var verification = new Verification();
+        verification.generation = generation;
+        if (generation != null) verification.snapshot = upstream.exportCookies(session, now);
+        return new Binding(session, verifiedAt, now.plus(SESSION_CACHE_TTL), verification,
                 new HashMap<>(), ConcurrentHashMap.newKeySet());
     }
 
-    private Binding binding(AuthenticatedUser user) {
+    private boolean recent(Binding binding) {
+        var checked = binding.verification().checkedAt;
+        return checked != null && checked.plus(CHECK_TTL).isAfter(clock.instant());
+    }
+
+    private void requireCurrent(AuthenticatedUser user, Binding binding) {
+        if (bindings.get(user.sessionId()) != binding) throw new AuthFailure(409, "CPDAILY_SESSION_REQUIRED");
+    }
+
+    private void rememberCookies(AuthenticatedUser user, Binding binding) {
+        var state = binding.verification();
+        if (state.generation == null) return;
+        var now = clock.instant();
+        var snapshot = upstream.exportCookies(binding.session(), now);
+        if (Objects.equals(snapshot, state.snapshot)) return;
+        // Serialize publication with activeBinding so concurrent reads keep this device's drafts.
+        bindings.computeIfPresent(user.sessionId(), (id, current) -> {
+            if (current != binding) return current;
+            var next = store.refresh(user.id(), state.generation, snapshot, now);
+            if (next == null) return null;
+            state.generation = next;
+            state.snapshot = snapshot;
+            return current;
+        });
+        requireCurrent(user, binding);
+    }
+
+    private void resume(AuthenticatedUser user, Binding binding) {
+        try {
+            upstream.resume(binding.session(), user.user().studentId());
+        } catch (AuthFailure failure) {
+            throw invalidateIfExpired(user, binding, failure);
+        }
+        requireCurrent(user, binding);
+        rememberCookies(user, binding);
+        binding.verification().checkedAt = clock.instant();
+    }
+
+    private Binding checkedBinding(AuthenticatedUser user) {
         var binding = activeBinding(user);
+        if (binding == null) return null;
+        synchronized (binding) {
+            requireCurrent(user, binding);
+            if (recent(binding)) return binding;
+            try {
+                upstream.verifyIdentity(binding.session(), user.user().studentId());
+                requireCurrent(user, binding);
+                rememberCookies(user, binding);
+                binding.verification().checkedAt = clock.instant();
+                return binding;
+            } catch (AuthFailure failure) {
+                if ("CPDAILY_SESSION_REQUIRED".equals(failure.getMessage())) {
+                    requireCurrent(user, binding);
+                    try {
+                        resume(user, binding);
+                        return binding;
+                    } catch (AuthFailure rejected) {
+                        if ("CPDAILY_SESSION_REQUIRED".equals(rejected.getMessage())) return null;
+                        throw rejected;
+                    }
+                }
+                if ("CPDAILY_ACCOUNT_MISMATCH".equals(failure.getMessage())) throw invalidateIfExpired(user, binding, failure);
+                throw failure;
+            }
+        }
+    }
+
+    private Binding binding(AuthenticatedUser user) {
+        var binding = checkedBinding(user);
         if (binding == null) throw new AuthFailure(409, "CPDAILY_SESSION_REQUIRED");
         return binding;
     }

@@ -75,7 +75,8 @@ AND s.expires_at>? AND u.account_status='ACTIVE'
      */
     public void revoke(UUID id, String user, Instant now) {
         jdbc.update(
-                "UPDATE auth_sessions SET revoked_at=? WHERE id=? AND user_id=? AND revoked_at IS"
+                "UPDATE auth_sessions SET revoked_at=?, academic_generation=NULL, academic_ciphertext=NULL"
+                        + " WHERE id=? AND user_id=? AND revoked_at IS"
                         + " NULL",
                 Timestamp.from(now),
                 id,
