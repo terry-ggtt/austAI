@@ -14,12 +14,14 @@ import org.springframework.stereotype.Service;
 import java.time.Clock;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 @Service
 public class AcademicSessionService {
     private final Clock clock;
     private final AcademicSessionStore store;
     private final ConcurrentHashMap<UUID, AcademicSession> values = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, Object> renewals = new ConcurrentHashMap<>();
 
     /**
      * @param clock absolute expiry clock
@@ -45,6 +47,23 @@ public class AcademicSessionService {
             return;
         }
         bindLocal(user, school);
+    }
+
+    /** A disconnect or a newer login wins even if the school replies to an old request late. */
+    public void renew(AuthenticatedUser user, Supplier<AcademicSession> login) {
+        var id = user.sessionId();
+        var attempt = new Object();
+        renewals.put(id, attempt);
+        try {
+            var verified = login.get();
+            renewals.compute(id, (key, current) -> {
+                if (attempt != current) throw new AuthFailure(409, "AUTHORIZATION_CANCELLED");
+                bind(user, verified);
+                return null;
+            });
+        } finally {
+            renewals.remove(id, attempt);
+        }
     }
 
     private synchronized void bindLocal(AuthenticatedUser user, AcademicSession school) {
@@ -118,8 +137,11 @@ public class AcademicSessionService {
      * @param user current app identity; does not invalidate other devices
      */
     public void clear(AuthenticatedUser user) {
-        store.clear(user, null);
-        values.remove(user.sessionId());
+        renewals.compute(user.sessionId(), (id, attempt) -> {
+            store.clear(user, null);
+            values.remove(id);
+            return null;
+        });
     }
 
     /** Invalidate only the authorization that produced the rejected read. */

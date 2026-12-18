@@ -40,14 +40,92 @@ class CpdailyServiceTest {
         var anotherDevice = new AuthenticatedUser(user.user(), UUID.randomUUID());
         assertEquals("NOT_BOUND", service.status(user).status());
         assertEquals("CPDAILY_SESSION_REQUIRED", assertThrows(AuthFailure.class, () -> service.leaves(anotherDevice, 1)).getMessage());
-        service.login(user, new Login("synthetic-password"));
+        var legacy = json.readValue("{\"password\":\"synthetic-password\"}", Login.class);
+        assertEquals(Map.of("connected", true, "passwordVerified", true), service.login(user, legacy));
         assertEquals("CONNECTED", service.status(user).status());
-        service.login(user, new Login("different-value"));
+        assertEquals(Map.of("connected", true), service.login(user, new Login("different-value")));
         verify(api, times(1)).login(eq(user.user().studentId()), anyString(), any());
         assertEquals("CPDAILY_SESSION_REQUIRED", assertThrows(AuthFailure.class, () -> service.leaves(anotherDevice, 1)).getMessage());
         service.disconnect(user);
         assertEquals("NOT_BOUND", service.status(user).status());
         assertEquals("CPDAILY_SESSION_REQUIRED", assertThrows(AuthFailure.class, () -> service.leaves(user, 1)).getMessage());
+    }
+
+    @Test
+    void explicitPasswordVerificationRequiresFreshSchoolLoginEvenWhenConnected() {
+        var movable = mock(Clock.class);
+        when(movable.instant()).thenReturn(clock.instant());
+        var local = new CpdailyService(api, movable, store);
+        local.login(user, new Login("synthetic-password"));
+        var input = json.readValue("{\"password\":\"new-value\",\"verifyPassword\":true}", Login.class);
+        assertEquals("CPDAILY_LOGIN_RATE", assertThrows(AuthFailure.class, () -> local.login(user, input)).getMessage());
+        when(movable.instant()).thenReturn(clock.instant().plusSeconds(61));
+        assertEquals(Map.of("connected", true, "passwordVerified", true), local.login(user, input));
+        verify(api).login(eq(user.user().studentId()), eq("new-value"), any());
+    }
+
+    @Test
+    void rejectedPasswordVerificationPreservesExistingAuthorization() {
+        var saved = new CpdailySessionStore.Saved(UUID.randomUUID(), clock.instant(), "synthetic");
+        when(store.enabled()).thenReturn(true);
+        when(store.find(user.id())).thenReturn(saved);
+        when(store.restore(user.id(), saved, clock.instant())).thenReturn(session);
+        assertTrue(service.sessionStatus(user).connected());
+        when(api.login(anyString(), anyString(), any())).thenThrow(new AuthFailure(409, "CPDAILY_LOGIN_REJECTED"));
+        assertEquals("CPDAILY_LOGIN_REJECTED", assertThrows(AuthFailure.class, () ->
+                service.login(user, new Login("wrong-value", true))).getMessage());
+        assertTrue(service.sessionStatus(user).connected());
+        verify(store, never()).save(any(), any(), any());
+        verify(store, never()).invalidate(any(), any());
+        verify(store, never()).delete(any());
+    }
+
+    @Test
+    void disconnectOnAnotherDeviceWinsOverLatePasswordLogin() throws Exception {
+        when(store.enabled()).thenReturn(true);
+        var other = new AuthenticatedUser(user.user(), UUID.randomUUID());
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        when(api.login(anyString(), anyString(), any())).thenAnswer(call -> {
+            started.countDown();
+            assertTrue(release.await(3, java.util.concurrent.TimeUnit.SECONDS));
+            return session;
+        });
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var late = executor.submit(() -> assertThrows(AuthFailure.class, () ->
+                    service.login(user, new Login("synthetic-password"))));
+            try {
+                assertTrue(started.await(3, java.util.concurrent.TimeUnit.SECONDS));
+                assertEquals("CPDAILY_LOGIN_RATE", assertThrows(AuthFailure.class, () ->
+                        service.login(other, new Login("duplicate", true))).getMessage());
+                service.disconnect(other);
+            } finally {
+                release.countDown();
+            }
+            assertEquals("CPDAILY_SESSION_REQUIRED", late.get(3, java.util.concurrent.TimeUnit.SECONDS).getMessage());
+        }
+        verify(api, times(1)).login(anyString(), anyString(), any());
+        verify(store).delete(user.id());
+        verify(store, never()).save(any(), any(), any());
+        assertFalse(service.sessionStatus(user).connected());
+    }
+
+    @Test
+    void successfulQrHandoffSupersedesAnOutstandingPasswordLogin() {
+        var other = new AuthenticatedUser(user.user(), UUID.randomUUID());
+        var challenge = challenge("qr_during_password");
+        when(api.startQrLogin()).thenReturn(challenge);
+        when(api.pollQrLogin(challenge)).thenReturn(new CpdailyClient.QrPollResult(4, "https://aust.campusphere.net/"));
+        when(api.completeQrLogin(eq(challenge), anyString(), eq(user.user().studentId()))).thenReturn(session);
+        when(api.login(anyString(), anyString(), any())).thenAnswer(call -> {
+            var qr = service.startQrLogin(other);
+            awaitQr(() -> assertTrue(service.pollQrLogin(other, qr.qrId()).connected()));
+            return session;
+        });
+        assertEquals("CPDAILY_SESSION_REQUIRED", assertThrows(AuthFailure.class, () ->
+                service.login(user, new Login("synthetic-password"))).getMessage());
+        assertFalse(service.sessionStatus(user).connected());
+        assertTrue(service.sessionStatus(other).connected());
     }
 
     @Test
@@ -300,12 +378,14 @@ class CpdailyServiceTest {
         response("leave/stu/detailOther", data.formatted("1", "{\"needApproval\":1}"));
         assertNull(service.detail(user, "sample-1").shareUrl());
         response("leave/stu/detailOther", data.formatted("3", "{\"needApproval\":1}"));
+        assertNull(service.detail(user, "sample-1").shareUrl());
+        response("leave/stu/detailOther", data.formatted("2", "{\"needApproval\":1}"));
         assertEquals(prefix + "1", service.detail(user, "sample-1").shareUrl());
         response("leave/stu/detailOther", data.formatted("4", "{\"needApproval\":\"0\"}"));
         assertEquals(prefix + "0", service.detail(user, "sample-1").shareUrl());
-        response("leave/stu/detailOther", data.formatted("3", "{}"));
+        response("leave/stu/detailOther", data.formatted("2", "{}"));
         assertNull(service.detail(user, "sample-1").shareUrl());
-        response("leave/stu/detailOther", data.formatted("3", "{\"needApproval\":1}")
+        response("leave/stu/detailOther", data.formatted("2", "{\"needApproval\":1}")
                 .replace("synthetic-student", "another-student"));
         assertEquals("CPDAILY_RECORD_MISSING", assertThrows(AuthFailure.class,
                 () -> service.detail(user, "sample-1")).getMessage());
@@ -334,11 +414,12 @@ class CpdailyServiceTest {
         verify(api).withdraw(session, Map.of("id", "pending-1", "type", 1, "operType", 1));
 
         response("leave/stu/listOther", """
-                {"totalSize":1,"rows":[{"id":"active-1","leaveType":"校内请假","status":"3","startTime":"12-07 14:00","endTime":"12-07 16:00","leaveReason":"合成原因至少十个字以上"}]}
+                {"totalSize":1,"rows":[{"id":"active-1","leaveType":"校内请假","status":"2","startTime":"12-07 14:00","endTime":"12-07 16:00","leaveReason":"合成原因至少十个字以上"}]}
                 """);
         response("leave/stu/detailOther", """
                 {
-                  "detail":{"id":"active-1","userId":"synthetic-student","status":"3","outStatus":true,"leaveType":"校内请假","startDate":"12-07 14:00","endDate":"12-07 16:00","leaveReason":"合成原因至少十个字以上"},
+                  "detail":{"id":"active-1","userId":"synthetic-student","status":"2","outStatus":true,"leaveType":"校内请假","startDate":"12-07 14:00","endDate":"12-07 16:00","leaveReason":"合成原因至少十个字以上"},
+                  "isReport":"1","recordStatus":"6",
                   "leaveType":{"code":14,"needApproval":1,"reportApply":0},
                   "reportPlaces":[{"address":"合成校方围栏","longitude":"0.0065","latitude":"0.006","radius":800}]
                 }
@@ -365,6 +446,78 @@ class CpdailyServiceTest {
         verify(api).report(eq(session), argThat(value -> value instanceof Map<?, ?> fields
                 && "0.006500".equals(fields.get("longitude")) && "0.006000".equals(fields.get("latitude"))
                 && "合成校方围栏".equals(fields.get("reportLocation"))));
+    }
+
+    @Test
+    void overdueCampusLeaveSurvivesPaginationAndUsesTheSameEligibilityForDetailAndReport() {
+        service.login(user, new Login("synthetic-password"));
+        when(api.leave(eq(session), eq("leave/stu/listOther"), any())).thenReturn(
+                json.readTree("""
+                        {"totalSize":21,"rows":[{"id":"denied","status":"3"},{"id":"done","status":"4"}]}
+                        """), json.readTree("""
+                        {"totalSize":21,"rows":[{"id":"overdue","status":"2","actStatus":"7"}]}
+                        """));
+        var overdue = """
+                {"detail":{"id":"overdue","userId":"synthetic-student","status":"2","outStatus":false,
+                   "startDate":"03-03 10:30","actEndTime":"03-03 11:30","actStatus":"6"},
+                 "recordStatus":"7","isReport":"1","notOutReport":{"setedNotOutReport":1,"rule":1},
+                 "leaveType":{"reportApply":0,"code":14}}
+                """;
+        response("leave/stu/detailOther", overdue);
+        var page = service.unreported(user);
+        assertFalse(page.partial());
+        assertEquals(1, page.items().size());
+        var detail = service.detail(user, "overdue");
+        assertEquals(detail.leave(), page.items().getFirst().leave());
+        assertTrue(detail.canReport());
+        assertFalse(detail.canWithdraw());
+        assertEquals("7", detail.leave().actStatus());
+        assertEquals("", detail.leave().actualPeriod());
+        assertFalse(detail.autoReport());
+        assertEquals("REQUIRED", detail.reportScope());
+        assertEquals("SELF", detail.reportRule());
+
+        var position = new ReportInput("位置", "0", "0", "WGS84", 10.0, clock.instant(), "", true);
+        for (var blocked : List.of(overdue.replace("\"isReport\":\"1\"", "\"isReport\":\"0\""),
+                overdue.replace("\"status\":\"2\"", "\"status\":\"3\""),
+                overdue.replace("\"status\":\"2\"", "\"status\":\"4\""),
+                overdue.replace("\"outStatus\":false", "\"reportStatus\":\"1\""),
+                overdue.replace("\"outStatus\":false", "\"reportStatus\":\"3\""),
+                overdue.replace("\"recordStatus\":\"7\"", "\"recordStatus\":\"8\""),
+                overdue.replace("\"isReport\":\"1\",", ""))) {
+            response("leave/stu/detailOther", blocked);
+            assertFalse(service.detail(user, "overdue").canReport());
+            assertEquals("CPDAILY_NOT_REPORTABLE", assertThrows(AuthFailure.class,
+                    () -> service.report(user, "overdue", position)).getMessage());
+        }
+        verify(api, never()).report(any(), any());
+        assertTrue(service.unreported(user).partial());
+
+        response("leave/stu/detailOther", overdue);
+        when(api.report(eq(session), any())).thenReturn(json.readTree("{}"));
+        assertEquals("REPORTED", service.report(user, "overdue", position).get("status"));
+        verify(api, times(1)).report(eq(session), any());
+    }
+
+    @Test
+    void reportScanSkipsClosedPhasesAndDistinguishesMissingRowsFromLostAuthorization() {
+        service.login(user, new Login("synthetic-password"));
+        response("leave/stu/listOther", """
+                {"totalSize":3,"rows":[{"id":"closed","status":"2","actStatus":"8"},
+                  {"id":"gone","status":"2"},{"id":"current","status":"7"}]}
+                """);
+        when(api.leave(session, "leave/stu/detailOther", Map.of("id", "gone")))
+                .thenThrow(new AuthFailure(404, "CPDAILY_RECORD_MISSING"))
+                .thenThrow(new AuthFailure(409, "CPDAILY_SESSION_REQUIRED"));
+        when(api.leave(session, "leave/stu/detailOther", Map.of("id", "current"))).thenReturn(json.readTree("""
+                {"detail":{"id":"current","userId":"synthetic-student","status":"2"},"isReport":1,"recordStatus":7}
+                """));
+        var result = service.unreported(user);
+        assertTrue(result.partial());
+        assertEquals(1, result.items().size());
+        assertEquals("current", result.items().getFirst().leave().id());
+        verify(api, never()).leave(session, "leave/stu/detailOther", Map.of("id", "closed"));
+        assertEquals("CPDAILY_SESSION_REQUIRED", assertThrows(AuthFailure.class, () -> service.unreported(user)).getMessage());
     }
 
     @Test
@@ -470,13 +623,17 @@ class CpdailyServiceTest {
                 service.detail(user, "record")).getMessage());
         response("leave/stu/detailOther", """
                 {"detail":{"id":"record","userId":"synthetic-student","status":"4","outStatus":false,
+                 "actStatus":"8","startDate":"03-03 10:30","actEndTime":"03-03 11:05",
                  "ccInfo":{"teachers":[{"userName":"刘老师"}],"students":[]}},
-                 "notOutReport":{"setedNotOutReport":1,"rule":1},
+                 "notOutReport":{"setedNotOutReport":1,"rule":0},
                  "reportPlaces":[{"address":"测试围栏","longitude":"117.0","latitude":"32.0"}]}
                 """);
         var detail = service.detail(user, "record");
         assertEquals("4", detail.leave().status());
-        assertTrue(detail.autoReport());
+        assertFalse(detail.autoReport());
+        assertEquals("OUT_ONLY", detail.reportScope());
+        assertFalse(detail.canReport());
+        assertEquals("03-03 10:30 至 03-03 11:05", detail.leave().actualPeriod());
         assertEquals(List.of("测试围栏"), detail.reportPlaces());
         assertEquals(List.of("刘老师（老师）"), detail.ccNames());
     }

@@ -54,20 +54,23 @@ public class LoginService {
         if (input.startDate() != null || input.endDate() != null || input.semesterId() != null) {
             throw new AuthFailure(400, "ONLY_CURRENT_TERM_SUPPORTED");
         }
-        var verified = auth.login(input.studentId(), input.password());
-        if (!verified.studentId().equals(input.studentId())) {
-            throw new AuthFailure(401, "IDENTITY_MISMATCH");
-        }
         String authorization = request.getHeader("Authorization");
-        boolean newSession = authorization == null;
-        var issued = newSession
-                ? apps.issue(verified.studentId(), verified.name(), device)
-                : apps.reuse(authorization.substring("Bearer ".length()), verified.studentId());
-        try {
-            school.bind(issued.principal(), verified);
-        } catch (RuntimeException e) {
-            if (newSession) apps.revoke(issued.principal());
-            throw e;
+        AppSessionService.Issued issued;
+        if (authorization == null) {
+            var verified = auth.login(input.studentId(), input.password());
+            if (!verified.studentId().equals(input.studentId())) {
+                throw new AuthFailure(401, "IDENTITY_MISMATCH");
+            }
+            issued = apps.issue(verified.studentId(), verified.name(), device);
+            try {
+                school.bind(issued.principal(), verified);
+            } catch (RuntimeException e) {
+                apps.revoke(issued.principal());
+                throw e;
+            }
+        } else {
+            issued = apps.reuse(authorization.substring("Bearer ".length()), input.studentId());
+            school.renew(issued.principal(), () -> auth.login(input.studentId(), input.password()));
         }
         SecurityContextHolder.getContext()
                 .setAuthentication(

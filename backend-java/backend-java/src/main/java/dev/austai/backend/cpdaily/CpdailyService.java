@@ -35,6 +35,7 @@ public class CpdailyService {
     private final CpdailySessionStore store;
     private final Map<UUID, Binding> bindings = new ConcurrentHashMap<>();
     private final Map<UUID, PendingQr> pendingQrs = new ConcurrentHashMap<>();
+    private final Map<String, Object> passwordAttempts = new ConcurrentHashMap<>();
     private final Map<String, Instant> nextLogin = new ConcurrentHashMap<>();
     private final Map<String, Instant> uncertainWrites = new ConcurrentHashMap<>();
     private final Map<String, PendingReceipt> pendingReceipts = new ConcurrentHashMap<>();
@@ -49,21 +50,26 @@ public class CpdailyService {
     record Binding(CpdailyClient.Session session, Instant verifiedAt, Instant cachedUntil, Verification verification,
                    Map<UUID, Draft> drafts, Set<String> leaveAttachments) {}
     private static final class PendingQr {
-        final CpdailyClient.QrChallenge challenge;
+        final String owner;
+        volatile CpdailyClient.QrChallenge challenge;
         final Instant expires;
         final Thread worker;
         volatile String status = "WAITING";
         volatile AuthFailure failure;
         volatile CpdailyClient.Session verified;
 
-        PendingQr(CpdailyClient.QrChallenge challenge, Instant expires, java.util.function.Consumer<PendingQr> watch) {
-            this.challenge = challenge;
+        PendingQr(String owner, Instant expires, java.util.function.Consumer<PendingQr> watch) {
+            this.owner = owner;
             this.expires = expires;
             worker = Thread.ofVirtual().unstarted(() -> watch.accept(this));
         }
     }
     record Draft(Instant expires, Map<String, Object> payload, Map<String, Candidate> candidates, List<Map<String, Object>> ccHistory) {}
-    record Login(@NotBlank @Size(max = 117) String password) {
+    record Login(@NotBlank @Size(max = 117) String password, Boolean verifyPassword) {
+        Login(String password) {
+            this(password, false);
+        }
+
         @Override
         public String toString() {
             return "Login[password=redacted]";
@@ -128,7 +134,7 @@ public class CpdailyService {
     record CampusPlace(String id, String address, String longitude, String latitude, int radius) {}
     record UnreportedLeave(LeaveRow leave, boolean out, boolean autoReport, List<String> reportPlaces,
                            String suggestedLocation, String suggestedLongitude, String suggestedLatitude) {}
-    record UnreportedLeaves(List<UnreportedLeave> items, List<CampusPlace> presetPlaces, String ipHint) {}
+    record UnreportedLeaves(List<UnreportedLeave> items, List<CampusPlace> presetPlaces, String ipHint, boolean partial) {}
     record ReportInput(@NotBlank @Size(max = 240) String location,
                        @NotBlank @Pattern(regexp = "-?[0-9]{1,3}(\\.[0-9]{1,16})?") String longitude,
                        @NotBlank @Pattern(regexp = "-?[0-9]{1,2}(\\.[0-9]{1,16})?") String latitude,
@@ -142,23 +148,14 @@ public class CpdailyService {
             this(code, name, mustOut, reasonMin, 4);
         }
     }
-    record LeaveRow(String id, String type, String status, String start, String end, String reason, String submittedAt, String actualPeriod) {
-        LeaveRow(String id, String type, String status, String start, String end, String reason) {
-            this(id, type, status, start, end, reason, "", "");
-        }
-    }
+    record LeaveRow(String id, String type, String status, String start, String end, String reason,
+                    String submittedAt, String actualPeriod, String actStatus) {}
     record LeavePage(List<LeaveRow> rows, boolean more) {}
     record LeaveDetail(LeaveRow leave, String reportStatus, String reportHint, boolean autoReport, List<String> reportPlaces,
                        List<String> approvalSteps, boolean out, String destination, String phone,
                        List<String> ccNames, boolean canWithdraw, String duration,
                        List<ApprovalStep> approvalTimeline, String applyLocation, String disclaimer, String dormitory,
-                       String reportRule, String shareUrl) {
-        LeaveDetail(LeaveRow leave, String reportStatus, String reportHint, boolean autoReport, List<String> reportPlaces,
-                    List<String> approvalSteps) {
-            this(leave, reportStatus, reportHint, autoReport, reportPlaces, approvalSteps,
-                    false, "", "", List.of(), "1".equals(leave.status()), "", List.of(), "", "", "", "UNKNOWN", null);
-        }
-    }
+                       String reportRule, String shareUrl, String reportScope, boolean canReport) {}
     record Task(String group, String id, String instanceId, String name, String start, String end, String status) {}
     record CheckinDay(String channel, List<Task> tasks, boolean available) {}
     record CheckinStats(int totalCount, int signedCount, int unsignedCount, int leaveCount) {}
@@ -210,38 +207,58 @@ public class CpdailyService {
             throw new AuthFailure(400, "CPDAILY_LOGIN_REJECTED");
         }
         var student = user.user().studentId();
-        var now = clock.instant();
-        if (checkedBinding(user) != null) return Map.of("connected", true);
-        synchronized (nextLogin) {
-            if (nextLogin.getOrDefault(student, Instant.EPOCH).isAfter(now) || nextLogin.size() >= 4096
-                    || bindings.size() >= 4096) throw new AuthFailure(429, "CPDAILY_LOGIN_RATE");
-            nextLogin.put(student, now.plusSeconds(60));
-        }
+        // Reserve before checking SSO: even that network call can outlive a disconnect.
+        var attempt = new Object();
+        if (passwordAttempts.putIfAbsent(user.id(), attempt) != null) throw new AuthFailure(429, "CPDAILY_LOGIN_RATE");
         try {
+            if (!Boolean.TRUE.equals(input.verifyPassword()) && checkedBinding(user) != null) {
+                return Map.of("connected", true);
+            }
+            if (passwordAttempts.get(user.id()) != attempt) throw new AuthFailure(409, "CPDAILY_SESSION_REQUIRED");
+            var now = clock.instant();
+            synchronized (nextLogin) {
+                if (nextLogin.getOrDefault(student, Instant.EPOCH).isAfter(now) || nextLogin.size() >= 4096
+                        || bindings.size() >= 4096) throw new AuthFailure(429, "CPDAILY_LOGIN_RATE");
+                nextLogin.put(student, now.plusSeconds(60));
+            }
             var device = UUID.nameUUIDFromBytes(("qingtu-cpdaily:" + user.id()).getBytes(StandardCharsets.UTF_8));
             var session = upstream.login(student, input.password(), device);
-            bind(user, session);
-            cancelQr(user.sessionId());
-            return Map.of("connected", true);
+            passwordAttempts.compute(user.id(), (owner, current) -> {
+                if (current != attempt) throw new AuthFailure(409, "CPDAILY_SESSION_REQUIRED");
+                bind(user, session);
+                cancelQrs(owner);
+                return null;
+            });
+            return Map.of("connected", true, "passwordVerified", true);
         } catch (AuthFailure failure) {
-            if (failure.getMessage().equals("CPDAILY_CAPTCHA")) nextLogin.put(student, now.plus(Duration.ofMinutes(30)));
+            if (failure.getMessage().equals("CPDAILY_CAPTCHA")) nextLogin.put(student, clock.instant().plus(Duration.ofMinutes(30)));
             throw failure;
+        } finally {
+            passwordAttempts.remove(user.id(), attempt);
         }
     }
 
     QrStart startQrLogin(AuthenticatedUser user) {
         if (pendingQrs.size() >= 4096 || bindings.size() >= 4096) throw new AuthFailure(429, "CPDAILY_LOGIN_RATE");
-        var challenge = upstream.startQrLogin();
-        var pending = new PendingQr(challenge, clock.instant().plus(QR_TTL), qr -> watchQr(user, qr));
+        var pending = new PendingQr(user.id(), clock.instant().plus(QR_TTL), qr -> watchQr(user, qr));
         var previous = pendingQrs.put(user.sessionId(), pending);
         if (previous != null) previous.worker.interrupt();
-        pending.worker.start();
-        return new QrStart(challenge.qrId(), challenge.imageBase64(), pending.expires);
+        try {
+            var challenge = upstream.startQrLogin();
+            if (!currentQr(user.sessionId(), pending)) throw new AuthFailure(409, "CPDAILY_SESSION_REQUIRED");
+            pending.challenge = challenge;
+            pending.worker.start();
+            return new QrStart(challenge.qrId(), challenge.imageBase64(), pending.expires);
+        } catch (RuntimeException failure) {
+            pendingQrs.remove(user.sessionId(), pending);
+            throw failure;
+        }
     }
 
-    private void cancelQr(UUID id) {
-        var old = pendingQrs.remove(id);
-        if (old != null) old.worker.interrupt();
+    private void cancelQrs(String owner) {
+        pendingQrs.forEach((id, qr) -> {
+            if (qr.owner.equals(owner) && pendingQrs.remove(id, qr)) qr.worker.interrupt();
+        });
     }
 
     private boolean currentQr(UUID id, PendingQr qr) {
@@ -291,26 +308,30 @@ public class CpdailyService {
         var id = user.sessionId();
         var qr = pendingQrs.get(id);
         if (qr == null && checkedBinding(user) != null) return new QrStatus("CONNECTED", true);
-        if (qr == null || !qr.challenge.qrId().equals(qrId)) return new QrStatus("EXPIRED", false);
+        if (qr == null || qr.challenge == null || !qr.challenge.qrId().equals(qrId)) return new QrStatus("EXPIRED", false);
         if (!qr.expires.isAfter(clock.instant()) || "EXPIRED".equals(qr.status)) {
             if (pendingQrs.remove(id, qr)) qr.worker.interrupt();
             return new QrStatus("EXPIRED", false);
         }
         if (qr.failure != null) throw qr.failure;
         if (qr.verified == null) return new QrStatus(qr.status, false);
-        // Serialize the final handoff with refresh and disconnect for this session only.
-        pendingQrs.computeIfPresent(id, (key, current) -> {
-            if (current != qr || !qr.expires.isAfter(clock.instant())) return current;
+        // Cookie persistence is account-wide. Serialize only the handoff, never school I/O.
+        passwordAttempts.compute(user.id(), (owner, attempt) -> {
+            if (!qr.expires.isAfter(clock.instant()) || !pendingQrs.remove(id, qr)) return attempt;
             bind(user, qr.verified);
+            cancelQrs(owner);
             return null;
         });
         return activeBinding(user) != null ? new QrStatus("CONNECTED", true) : new QrStatus("EXPIRED", false);
     }
 
     void disconnect(AuthenticatedUser user) {
-        cancelQr(user.sessionId());
-        if (store.enabled()) store.delete(user.id());
-        bindings.remove(user.sessionId());
+        passwordAttempts.compute(user.id(), (owner, attempt) -> {
+            cancelQrs(owner);
+            if (store.enabled()) store.delete(owner);
+            bindings.remove(user.sessionId());
+            return null;
+        });
     }
 
     @Scheduled(fixedDelay = 60_000)
@@ -333,13 +354,22 @@ public class CpdailyService {
         return new LeavePage(rows, page * 20 < total);
     }
 
-    LeaveDetail detail(AuthenticatedUser user, String id) {
+    private JsonNode ownedLeave(AuthenticatedUser user, String id) {
         var data = leave(user, "leave/stu/detailOther", Map.of("id", id));
         if (data == null || !data.isObject()) throw new AuthFailure(502, "CPDAILY_UPSTREAM");
         var detail = data.path("detail");
         if (!id.equals(detail.path("id").asText())) throw new AuthFailure(502, "CPDAILY_UPSTREAM");
         if (!user.user().studentId().equals(value(detail, "userId"))) throw new AuthFailure(404, "CPDAILY_RECORD_MISSING");
-        var reportPlaces = stream(data.path("reportPlaces")).map(place -> value(place, "address")).filter(s -> !s.isBlank()).toList();
+        return data;
+    }
+
+    private static List<String> reportPlaces(JsonNode data) {
+        return stream(data.path("reportPlaces")).map(place -> value(place, "address")).filter(s -> !s.isBlank()).toList();
+    }
+
+    LeaveDetail detail(AuthenticatedUser user, String id) {
+        var data = ownedLeave(user, id);
+        var detail = data.path("detail");
         var timeline = stream(detail.path("approvers")).map(step -> {
             var node = stream(step.path("approveNode"))
                     .filter(item -> value(step, "status").equals(value(item, "status"))).findFirst().orElse(step);
@@ -350,11 +380,12 @@ public class CpdailyService {
                 || !step.status().isBlank()).toList();
         var steps = timeline.stream().map(step -> String.join(" · ",
                 List.of(step.node(), step.approver(), step.opinion()).stream().filter(value -> !value.isBlank()).toList())).toList();
-        var outStatus = value(detail, "outStatus");
-        boolean out = "true".equalsIgnoreCase(outStatus) || "1".equals(outStatus) || detail.path("outStatus").asBoolean(false);
-        boolean autoReport = !out
-                && flag(data.path("notOutReport"), "setedNotOutReport")
-                && data.path("notOutReport").path("rule").asInt(-1) == 1;
+        // The school's notOutReportDisplay uses rule, not the flag controlling the explanation popup.
+        var reportScope = switch (value(data.path("notOutReport"), "rule")) {
+            case "1", "true" -> "REQUIRED";
+            case "0", "false" -> "OUT_ONLY";
+            default -> "UNKNOWN";
+        };
         var ccNode = detail.path("ccInfo");
         var ccNames = new ArrayList<String>();
         stream(ccNode.path("teachers")).map(n -> first(n, "userName", "name2Id")).filter(s -> !s.isBlank())
@@ -363,27 +394,28 @@ public class CpdailyService {
                 .forEach(name -> ccNames.add(name + "（学生）"));
         var status = value(detail, "status");
         var leaveType = data.path("leaveType");
-        var row = leaveRow(detail);
+        var row = leaveRow(detail, value(data, "recordStatus"));
         var withdrawFlag = data.path("condition").path("allowWithdraw");
         // The campus page shows the withdrawal action when allowWithdraw is false (0).
         boolean canWithdraw = "1".equals(status)
                 && (withdrawFlag.isMissingNode() || withdrawFlag.isNull() || "0".equals(withdrawFlag.asText())
                         || (withdrawFlag.isBoolean() && !withdrawFlag.asBoolean()));
-        var reportRule = autoReport ? "AUTO" : switch (value(leaveType, "reportApply")) {
+        var reportRule = switch (value(leaveType, "reportApply")) {
             case "0" -> "SELF";
             case "1" -> "APPROVAL";
             default -> "UNKNOWN";
         };
         var needApproval = value(leaveType, "needApproval");
-        var shareUrl = Set.of("3", "4").contains(status) && Set.of("0", "1").contains(needApproval)
+        var shareUrl = Set.of("2", "4").contains(status) && Set.of("0", "1").contains(needApproval)
                 ? CpdailyClient.ORIGIN + CpdailyClient.LEAVE + "leave/share/index.html?id=" + row.id()
                         + "&needApproval=" + needApproval
                 : null;
         var result = new LeaveDetail(row, value(detail, "reportStatus"), value(detail, "actEndTimeDesc"),
-                autoReport, reportPlaces, steps, out, value(detail, "destination"), value(detail, "urgencyMobile"),
+                false, reportPlaces(data), steps, flag(detail, "outStatus"), value(detail, "destination"), value(detail, "urgencyMobile"),
                 List.copyOf(ccNames), canWithdraw, first(detail, "leaveTime", "totalDay"), timeline,
                 detail.path("applyLocation").isObject() ? value(detail.path("applyLocation"), "address")
-                        : value(detail, "applyLocation"), value(detail, "disclaimers"), value(detail, "dormitoryInfo"), reportRule, shareUrl);
+                        : value(detail, "applyLocation"), value(detail, "disclaimers"), value(detail, "dormitoryInfo"),
+                reportRule, shareUrl, reportScope, reportEligibility(data, row) == ReportEligibility.ALLOWED);
         var student = user.user().studentId();
         var pending = pendingReceipts.get(student);
         if (pending != null && id.equals(pending.id()) && pendingReceipts.remove(student, pending)) {
@@ -710,23 +742,92 @@ public class CpdailyService {
         }
     }
 
-    UnreportedLeaves unreported(AuthenticatedUser user) {
-        var page = leaves(user, 1);
-        var active = page.rows().stream().filter(row -> "3".equals(row.status())).limit(5).toList();
-        var items = new ArrayList<UnreportedLeave>();
-        for (var row : active) {
-            var data = leave(user, "leave/stu/detailOther", Map.of("id", row.id()));
-            var detailNode = data.path("detail");
-            if (!user.user().studentId().equals(value(detailNode, "userId"))) continue;
-            var outStatus = value(detailNode, "outStatus");
-            boolean out = "true".equalsIgnoreCase(outStatus) || "1".equals(outStatus) || detailNode.path("outStatus").asBoolean(false);
-            boolean autoReport = !out
-                    && flag(data.path("notOutReport"), "setedNotOutReport")
-                    && data.path("notOutReport").path("rule").asInt(-1) == 1;
-            var places = stream(data.path("reportPlaces")).map(p -> value(p, "address")).filter(s -> !s.isBlank()).toList();
-            items.add(new UnreportedLeave(leaveRow(detailNode), out, autoReport, places, "", "", ""));
+    private enum ReportEligibility { ALLOWED, BLOCKED, UNKNOWN }
+
+    // The campus list uses 2 for approval and 3 for rejection. The detail page uses a
+    // separate phase (recordStatus), plus isReport to decide whether to show 去销假.
+    private static final Set<String> APPROVED = Set.of("2", "5", "6", "7", "9");
+    private static final Set<String> NOT_REPORTABLE = Set.of("1", "3", "4", "10");
+    private static final Set<String> CLOSED_PHASES = Set.of("4", "8", "10", "100");
+    private static final int MAX_REPORT_PAGES = 5;
+    private static final int MAX_REPORT_DETAILS = 10;
+    private static final Duration REPORT_SEARCH_BUDGET = Duration.ofSeconds(3);
+
+    private static ReportEligibility reportEligibility(JsonNode data, LeaveRow row) {
+        if (NOT_REPORTABLE.contains(row.status()) || CLOSED_PHASES.contains(row.actStatus())) {
+            return ReportEligibility.BLOCKED;
         }
-        return new UnreportedLeaves(List.copyOf(items), List.of(), "");
+        if (!APPROVED.contains(row.status())) return ReportEligibility.UNKNOWN;
+        var extensions = data.path("leaveExtends");
+        if (extensions.isArray() && !extensions.isEmpty()
+                && "1".equals(value(extensions.get(extensions.size() - 1), "status"))) return ReportEligibility.BLOCKED;
+        var reportStatus = value(data.path("detail"), "reportStatus");
+        // Campus report flow (468f): 1 pending, 3 complete, 9 approved; 2 is rejected.
+        if (Set.of("1", "3", "9").contains(reportStatus)) return ReportEligibility.BLOCKED;
+        return switch (value(data, "isReport")) {
+            case "1", "true" -> Set.of("", "0", "2").contains(reportStatus)
+                    ? ReportEligibility.ALLOWED : ReportEligibility.UNKNOWN;
+            case "0", "false" -> ReportEligibility.BLOCKED;
+            default -> ReportEligibility.UNKNOWN;
+        };
+    }
+
+    UnreportedLeaves unreported(AuthenticatedUser user) {
+        // School reads share the session cookie jar. Bound the serial scan and keep verified
+        // rows if a later record disappears, but never swallow a session or identity failure.
+        var deadline = clock.instant().plus(REPORT_SEARCH_BUDGET);
+        var checked = new HashSet<String>();
+        var items = new ArrayList<UnreportedLeave>();
+        boolean partial = false;
+        pages: for (int number = 1; number <= MAX_REPORT_PAGES; number++) {
+            LeavePage page;
+            try {
+                page = leaves(user, number);
+            } catch (AuthFailure failure) {
+                if (number == 1 || !partialReadFailure(failure)) throw failure;
+                partial = true;
+                break;
+            }
+            var sorted = page.rows().stream().sorted(Comparator.comparing(row -> !"7".equals(row.actStatus()))).toList();
+            for (var candidate : sorted) {
+                if (NOT_REPORTABLE.contains(candidate.status()) || CLOSED_PHASES.contains(candidate.actStatus())) continue;
+                if (!APPROVED.contains(candidate.status())) {
+                    partial = true;
+                    continue;
+                }
+                if (!checked.add(candidate.id())) continue;
+                if (checked.size() > MAX_REPORT_DETAILS || !clock.instant().isBefore(deadline)) {
+                    partial = true;
+                    break pages;
+                }
+                JsonNode data;
+                try {
+                    data = ownedLeave(user, candidate.id());
+                } catch (AuthFailure failure) {
+                    if (!partialReadFailure(failure)) throw failure;
+                    partial = true;
+                    continue;
+                }
+                var detail = data.path("detail");
+                var row = leaveRow(detail, value(data, "recordStatus"));
+                switch (reportEligibility(data, row)) {
+                    case UNKNOWN -> partial = true;
+                    case ALLOWED -> items.add(new UnreportedLeave(row, flag(detail, "outStatus"), false,
+                            reportPlaces(data), "", "", ""));
+                    case BLOCKED -> { }
+                }
+            }
+            if (!page.more()) break;
+            if (number == MAX_REPORT_PAGES || page.rows().isEmpty() || !clock.instant().isBefore(deadline)) {
+                partial = true;
+                break;
+            }
+        }
+        return new UnreportedLeaves(List.copyOf(items), List.of(), "", partial);
+    }
+
+    private static boolean partialReadFailure(AuthFailure failure) {
+        return Set.of("CPDAILY_RECORD_MISSING", "CPDAILY_UPSTREAM", "CPDAILY_SCHOOL_REJECTED").contains(failure.getMessage());
     }
 
     Map<String, String> report(AuthenticatedUser user, String id, ReportInput input) {
@@ -735,11 +836,10 @@ public class CpdailyService {
         var bd = validatedPhonePosition(input.longitude(), input.latitude(), input.coordSystem(), input.accuracyMeters(), input.capturedAt());
         synchronized (binding) {
             assertWriteKnown(user);
-            var data = leave(user, "leave/stu/detailOther", Map.of("id", id));
-            var detailNode = data.path("detail");
-            if (!id.equals(detailNode.path("id").asText())) throw new AuthFailure(502, "CPDAILY_UPSTREAM");
-            if (!user.user().studentId().equals(value(detailNode, "userId"))) throw new AuthFailure(404, "CPDAILY_RECORD_MISSING");
-            if (!"3".equals(value(detailNode, "status"))) throw new AuthFailure(409, "CPDAILY_NOT_REPORTABLE");
+            var data = ownedLeave(user, id);
+            if (reportEligibility(data, leaveRow(data.path("detail"), value(data, "recordStatus"))) != ReportEligibility.ALLOWED) {
+                throw new AuthFailure(409, "CPDAILY_NOT_REPORTABLE");
+            }
 
             var fences = data.path("reportPlaces");
             var fence = matchingFence(bd[0], bd[1], fences);
@@ -1205,14 +1305,23 @@ public class CpdailyService {
     }
 
     private static LeaveRow leaveRow(JsonNode row) {
+        return leaveRow(row, value(row, "recordStatus"));
+    }
+
+    private static LeaveRow leaveRow(JsonNode row, String phase) {
         var id = value(row, "id");
         if (!id.matches("[A-Za-z0-9_-]{1,64}")) throw new AuthFailure(502, "CPDAILY_UPSTREAM");
+        var status = value(row, "status");
+        var actualStatus = value(row, "actStatus");
+        if (phase.isBlank()) phase = actualStatus;
+        if (phase.isBlank() && Set.of("5", "6", "7").contains(status)) phase = status;
         var start = first(row, "startDate", "startTime");
         var actualEnd = value(row, "actEndTime");
-        var actualPeriod = start.isBlank() || actualEnd.isBlank() ? "" : start + " 至 " + actualEnd;
-        return new LeaveRow(id, first(row, "leaveName", "leaveType"), value(row, "status"),
+        var actualPeriod = "8".equals(actualStatus) && "8".equals(phase) && !start.isBlank() && !actualEnd.isBlank()
+                ? start + " 至 " + actualEnd : "";
+        return new LeaveRow(id, first(row, "leaveName", "leaveType"), status,
                 start, first(row, "endDate", "endTime"), value(row, "leaveReason"),
-                first(row, "applyTime", "leaveCreateTime"), actualPeriod);
+                first(row, "applyTime", "leaveCreateTime"), actualPeriod, phase);
     }
 
     private static List<Task> tasks(JsonNode day) {
