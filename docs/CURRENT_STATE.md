@@ -1,8 +1,10 @@
 # 当前状态与恢复点
 
-最后核验日期为 2026-12-15。生产发布记录维护在 [BETA_RELEASE](BETA_RELEASE.md)，前序本地记录可在审计基准的同名文件查询。
+最后核验日期为 2026-12-17。生产发布记录维护在 [BETA_RELEASE](BETA_RELEASE.md)，前序本地记录可在审计基准的同名文件查询。
 
 ## 当前实现
+
+- 2026-12-17 本地待发布。线上清单与 GitHub main 的基线为 Beta 24（`60524e3`）。本次在发布仓库增加教务和今日校园本机自动登录、修正逾期假条与销假权限、增加 AI 请假定位提醒。Java 38 项专项和 14 项隔离 PostgreSQL 认证集成测试、Agent 请假 18 项、Android 类型检查和 119 项离线测试通过。Android 实时服务测试跳过。未验证真实校园账号、真实假条和实体设备。上线涉及 Java、Agent 及包含原生定位插件的新版 Android 包。
 
 - 已发布 Beta 23（版本码 26），Java 对应 `eda35b4`，Agent 和 Android 对应 `e9a32ec`。Java 已应用 V24 并沿用原加密密钥。三平台支持断网后恢复授权状态，历史进程中未落盘的教务会话首次切换后可能需要重新连接一次。后台下载从安装含新更新器的客户端后生效。
 - [青途下载页](https://www.austai.top/) 提供第四版宣传片、手机扫码和 [Android 直接下载](https://www.austai.top/download)。发布、校验和回滚见 [常规发布说明](RELEASE_WORKFLOW.md) 和 [Beta 23 记录](BETA_RELEASE.md#2026-12-15-青途-beta-23)。

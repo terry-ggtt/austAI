@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
 
+import httpx
 from pydantic import BaseModel, Field
 
 from app.agent.app_guidance import NO_LEAVE
@@ -111,9 +112,21 @@ class _JavaLeaveRow(BaseModel):
     id: str
     type: str = ""
     status: str = ""
+    actStatus: str = ""
     start: str = ""
     end: str = ""
     reason: str = ""
+
+    @property
+    def phase(self) -> str:
+        return self.actStatus or (self.status if self.status in {"5", "6", "7"} else "")
+
+    @property
+    def label(self) -> str:
+        if self.status in {"2", "5", "6", "7", "9"}:
+            return {"4": "已驳回", "5": "即将休假", "6": "正在休假中", "7": "销假逾期",
+                    "8": "已完成", "10": "逾期自动驳回", "100": "已过期"}.get(self.phase, "审批通过")
+        return {"1": "审批中", "3": "已驳回", "4": "已完成", "10": "逾期自动驳回"}.get(self.status, "待核实")
 
 
 class _JavaLeavePage(BaseModel):
@@ -124,12 +137,12 @@ class _JavaLeavePage(BaseModel):
 class _JavaUnreportedItem(BaseModel):
     leave: _JavaLeaveRow
     out: bool = False
-    autoReport: bool = False
     reportPlaces: list[str] = Field(default_factory=list)
 
 
 class _JavaUnreportedResponse(BaseModel):
-    items: list[_JavaUnreportedItem] = Field(default_factory=list)
+    items: list[_JavaUnreportedItem]
+    partial: bool = False
 
 
 class _JavaCheckinTask(BaseModel):
@@ -505,7 +518,9 @@ async def action(
     if kind == "REPORT":
         if private and private.bearer:
             try:
-                resp = await private.http.get("/api/v1/cpdaily/leaves/unreported", headers={"Authorization": private.bearer})
+                # Allow the bounded school scan and its final in-flight detail read to finish.
+                resp = await private.http.get("/api/v1/cpdaily/leaves/unreported", headers={"Authorization": private.bearer},
+                                              timeout=httpx.Timeout(10, connect=1))
                 if resp.status_code == 409 and resp.json().get("code") == "CPDAILY_SESSION_REQUIRED":
                     return (
                         LeaveReportAction(),
@@ -524,15 +539,16 @@ async def action(
                             end=it.leave.end,
                             reason=it.leave.reason,
                             out=it.out,
-                            auto_report=it.autoReport,
+                            act_status=it.leave.phase,
                             report_places=it.reportPlaces,
                         )
                         for it in parsed.items
                     ]
                     if not items:
                         return (
-                            LeaveReportAction(),
-                            "当前没有查询到「审批已通过且待销假」的请假单。你可以点击下方卡片查看全部请假记录。",
+                            LeaveReportAction(partial=parsed.partial),
+                            "部分假条未能核实销假资格，请打开请假记录或今日校园核对。"
+                            if parsed.partial else "当前未查到学校允许办理销假的假条。你可以点击下方卡片查看请假记录。",
                             [],
                             None,
                             "ACTION",
@@ -541,12 +557,14 @@ async def action(
                     report_act = LeaveReportAction(
                         leaves=items,
                         selected_leave_id=first.id,
-
+                        partial=parsed.partial,
                     )
-                    auto_tip = "（该假条为不离校请假，到期亦支持学校自动销假）" if first.auto_report else ""
+                    overdue = sum(item.act_status == "7" for item in items)
+                    tip = f"，其中 {overdue} 张销假逾期" if overdue else ""
+                    warning = "部分假条尚未核实，请同时查看请假记录。" if parsed.partial else ""
                     return (
                         report_act,
-                        f"已找到 {len(items)} 张未销假请假单{auto_tip}。请核对假条，点击「确认销假」，青途会在手机上读取本次定位。",
+                        f"已找到 {len(items)} 张可办理销假的假条{tip}。{warning}请核对假条，点击「确认销假」，青途会在手机上读取本次定位。",
                         [],
                         None,
                         "ACTION",
@@ -576,12 +594,10 @@ async def action(
                 if resp.status_code == 200:
                     page = _JavaLeavePage.model_validate(resp.json())
                     if page.rows:
-                        status_map = {"1": "审批中", "2": "已撤回", "3": "审批通过（待销假）", "4": "已销假", "5": "审批驳回/流转"}
                         latest = page.rows[0]
-                        label = status_map.get(latest.status, "待核实")
                         return (
                             LeaveRecordsAction(kind="RECORDS"),
-                            f"你最近一条请假单（{latest.type or '请假'} · {latest.start} 至 {latest.end}）当前状态为「{label}」。点击下方卡片查看完整审批记录。",
+                            f"你最近一条请假单（{latest.type or '请假'} · {latest.start} 至 {latest.end}）当前状态为「{latest.label}」。点击下方卡片查看完整审批记录。",
                             [],
                             None,
                             "ACTION",

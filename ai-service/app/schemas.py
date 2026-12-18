@@ -544,6 +544,7 @@ class LeaveReportItem(BaseModel):
     reason: str = Field(default="", max_length=1000)
     out: bool = False
     auto_report: bool = False
+    act_status: str = Field(default="", max_length=16)
     report_places: list[str] = Field(default_factory=list, max_length=10)
     suggested_location: str = Field(default="", max_length=240)
     suggested_longitude: str = Field(default="", max_length=32)
@@ -562,6 +563,7 @@ class LeavePresetPlace(BaseModel):
 class LeaveReportAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kind: Literal["REPORT"] = "REPORT"
+    partial: bool = False
     leaves: list[LeaveReportItem] = Field(default_factory=list, max_length=10)
     selected_leave_id: str | None = Field(default=None, max_length=64)
     report_location: str | None = Field(default=None, max_length=240)

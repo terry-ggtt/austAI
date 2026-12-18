@@ -61,6 +61,17 @@ class AustCpdailyModule(private val context: ReactApplicationContext) :
     UiThreadUtil.runOnUiThread { cancelFix?.invoke() }
   }
 
+  /** Check the system switch without requesting a location or starting a listener. */
+  @ReactMethod
+  fun isGpsEnabled(promise: Promise) {
+    val manager = context.getSystemService(LocationManager::class.java)
+    try {
+      promise.resolve(manager?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true)
+    } catch (_: SecurityException) {
+      promise.reject("LOCATION_PERMISSION", "Unable to check location settings")
+    }
+  }
+
   /** Wait for a fresh, precise fix from the Android GPS provider. */
   @Suppress("DEPRECATION")
   @ReactMethod

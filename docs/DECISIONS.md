@@ -16,6 +16,7 @@
 |D10|一轮请求跨多条图，重试计数和现场排查分散 → AgentRuntime 统一请求生命周期，按请求 ID 记录预算、耗时及结果|能定位模型、工具和缓存故障，单进程日额度可随实例数增长|[运行时](../ai-service/app/agent/runtime.py)、[事件](../ai-service/app/agent/telemetry.py)、[回归](../ai-service/tests/test_engineered_runtime.py)|
 |D11|学校写入可能已受理而回执丢失，短期缓存也可能在回执后故障 → 整批校验工具计划，写工具单独执行，Redis 故障降级|减少部分执行和误重试，故障期间可能丢失本轮追问上下文|[工具注册表](../ai-service/app/agent/tool_registry.py)、[检查点](../ai-service/app/agent/checkpoint.py)、[回归](../ai-service/tests/test_engineered_runtime.py)|
 |D12|采用。指定课程恢复与最近删除曾共享同一范围。命名恢复先查询本人软删除定义，再以选中 ID 和删除修订号冻结清单，确认或取消均绑定该清单。|跨批次部分恢复可复用 V21 已提交快照，旧版本缺失原始课次的删除记录无法重建。|[课程操作](../ai-service/app/agent/course_operations.py)、[Java 执行](../backend-java/backend-java/src/main/java/dev/austai/backend/schedule/service/ManualCourseService.java)、[跨服务回归](../ai-service/tests/academic_java_bridge.py)|
+|D13|采用。教务 Token 和今日校园 Cookie 失效时，Android 按平台征得用户同意，在本机保存密码并通过原 Java 接口按需重新登录。|同一平台并发请求共用一次登录，自动重试限只读查询。依赖有效的青途会话和本机安全存储。验证码或密码被拒时需用户操作，服务端和 Agent 不留存密码。|[自动登录](../android-app/src/campusReauth.ts)、[回归测试](../android-app/tests/campusReauth.test.ts)|
 
 新条目保留：问题、方案、代价、代码/测试依据、状态（采用/替代/待验证）。未落地提案不得混写为当前事实。
 

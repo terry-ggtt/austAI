@@ -1,4 +1,32 @@
-import type { CpdailyApprover, CpdailyCcPerson, CpdailyLeaveType, LeaveDraftAction } from './contracts';
+import type { CpdailyApprover, CpdailyCcPerson, CpdailyLeaveDetail, CpdailyLeaveRow, CpdailyLeaveType, LeaveDraftAction } from './contracts';
+
+/** Approval and actual leave progress use different school code tables. */
+export function leaveStatus({ status, actStatus }: Pick<CpdailyLeaveRow, 'status' | 'actStatus'>) {
+  const progress = ['1', '3', '4', '10'].includes(status) ? status
+    : actStatus === '4' ? '3' : actStatus === '8' ? '4'
+    : ['5', '6', '7', '10', '100'].includes(actStatus) ? actStatus : status;
+  switch (progress) {
+    case '1': return { text: '审批中', pending: true };
+    case '2':
+    case '9': return { text: '审批通过' };
+    case '3': return { text: '已驳回' };
+    case '4': return { text: '已完成', completed: true };
+    case '5': return { text: '即将休假' };
+    case '6': return { text: '正在休假中' };
+    case '7': return { text: '销假逾期', overdue: true };
+    case '10': return { text: '逾期自动驳回' };
+    case '100': return { text: '已过期' };
+    default: return { text: '状态待核实' };
+  }
+}
+
+export function leaveReportRule({ reportScope, reportRule }: CpdailyLeaveDetail) {
+  if (reportScope === 'REQUIRED') return '离校、非离校请假需要销假';
+  if (reportScope === 'OUT_ONLY') return '仅离校请假需要销假';
+  if (reportRule === 'SELF') return '本人办理销假';
+  if (reportRule === 'APPROVAL') return '销假需审批';
+  return '学校暂未提供';
+}
 
 export const leaveReasonShortcuts = [
   { label: '身体不适', reasons: [

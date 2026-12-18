@@ -205,7 +205,7 @@ def test_report_fetches_owned_leaves_and_does_not_prefill_a_position():
         if request.url.path == "/api/v1/cpdaily/leaves/unreported":
             return httpx.Response(200, json={
                 "items": [{
-                    "leave": {"id": "lv_01", "type": "校内请假", "status": "3", "start": "12-07 14:00", "end": "12-07 16:00", "reason": "因身体不适前往医院复诊"},
+                    "leave": {"id": "lv_01", "type": "校内请假", "status": "2", "actStatus": "7", "start": "12-07 14:00", "end": "12-07 16:00", "reason": "因身体不适前往医院复诊"},
                     "out": False,
                     "autoReport": True,
                     "reportPlaces": ["安徽理工大学"],
@@ -231,9 +231,29 @@ def test_report_fetches_owned_leaves_and_does_not_prefill_a_position():
         act = reply["leave_action"]
         assert act["kind"] == "REPORT"
         assert act["selected_leave_id"] == "lv_01"
+        assert act["leaves"][0]["act_status"] == "7" and not act["leaves"][0]["auto_report"]
+        assert "销假逾期" in reply["answer"] and "自动销假" not in reply["answer"]
         assert act["report_location"] is None and act["longitude"] is None and act["latitude"] is None
         assert act["ip_hint"] is None and act["preset_places"] == []
         assert "手机上读取本次定位" in reply["answer"]
+
+
+def test_campus_approval_and_leave_phase_are_distinct_and_incomplete_scans_are_not_empty_results():
+    def java(request):
+        assert request.method == "GET"
+        if request.url.path == "/api/v1/cpdaily/leaves/unreported":
+            return httpx.Response(200, json={"items": [], "partial": True})
+        assert request.url.path == "/api/v1/cpdaily/leaves"
+        return httpx.Response(200, json={"rows": [{"id": "approved", "status": "2", "actStatus": "7"}]})
+
+    settings = Settings(_env_file=None, java_base_url="http://java.test", llm_provider="disabled")
+    with TestClient(create_app(settings, java_transport=httpx.MockTransport(java))) as client:
+        headers = {"Authorization": BEARER}
+        records = client.post(API, headers=headers, json={"question": "看看我的请假审批状态"}).json()
+        assert "销假逾期" in records["answer"] and "已撤回" not in records["answer"]
+        report = client.post(API, headers=headers, json={"question": "帮我销假"}).json()
+        assert report["leave_action"]["partial"] is True
+        assert "未能核实" in report["answer"] and "没有" not in report["answer"]
 
 
 def test_unauthenticated_report_and_ambiguous_time_stay_safe_without_java_writes():

@@ -8,7 +8,7 @@ import type {
   LeaveReportAction,
 } from './contracts';
 import { leaveDraftIsCurrent } from './contracts';
-import { openCpdailyApp } from './CpdailyWidgets';
+import { openCpdailyLeaveApp } from './CpdailyWidgets';
 import { AppError } from './network';
 import { currentCpdailyLocation } from './cpdailyLocation';
 import type { Platform } from './PlatformLogin';
@@ -73,7 +73,9 @@ function AiLeaveReportCard({
 }) {
   const [leaves, setLeaves] = useState(report.leaves);
   const [selectedId, setSelectedId] = useState(report.selected_leave_id ?? report.leaves[0]?.id ?? '');
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(!report.leaves.length);
+  const [partial, setPartial] = useState(report.partial);
+  const [readError, setReadError] = useState('');
   const [needAuth, setNeedAuth] = useState(false);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
@@ -87,10 +89,12 @@ function AiLeaveReportCard({
     if (report.leaves.length > 0) return;
     const controller = new AbortController();
     setLoading(true);
+    setReadError('');
     api.cpdailyUnreportedLeaves(controller.signal)
       .then(res => {
         if (controller.signal.aborted) return;
         setNeedAuth(false);
+        setPartial(res.partial);
         const mapped = res.items.map(it => ({
           id: it.leave.id,
           type: it.leave.type || '请假',
@@ -99,6 +103,7 @@ function AiLeaveReportCard({
           reason: it.leave.reason,
           out: it.out,
           auto_report: it.autoReport,
+          act_status: it.leave.actStatus || it.leave.status,
           report_places: it.reportPlaces,
           suggested_location: it.suggestedLocation,
           suggested_longitude: it.suggestedLongitude,
@@ -108,15 +113,16 @@ function AiLeaveReportCard({
         if (mapped[0]) setSelectedId(mapped[0].id);
       })
       .catch(err => {
-        if (!controller.signal.aborted && err instanceof AppError && err.kind === 'binding') {
-          setNeedAuth(true);
-        }
+        if (controller.signal.aborted) return;
+        if (err instanceof AppError && err.kind === 'binding') setNeedAuth(true);
+        else setReadError(errorMessage(err));
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [api, report.leaves.length]);
 
   const currentLeave = leaves.find(l => l.id === selectedId) ?? leaves[0];
+  const overdue = currentLeave?.act_status === '7';
 
   const pendingReport = useRef<AbortController | null>(null);
   useEffect(() => () => pendingReport.current?.abort(), []);
@@ -168,7 +174,7 @@ function AiLeaveReportCard({
     <View style={s.headerRow}>
       <Icon name="navigate-circle-outline" size={19} color={colors.teal} />
       <Text style={[c.label, { flex: 1 }]}>AI 销假办理</Text>
-      {currentLeave && <StatusBadge text={currentLeave.auto_report ? '支持到期自动销假' : '待销假'} />}
+      {currentLeave && <StatusBadge text={overdue ? '销假逾期' : '待销假'} warning={overdue} />}
     </View>
 
     {loading ? (
@@ -178,18 +184,24 @@ function AiLeaveReportCard({
         <Text style={styles.subtitle}>连接今日校园授权后，可读取本人待销假假条。</Text>
         <Button title="前往今日校园授权" onPress={() => authorize('CPDAILY')} />
       </>
+    ) : readError || (partial && !currentLeave) ? (
+      <>
+        <StatusBox title="待销假记录尚未核对完整">{readError || '请刷新或到今日校园核对逾期假条。'}</StatusBox>
+        <Button title="前往销假专页核对" quiet onPress={() => openLeave(report)} />
+      </>
     ) : !currentLeave ? (
       <>
-        <Text style={styles.subtitle}>当前没有「审批已通过且未销假」的请假单。</Text>
+        <Text style={styles.subtitle}>暂未查到待销假的请假单。</Text>
         <Button title="查看全部请假记录" quiet onPress={() => openLeave({ kind: 'RECORDS' })} />
       </>
     ) : (
       <>
+        {partial && <Text style={styles.subtitle}>仅显示已核实可销假的记录，请在今日校园核对其余假条。</Text>}
         {leaves.length > 1 && (
           <View style={s.wrapRow}>
             {leaves.map((item, idx) => (
               <Chip key={item.id} text={`假条${idx + 1} · ${item.start}`} selected={item.id === currentLeave.id}
-                onPress={() => setSelectedId(item.id)} />
+                onPress={() => { if (!busy) setSelectedId(item.id); }} />
             ))}
           </View>
         )}
@@ -201,7 +213,7 @@ function AiLeaveReportCard({
         <Text style={styles.subtitle}>确认后读取手机实时位置。</Text>
         {!!error && <StatusBox title="销假结果提示">{error}</StatusBox>}
         <Button title="打开今日校园 App 销假" quiet={!needNativeApp}
-          onPress={() => void openCpdailyApp()} testID="cpdaily-open-official-report" />
+          onPress={() => void openCpdailyLeaveApp()} testID="cpdaily-open-official-report" />
 
         <View style={c.row}>
           <Button title={busy ? '正在销假…' : '是，确认销假'} testID="ai-confirm-leave-report"

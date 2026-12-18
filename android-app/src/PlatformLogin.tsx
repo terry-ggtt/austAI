@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { watchCpdailyQr } from './cpdailyQr';
-import { Alert, AppState, Image, NativeModules, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, Image, NativeModules, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import type { CampusApi } from './api';
 import { errorMessage } from './api';
 import { c, Field, Panel, SegmentedTabs, StatusBadge } from './campusUi';
@@ -8,6 +8,19 @@ import type { Login } from './contracts';
 import { Button, colors, Icon, IconButton, StatusBox, styles } from './ui';
 
 export type Platform = 'ACADEMIC' | 'SECOND_CLASSROOM' | 'CPDAILY';
+
+function AutoLoginChoice({ enabled, onChange, busy }: {
+  enabled: boolean; onChange: (value: boolean) => void; busy: boolean;
+}) {
+  return <View style={s.badgeRow}>
+    <View style={c.grow}>
+      <Text style={s.fieldLabel}>在本机自动登录</Text>
+      <Text style={s.hintText}>开启后在本机加密保存此平台密码，授权失效时自动登录。退出或关闭后删除。</Text>
+    </View>
+    <Switch value={enabled} disabled={busy} accessibilityLabel="在本机自动登录"
+      trackColor={{ true: colors.forest }} onValueChange={onChange} />
+  </View>;
+}
 
 async function launchOfficialCpdaily() {
   try {
@@ -23,6 +36,7 @@ export function CpdailyAuthPanel({ api, studentId, onConnected }: {
   api: CampusApi; studentId?: string; onConnected: () => void;
 }) {
   const [mode, setMode] = useState<'password' | 'qr'>('password');
+  const [remember, setRemember] = useState(false);
   const [password, setPassword] = useState('');
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -44,7 +58,7 @@ export function CpdailyAuthPanel({ api, studentId, onConnected }: {
     setBusy(true);
     setError('');
     try {
-      const attempt = api.cpdailyLogin(password, controller.signal);
+      const attempt = api.cpdailyLogin(password, controller.signal, remember);
       setPassword('');
       await attempt;
       if (!controller.signal.aborted) onConnected();
@@ -112,7 +126,8 @@ export function CpdailyAuthPanel({ api, studentId, onConnected }: {
 
     <View style={s.badgeRow}>
       <View style={s.shieldIcon}><Icon name="shield-checkmark-outline" size={16} color={colors.forest} /></View>
-      <Text style={s.shieldText}>仅绑定当前青途本人学号，密码经学校公钥加密校验，不落盘存储</Text>
+      <Text style={s.shieldText}>{mode === 'qr' ? '仅绑定本人学号。扫码成功后会关闭本机今日校园密码自动登录。'
+        : '仅绑定当前青途本人学号，服务端不保存密码。'}</Text>
     </View>
 
     {mode === 'password' ? <>
@@ -133,6 +148,7 @@ export function CpdailyAuthPanel({ api, studentId, onConnected }: {
         </View>
         <Text style={s.hintText}>即登录今日校园 App「学工号登录」所使用的安徽理工大学云端认证密码。</Text>
       </View>
+      {api.supportsAutoLogin && <AutoLoginChoice enabled={remember} onChange={setRemember} busy={busy} />}
       {!!error && <StatusBox title="授权未完成">{error}</StatusBox>}
       <Button title={busy ? '正在连接今日校园…' : '确认授权今日校园'} testID="submit-cpdaily-login"
         busy={busy} disabled={busy || !password} onPress={() => { void submitPassword(); }} />
@@ -169,6 +185,7 @@ export function PlatformLogin({ api, platform, identity, academicLogin, secondLo
   back?: () => void; guest?: () => void;
 }) {
   const [student, setStudent] = useState(identity ?? '');
+  const [remember, setRemember] = useState(false);
   const [password, setPassword] = useState('');
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [error, setError] = useState('');
@@ -189,7 +206,7 @@ export function PlatformLogin({ api, platform, identity, academicLogin, secondLo
         if (!result.authenticated) throw new Error('第二课堂未确认授权，请重试。');
         if (!controller.signal.aborted) secondLogin();
       } else {
-        const result = await api.login(student.trim(), password, controller.signal);
+        const result = await api.login(student.trim(), password, controller.signal, remember);
         if (!controller.signal.aborted) academicLogin(result);
       }
     } catch (issue) {
@@ -223,7 +240,7 @@ export function PlatformLogin({ api, platform, identity, academicLogin, secondLo
         <View style={s.fieldGroup}>
           <Text style={s.fieldLabel}>学号</Text>
           <Field placeholder="请输入本人学号" accessibilityLabel="学号" testID="campus-student" value={student}
-            onChangeText={setStudent} editable={!second && !busy} autoCapitalize="none" autoCorrect={false} maxLength={64} />
+            onChangeText={setStudent} editable={!identity && !second && !busy} autoCapitalize="none" autoCorrect={false} maxLength={64} />
         </View>
         <View style={s.fieldGroup}>
           <Text style={s.fieldLabel}>{second ? '二课平台密码' : '教务系统密码'}</Text>
@@ -234,6 +251,7 @@ export function PlatformLogin({ api, platform, identity, academicLogin, secondLo
               onPress={() => setPasswordVisible(visible => !visible)} />
           </View>
         </View>
+        {!second && api.supportsAutoLogin && <AutoLoginChoice enabled={remember} onChange={setRemember} busy={busy} />}
         {!!error && <Text accessibilityLiveRegion="polite" style={s.errorText}>{error}</Text>}
         <Button title={busy ? '正在验证…' : '确认登录'} testID="submit-platform-login" busy={busy} disabled={busy || !student.trim() || !password}
           onPress={() => { void submit(); }} />
@@ -242,7 +260,7 @@ export function PlatformLogin({ api, platform, identity, academicLogin, secondLo
     )}
 
     <Button title="隐私与使用说明" quiet onPress={() => Alert.alert('隐私与使用说明',
-      '请使用本人校园账号。教务、第二课堂与今日校园分别独立授权，设备仅使用安全存储保留应用会话令牌。请勿在 AI 对话框中直接发送密码。')} />
+      '请使用本人校园账号。教务、第二课堂与今日校园分别独立授权。教务和今日校园可单独开启本机自动登录，密码仅加密保存在此设备，登录时发送给青途认证服务核验。请勿在 AI 对话中发送密码。')} />
   </ScrollView>;
 }
 

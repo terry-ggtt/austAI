@@ -33,7 +33,7 @@
 
 |方法/路径|关键输入与语义|定义|
 |---|---|---|
-|POST /auth/login；GET /auth/me；POST /auth/logout|应用登录、本人身份、撤销当前会话；登录字段按DTO，不复用学校Token|[AuthController](../backend-java/backend-java/src/main/java/dev/austai/backend/user/controller/AuthController.java)|
+|POST /auth/login、GET /auth/me、POST /auth/logout|应用登录、本人身份、撤销当前会话。携带有效应用会话重新登录时，先核对本人学号，再向教务验密。重新绑定保留原应用令牌。重新登录过程中断开教务时，迟到的登录结果不再绑定|[AuthController](../backend-java/backend-java/src/main/java/dev/austai/backend/user/controller/AuthController.java)|
 |GET /integrations/status|教务/二课独立连接状态|[CampusIntegrationsController](../backend-java/backend-java/src/main/java/dev/austai/backend/academic/controller/CampusIntegrationsController.java)|
 |GET /academic/timetable|start/end为日期，semesterId可选；当前学期窗口、覆盖状态及课次，NO_DATA 表示已同步范围内没有课，SYNC_STALE 不等于无课|同上|
 |GET /academic/timetable/current-semester；GET /academic/timetable/{id}|整学期或本人单个课次；不能指定owner|同上|
@@ -132,19 +132,19 @@ Android `SecondClassPortal` 使用官方 HTTPS origin 的 HTML bootstrap，在�
 
 ## 今日校园请假与查寝
 
-Java 路由前缀 `/api/v1/cpdaily`，全部使用本人青途应用会话。今日校园 IAP 与教务、二课分别独立授权。密码登录和官方扫码都核验学校及当前青途学号。配置 `AUST_SECOND_CLASSROOM_TOKEN_KEY` 后，Java 用独立的加密上下文按用户持久化校园 Cookie，未配置时使用两小时内存会话。密码仅用于当次登录，Cookie 与密码均不返回 App。
+Java 路由前缀 `/api/v1/cpdaily`，全部使用本人青途应用会话。今日校园 IAP 与教务、二课分别独立授权。密码登录和官方扫码都核验学校及当前青途学号。配置 `AUST_SECOND_CLASSROOM_TOKEN_KEY` 后，Java 用独立的加密上下文按用户持久化校园 Cookie，未配置时使用两小时内存会话。Java 不保存密码，Cookie 与密码均不返回 App。Android 经用户单独开启后可在本机安全存储中保留该平台密码。
 
 `GET /api/v1/integrations/status` 的 `cpdaily.status` 在本机刚恢复授权或核验超过两分钟时返回 `UNKNOWN`。App 独立请求 `GET /api/v1/cpdaily/session` 核对本人身份，业务入口也执行同一检查。学校要求重新登录时，Java 尝试使用已有的同校单点登录会话，成功后按原授权版本有条件地保存更新后的 Cookie。仅允许重试一次只读请求。网络故障保留凭据，明确失效且无法恢复时重新授权。提交、撤回、上传、签到等写入均不自动重放。
 
 |方法|后缀|行为|
 |---|---|---|
-|GET / POST / DELETE|`/session`|读取授权状态、密码授权或清除当前用户的今日校园授权|
+|GET / POST / DELETE|`/session`|读取授权状态、密码授权或清除当前用户的今日校园授权。POST 可传 `verifyPassword: true` 核验新输入的密码。只有校方确实验密成功时才返回 `passwordVerified: true`，单纯复用旧 Cookie 不允许保存新密码|
 |POST|`/session/qrcode`、`/session/qrcode/{qrId}`|Java 在发码后独立监听今日校园扫码结果，最长 2 分钟，校方可提前判定失效。客户端回到前台沿用原 qrId 查询。仅在本人学号核验通过且原青途会话查询当前码时绑定，换码后旧码失效|
 |GET|`/leaves?page=1`|每页 20 条假条，继续分页以学校总数为准|
-|GET|`/leaves/unreported`|本人审批已通过待销假的假条列表和校方围栏名称|
-|GET|`/leaves/{id}`|假条状态、是否离校、目的地、抄送人、是否可撤回、销假提示和校方围栏。扩展 `reportRule`、`submittedAt`、`actualPeriod`、`approvalTimeline`、`applyLocation`、`disclaimer`、`dormitory`。仅当校方状态为已批准或已完成且校方返回有效 `needApproval` 时，以假条 ID 和该字段生成官方转发页 `shareUrl`。|
+|GET|`/leaves/unreported`|按页核实本人假条及校方销假权限，每页先核对逾期项。最多查 5 页、10 个候选，3 秒后不再发起新查询。`partial: true` 表示未查完整，不能按空列表推断无待销假记录|
+|GET|`/leaves/{id}`|假条状态、是否离校、目的地、抄送人、是否可撤回、销假提示和校方围栏。`leave.status` 的 2 表示审批通过，3 表示驳回。`leave.actStatus` 表示实际进度，7 为销假逾期。`canReport` 由校方操作权限和流程状态共同决定。`reportScope` 为 REQUIRED（离校、非离校均需销假）、OUT_ONLY 或 UNKNOWN，`reportRule` 表示办理方式。实际完成前不显示 `actualPeriod`。仅当校方状态为已批准或已完成且校方返回有效 `needApproval` 时生成官方转发页 `shareUrl`。|
 |POST|`/leaves/{id}/withdraw`|撤回并删除本人尚在审批中的假条（需显式 `confirmed: true`）。成功须收到匹配假条 ID 的学校回执，结果未知时不自动重试|
-|POST|`/leaves/{id}/report`|用户确认后采集手机 WGS84 坐标，核验假条归属及校方 BD-09 围栏后提交销假|
+|POST|`/leaves/{id}/report`|用户确认后采集手机 WGS84 坐标，重新核验假条归属、校方销假权限及 BD-09 围栏后提交销假|
 |GET|`/leave-types`|学校开启的假种、是否必离校、事由最少字数和附件上限|
 |GET|`/leave-form-rules?type=14`|所选假种的 `maxAttachments`、`attachmentRequired`、`chooseAttendance`、`locationRequired`、`officialReason`。学校 H5 将 `enableAttach=1` 用作附件必填标记|
 |POST|`/approve-flow`|按假种与北京时间动态读取可选审批人（标记辅导员角色，唯一候选可自动填入）与审批节点|
@@ -162,5 +162,5 @@ Java 路由前缀 `/api/v1/cpdaily`，全部使用本人青途应用会话。今
 
 Agent 的 `POST /api/v1/agent/chat` 支持多轮与单轮 `leave_action` 编排（响应采用 `no-store`，查询需本人授权时返回 `authorization_required: "CPDAILY"`）：
 - `DRAFT`：抽取假种、起止时间、原因、离校与目的地，按明确课表指代预填，支持会话内续写和取消草稿。Agent 将简短原因补足至至少 10 个字符，具体事由沿用用户提供的信息。正式表单提供同类随机措辞和「补全理由」，按至少 10 字及学校配置要求校验，用户可编辑后预览并明确确认。草稿响应不生成快捷选项，也不查询审批人。旧草稿字段 `reason_completed`、`phone`、`approver_id`、`approvers` 和 `cc_people` 已移除。
-- `REPORT`：读取本人待销假假条和校方围栏名称。用户在对话卡片确认后，由 Android 读取手机实时位置并提交。Agent 不生成定位值。
+- `REPORT` 读取本人待销假假条和校方围栏名称，传递 `partial` 和每条假单的 `act_status`。用户在对话卡片确认后，由 Android 读取手机实时位置并提交。Agent 不生成定位值。
 - `RECORDS` / `CHECKIN`：查询本人最近假条审批进度或今日查寝待签任务汇总，并提供页面直达入口。

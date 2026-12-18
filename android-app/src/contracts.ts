@@ -171,6 +171,7 @@ const leaveReportItem = z.object({
   reason: z.string().default(''),
   out: z.boolean().default(false),
   auto_report: z.boolean().default(false),
+  act_status: z.string().default(''),
   report_places: z.array(z.string()).default([]),
   suggested_location: z.string().default(''),
   suggested_longitude: z.string().default(''),
@@ -186,6 +187,7 @@ const leavePresetPlace = z.object({
 const leaveReportAction = z.object({
   kind: z.literal('REPORT'),
   leaves: z.array(leaveReportItem).default([]),
+  partial: z.boolean().default(false),
   selected_leave_id: z.string().nullish(),
   report_location: z.string().nullish(),
   longitude: z.string().nullish(),
@@ -336,7 +338,7 @@ export const secondWebSession = z.object({ url: z.literal('https://win.9xueqi.co
   storage: z.record(z.string(), z.string()).refine(value => !!value.Token && value.schoolId === '10361') });
 export type SecondWebSession = z.infer<typeof secondWebSession>;
 
-export const cpdailySession = z.object({ connected: z.literal(true) });
+export const cpdailySession = z.object({ connected: z.literal(true), passwordVerified: z.boolean().optional() });
 export const cpdailySessionStatus = z.object({
   connected: z.boolean(),
   verifiedAt: optionalText,
@@ -355,7 +357,7 @@ const cpdailyId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 const cpdailyShareUrl = z.string().regex(/^https:\/\/aust\.campusphere\.net\/wec-counselor-leave-apps\/leave\/share\/index\.html\?id=[A-Za-z0-9_-]{1,64}&needApproval=[01]$/);
 const cpdailyLeave = z.object({
   id: cpdailyId, type: z.string(), status: z.string(), start: z.string(), end: z.string(), reason: z.string(),
-  submittedAt: z.string().default(''), actualPeriod: z.string().default(''),
+  actStatus: z.string().default(''), submittedAt: z.string().default(''), actualPeriod: z.string().default(''),
 });
 export type CpdailyLeaveRow = z.infer<typeof cpdailyLeave>;
 export const cpdailyLeavePage = z.object({ rows: z.array(cpdailyLeave), more: z.boolean() });
@@ -368,6 +370,8 @@ export const cpdailyLeaveDetail = z.object({
   })).default([]),
   applyLocation: z.string().default(''), disclaimer: z.string().default(''), dormitory: z.string().default(''),
   reportRule: z.enum(['AUTO', 'SELF', 'APPROVAL', 'UNKNOWN']).default('UNKNOWN'),
+  reportScope: z.enum(['REQUIRED', 'OUT_ONLY', 'UNKNOWN']).catch('UNKNOWN'),
+  canReport: z.boolean().default(false),
   out: z.boolean().default(false),
   destination: z.string().default(''),
   phone: z.string().default(''),
@@ -376,6 +380,7 @@ export const cpdailyLeaveDetail = z.object({
   duration: z.string().default(''),
   shareUrl: cpdailyShareUrl.nullish().catch(null),
 });
+export type CpdailyLeaveDetail = z.infer<typeof cpdailyLeaveDetail>;
 export const cpdailyLeaveTypes = z.array(z.object({
   code: z.number().int(), name: z.string(), mustOut: z.boolean(), reasonMin: z.number().int(),
   maxAttachments: z.number().int().default(4),
@@ -399,7 +404,7 @@ export type CpdailyLeaveInput = {
   attendance?: "0" | "1";
   position?: import('./phonePosition').PhonePosition;
 };
-export type LeaveForm = Omit<CpdailyLeaveInput, 'type' | 'position'> & { type: number | null };
+export type LeaveForm = Omit<CpdailyLeaveInput, 'type' | 'position'> & { type: number | null; includePosition: boolean };
 export type LeaveFormSnapshot = { source: LeaveDraftAction; form: LeaveForm };
 
 export function leaveDraftIsCurrent(draft: LeaveDraftAction, now = Date.now()) {
@@ -410,7 +415,7 @@ export function restoreLeaveForm(draft?: LeaveDraftAction, saved?: LeaveFormSnap
   const seed = (source?: LeaveDraftAction): LeaveForm => ({
     type: null, start: source?.start ?? '', end: source?.end ?? '', reason: source?.reason ?? '',
     out: source?.out ?? (source?.leave_type === 'OUT_OF_CITY'), destination: source?.destination ?? '',
-    phone: '', cc: [], attachments: [],
+    phone: '', cc: [], attachments: [], includePosition: !!source,
   });
   const latest = seed(draft);
   if (!saved || !draft?.task_id || draft.task_id !== saved.source.task_id || !leaveDraftIsCurrent(draft)) return latest;
@@ -451,6 +456,7 @@ export const cpdailyCampusPlace = z.object({
 });
 export type CpdailyCampusPlace = z.infer<typeof cpdailyCampusPlace>;
 export const cpdailyUnreported = z.object({
+  partial: z.boolean().default(false),
   items: z.array(z.object({
     leave: cpdailyLeave,
     out: z.boolean().default(false),

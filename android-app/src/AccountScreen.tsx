@@ -1,5 +1,5 @@
 import Constants from 'expo-constants';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { AiCharacter } from './AiCharacter';
 import { errorMessage, type CampusApi } from './api';
@@ -13,6 +13,23 @@ import { Button, colors, Heading, Icon, StatusBox, styles } from './ui';
 import { MemoryPanel } from './MemoryPanel';
 import { usePersona } from './personas';
 import type { Platform } from './PlatformLogin';
+import type { PasswordPlatform } from './campusReauth';
+
+function AutoLoginStatus({ api, platform }: { api: CampusApi; platform: PasswordPlatform }) {
+  const [enabled, setEnabled] = useState(false);
+  useEffect(() => {
+    let visible = true;
+    void api.autoLoginEnabled(platform).then(value => { if (visible) setEnabled(value); });
+    return () => { visible = false; };
+  }, [api, platform]);
+  return enabled ? <View style={c.row}>
+    <Text style={s.authMeta}>本机自动登录已开启</Text>
+    <Chip text="关闭并删除密码" onPress={() => Alert.alert('关闭自动登录？', '将删除此平台保存在本机的密码，当前授权仍可使用。', [
+      { text: '取消', style: 'cancel' },
+      { text: '关闭', onPress: () => { setEnabled(false); void api.forgetPassword(platform); } },
+    ])} />
+  </View> : <Text style={s.authMeta}>使用密码重新授权时，可开启本机自动登录</Text>;
+}
 
 /** Displays the three independently verified campus connections and links to dedicated credential screens. */
 export function AccountScreen({
@@ -163,6 +180,7 @@ export function AccountScreen({
               { text: '取消', style: 'cancel' }, { text: '退出', onPress: () => { void accountAction(api.disconnectAcademic, 'ACADEMIC'); } },
             ])} />}
           </View>
+          {active && session && api.supportsAutoLogin && <AutoLoginStatus key={academicStatus} api={api} platform="ACADEMIC" />}
         </Panel>
 
         <Panel>
@@ -206,6 +224,7 @@ export function AccountScreen({
             ])} />}
             {openLeave && <Chip text="进入请假/销假" onPress={openLeave} />}
           </View>
+          {active && session && api.supportsAutoLogin && <AutoLoginStatus key={cpdailyStatus} api={api} platform="CPDAILY" />}
         </Panel>
       </View>
 
@@ -235,7 +254,7 @@ export function AccountScreen({
         {checkForUpdate && <Chip text="检查更新" onPress={checkForUpdate} />}
       </View>
       {settings && <Panel><Text style={styles.subtitle}>{settings === 'privacy'
-        ? '服务端按设备加密保存教务会话，按账号加密保存二课和今日校园授权。三个平台均不保存密码。本机加密保存登录会话、近期课表、考试、已读成绩和上次选择的审批人。退出时清除会话和学业查询缓存，个人考试提醒与审批人偏好按账号保留。'
+        ? '服务端按设备加密保存教务会话，按账号加密保存二课和今日校园授权，不保存密码。仅在开启自动登录后，本机会加密保存对应平台密码，失效时交给青途认证服务核验。关闭或退出授权即删除。本机还加密保存登录会话、近期课表、考试、已读成绩和上次选择的审批人。退出青途会清除会话、密码和学业查询缓存，个人考试提醒与审批人偏好按账号保留。'
         : `青途 ${Constants.expoConfig?.version} · 非学校官方校园智能助手`}</Text></Panel>}
       {error && <StatusBox title="账号操作未完成">{error}</StatusBox>}
       {busy && <StatusBox title="正在更新授权" busy />}

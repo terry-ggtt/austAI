@@ -16,7 +16,7 @@ import { recoveryAfterFailure } from './src/sessionRecovery';
 import { useSnapshot } from './src/useSnapshot';
 import { examSchedule, semesters } from './src/contracts';
 import { Chip, Panel, c } from './src/campusUi';
-import { AppState, BackHandler, ScrollView, Keyboard, KeyboardAvoidingView, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, BackHandler, ScrollView, Keyboard, KeyboardAvoidingView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { createApi, errorMessage, type CampusApi } from './src/api';
 import { HomeAiAssistant } from './src/HomeAiAssistant';
@@ -71,7 +71,9 @@ function initialize() {
       usbJava: process.env.EXPO_PUBLIC_USB_JAVA_URL,
       usbAgent: process.env.EXPO_PUBLIC_USB_AGENT_URL,
     });
-    return { api: createApi(endpoints) } as const;
+    return { api: createApi(endpoints, fetch, undefined, undefined, {
+      store: SecureStore, notify: message => Alert.alert('校园自动登录', message),
+    }) } as const;
   } catch (error) {
     return { message: errorMessage(error) } as const;
   }
@@ -230,6 +232,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
         const owner = await api.me(controller.signal);
         if (controller.signal.aborted) return;
         if (cached.ownerId && cached.ownerId !== owner.id) throw new AppError('authentication', undefined, 'INVALID_TOKEN');
+        api.setSession(cached.accessToken, owner);
         timetableCache.activate(owner.id);
         setWaitingForNetwork(false);
         setOfflineOwner(undefined);
@@ -244,6 +247,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
           if (recovery.kind === 'revoked') {
             setChecked(false);
             setOfflineOwner(undefined);
+            await api.forgetPasswords();
             await SecureStore.deleteItemAsync(academicKey).catch(() => {});
             await timetableCache.clear().catch(() => {});
             await SecureStore.deleteItemAsync(api.sessionStorageKey).catch(() => {});
@@ -322,7 +326,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
       }
       timetableCache.activate(next.user.id);
       setOfflineOwner(undefined);
-      api.setSession(next.accessToken);
+      api.setSession(next.accessToken, next.user);
       setSession({ ...next, chatId: sameSession ? session.chatId : newConversationId(), verifiedAt: Date.now() });
       setGuest(false);
       if (!sameSession) {
@@ -343,6 +347,7 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
   /** Clears private UI, removes the device token and returns to the academic login gate. */
   function clearSession() {
     restoring.current?.abort();
+    void api.forgetPasswords();
     setWaitingForNetwork(false);
     void cache?.clear();
     ++attempt.current; api.setSession(null); setSession(null); setAuth(null); setResume(undefined);

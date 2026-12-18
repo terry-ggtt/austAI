@@ -1,9 +1,32 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createApi } from '../src/api';
-import { chat, cpdailyLeaveDetail, integrations, restoreLeaveForm, type LeaveDraftAction } from '../src/contracts';
+import { chat, cpdailyLeaveDetail, cpdailyUnreported, integrations, restoreLeaveForm, type LeaveDraftAction } from '../src/contracts';
 import { chooseLeaveReason, expandLeaveReason, formatLeaveDuration, leaveApproverId,
-  leaveReasonShortcuts, selectLeaveType } from '../src/cpdailyPresentation';
+  leaveReasonShortcuts, leaveReportRule, leaveStatus, selectLeaveType } from '../src/cpdailyPresentation';
+
+test('separates campus approval, actual leave progress and the server permission to report', () => {
+  const detail = {
+    leave: { id: 'sample-1', type: '校内请假', status: '2', actStatus: '7', start: '', end: '', reason: '' },
+    reportStatus: '', reportHint: '', reportPlaces: [], approvalSteps: [], canReport: true, out: false,
+    reportScope: 'REQUIRED', reportRule: 'SELF',
+  };
+  const parsed = cpdailyLeaveDetail.parse(detail);
+  assert.equal(leaveStatus(parsed.leave).text, '销假逾期');
+  assert.ok(leaveStatus(parsed.leave).overdue);
+  assert.equal(parsed.leave.actualPeriod, '');
+  assert.equal(leaveReportRule(parsed), '离校、非离校请假需要销假');
+  assert.equal(parsed.canReport, true);
+  assert.equal(cpdailyLeaveDetail.parse({ ...detail, canReport: undefined }).canReport, false);
+  assert.equal(leaveReportRule({ ...parsed, reportScope: 'OUT_ONLY' }), '仅离校请假需要销假');
+  assert.equal(leaveReportRule({ ...parsed, reportScope: 'UNKNOWN', reportRule: 'AUTO', autoReport: true }), '学校暂未提供');
+  for (const [status, actStatus, text] of [
+    ['2', '', '审批通过'], ['7', '', '销假逾期'], ['2', '6', '正在休假中'], ['2', '8', '已完成'],
+    ['1', '7', '审批中'], ['3', '7', '已驳回'], ['4', '7', '已完成'], ['10', '7', '逾期自动驳回'],
+    ['2', '4', '已驳回'], ['2', '100', '已过期'], ['unknown', '', '状态待核实'],
+  ]) assert.equal(leaveStatus({ status, actStatus }).text, text);
+  assert.equal(cpdailyUnreported.parse({ items: [], partial: true }).partial, true);
+});
 
 test('keeps the selected school approver only while the approval flow still includes them', () => {
   const counselor = { id: 'counselor', name: '测试辅导员', role: '辅导员', counselor: true };
@@ -21,7 +44,9 @@ test('reopens the same leave form with new AI fields and preserves its local att
     expires_at: '2099-12-08T16:00:00Z', leave_type: 'IN_CAMPUS', reason: '原始原因' };
   const cc = [{ id: 'teacher1', userId: '1', name: '合成老师', label: '合成老师', personType: 0 }];
   const attachments = ['https://example.test/file.jpg'];
-  const form = { ...restoreLeaveForm(source), reason: '手动改的原因', type: 85, cc, attachments };
+  assert.equal(restoreLeaveForm().includePosition, false);
+  assert.equal(restoreLeaveForm(source).includePosition, true);
+  const form = { ...restoreLeaveForm(source), includePosition: false, reason: '手动改的原因', type: 85, cc, attachments };
   const saved = { source, form };
   assert.equal(restoreLeaveForm(source, saved), form);
   const update = { ...source, task_revision: '65e1de85-36a3-4ce2-8733-03a634e54513', start: '2030-12-08 14:00' };
@@ -30,6 +55,7 @@ test('reopens the same leave form with new AI fields and preserves its local att
   const restarted = restoreLeaveForm({ ...update, task_id: '65e1de85-36a3-4ce2-8733-03a634e54514' }, saved);
   assert.deepEqual(restarted.cc, []);
   assert.deepEqual(restarted.attachments, []);
+  assert.equal(restarted.includePosition, true);
 });
 
 test('uses the assistant draft with counselor, CC people, preview and explicitly confirmed campus submission', async () => {
@@ -49,6 +75,10 @@ test('uses the assistant draft with counselor, CC people, preview and explicitly
   assert.equal(parsedChat.clarification_options.length, 0);
   const action = parsedChat.leave_action;
   assert.equal(chat.parse({ ...response, leave_action: { kind: 'REPORT' } }).leave_action?.kind, 'REPORT');
+  const report = chat.parse({ ...response, leave_action: {
+    kind: 'REPORT', partial: true, leaves: [{ id: 'lv_1', act_status: '7' }],
+  } }).leave_action;
+  assert.ok(report?.kind === 'REPORT' && report.partial && report.leaves[0]?.act_status === '7');
   assert.equal(chat.parse({ ...response, leave_action: { kind: 'CHECKIN' } }).leave_action?.kind, 'CHECKIN');
   assert.deepEqual(chat.parse({ ...response, leave_action: { kind: 'RECORDS', pending_withdraw: true } }).leave_action,
     { kind: 'RECORDS', pending_withdraw: true });
@@ -98,8 +128,8 @@ test('uses the assistant draft with counselor, CC people, preview and explicitly
     if (path === '/api/v1/cpdaily/leaves/unreported') {
       return Response.json({
         items: [{
-          leave: { id: 'lv_1', type: '校内请假', status: '3', start: '12-08 14:00', end: '12-08 16:00', reason: '合成请假原因不少于十个字' },
-          out: false, autoReport: true, reportPlaces: ['安徽理工大学'],
+          leave: { id: 'lv_1', type: '校内请假', status: '2', actStatus: '7', start: '12-08 14:00', end: '12-08 16:00', reason: '合成请假原因不少于十个字' },
+          out: false, autoReport: false, reportPlaces: ['安徽理工大学'],
           suggestedLocation: '安徽省淮南市田家庵区泰丰大街168号', suggestedLongitude: '117.033910', suggestedLatitude: '32.559055',
         }],
         presetPlaces: [{ id: 'huainan-east', address: '安徽省淮南市田家庵区泰丰大街168号', longitude: '117.033910', latitude: '32.559055', radius: 800 }],
@@ -135,6 +165,7 @@ test('uses the assistant draft with counselor, CC people, preview and explicitly
 
   const unreported = await api.cpdailyUnreportedLeaves();
   assert.equal(unreported.items.length, 1);
+  assert.equal(leaveStatus(unreported.items[0].leave).overdue, true);
   const reportRes = await api.cpdailyReportLeave('lv_1', {
     longitude: '10.1234567', latitude: '20.1234567', coordSystem: 'WGS84',
     accuracyMeters: 12, capturedAt: '2030-12-08T06:00:00.000Z',
@@ -173,7 +204,7 @@ test('a withdrawal receipt must confirm the selected leave and its final state',
 
 test('leave detail accepts the official share path and remains readable without a valid link', () => {
   const detail = {
-    leave: { id: 'sample-1', type: '校内请假', status: '3', start: '', end: '', reason: '' },
+    leave: { id: 'sample-1', type: '校内请假', status: '2', start: '', end: '', reason: '' },
     reportStatus: '', reportHint: '', reportPlaces: [], approvalSteps: [],
   };
   const link = 'https://aust.campusphere.net/wec-counselor-leave-apps/leave/share/index.html?id=sample-1&needApproval=1';

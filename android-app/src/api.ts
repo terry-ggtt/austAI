@@ -3,6 +3,7 @@ import type { PhonePosition } from './phonePosition';
 import * as wire from './contracts';
 import { AppError, externalUrl, type Endpoints } from './network';
 import { isChatStream, readChatEvents, type ChatEvent } from './chatEvents';
+import { CampusReauth, type DevicePasswords, type Identity, type PasswordPlatform } from './campusReauth';
 
 export type Filters = { collegeId: number | null; keyword: string; sourceCode?: string; category?: string;
   startDate?: string; endDate?: string };
@@ -48,12 +49,20 @@ function cpdailyFailure(status: number, code?: string) {
 
 /** Create an HTTP client whose methods only address the documented Java and Agent routes. */
 export function createApi(addresses: Endpoints, transport: Transport = fetch,
-  timeouts = { java: 8_000, agent: 25_000 }, authorization?: string) {
+  timeouts = { java: 8_000, agent: 25_000 }, authorization?: string, device?: DevicePasswords) {
   if (authorization && (new URL(addresses.java).protocol !== 'https:'
     || new URL(addresses.java).origin !== new URL(addresses.agent).origin)) {
     throw new AppError('config');
   }
   let session: string | null = null;
+  let owner: Identity | undefined;
+  const sessionStorageKey = 'aust.session.' + addresses.java.replace(/[^A-Za-z0-9._-]/g, '_');
+  const java = addresses.java + '/api/v1/';
+  const automatic = {
+    ACADEMIC: new CampusReauth(addresses.java, sessionStorageKey, 'ACADEMIC', device),
+    CPDAILY: new CampusReauth(addresses.java, sessionStorageKey, 'CPDAILY', device),
+  };
+  function forgetPasswords() { return Promise.all([automatic.ACADEMIC.save(), automatic.CPDAILY.save()]); }
   let platformChanged: (() => void) | undefined;
   /** Apply the same gateway and app identity headers to fetch and native image uploads. */
   function headers(personal: boolean, json: boolean): Record<string, string> {
@@ -107,7 +116,6 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
           if (xhr.status < 200 || xhr.status >= 300) {
             const data = wire.chat.safeParse(raw);
             if (data.success) throw new AppError('server', data.data.answer, data.data.error_code ?? undefined);
-            if (raw?.code === 'CPDAILY_SESSION_REQUIRED') platformChanged?.();
             throw cpdailyFailure(xhr.status, raw?.code) ?? new AppError('server', '图片服务暂时不可用。');
           }
           resolve(schema.parse(raw));
@@ -125,7 +133,7 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
     });
   }
 
-  async function request<T>(
+  async function send<T>(
     url: string, schema: z.ZodType<T>, timeout: number, signal?: AbortSignal, body?: object,
     personal = false, method = body ? 'POST' : 'GET', delivery?: ChatDelivery,
   ): Promise<T> {
@@ -153,6 +161,17 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
       if (!response.ok && url.startsWith(addresses.java + '/api/v1/cpdaily/')) {
         const payload = await response.json().catch(() => null);
         throw cpdailyFailure(response.status, payload?.code) ?? new AppError('server', '今日校园服务暂不可用。');
+      }
+      if (!response.ok && url === java + 'auth/login' && [401, 409].includes(response.status)) {
+        const code = (await response.json().catch(() => null))?.code;
+        if (code === 'ADDITIONAL_VERIFICATION_REQUIRED') {
+          throw new AppError('authentication', '教务系统要求额外验证，请先在学校平台完成验证。', code);
+        }
+        if (code === 'AUTHORIZATION_CANCELLED') throw new AppError('cancelled');
+        if (['AUTHENTICATION_REJECTED', 'IDENTITY_MISMATCH', 'UNSUPPORTED_IDENTITY', 'INVALID_TOKEN', 'SCHOOL_SESSION_REJECTED'].includes(code)) {
+          throw new AppError('authentication', code === 'INVALID_TOKEN' ? '请重新登录青途。' : '请核对教务账号和密码。', code);
+        }
+        throw new AppError('authentication');
       }
       if (!response.ok && !(body && (response.status === 404 || response.status === 422))) {
         if (url.endsWith('/second-classroom/auth/login')) {
@@ -188,7 +207,7 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
             SECOND_CLASSROOM_MATERIAL_UNVERIFIED: '此活动需要额外材料，请前往官方平台报名。',
           };
           if (enrollmentErrors[payload?.code]) throw new AppError('server', enrollmentErrors[payload.code]);
-          if (['SCHOOL_REAUTHENTICATION_REQUIRED', 'SCHOOL_SESSION_REJECTED', 'SECOND_CLASSROOM_UNAUTHORIZED'].includes(payload?.code)) throw new AppError('expired');
+          if (['SCHOOL_REAUTHENTICATION_REQUIRED', 'SCHOOL_SESSION_REJECTED', 'SECOND_CLASSROOM_UNAUTHORIZED'].includes(payload?.code)) throw new AppError('expired', undefined, payload.code);
           if (payload?.code === 'SECOND_CLASSROOM_NOT_BOUND') throw new AppError('binding');
           if (['SEMESTER_SELECTION_REQUIRED', 'PROJECT_SELECTION_REQUIRED'].includes(payload?.code)) throw new AppError('selection');
           if (payload?.code === 'EXAMS_CURRENT_TERM_ONLY') throw new AppError('selection', '教务只提供本学期考试，请刷新学期信息。');
@@ -205,9 +224,10 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
           if (payload?.code === 'COURSE_CONFLICT') throw new AppError('server', '课程时间冲突，请先核对。');
         }
         if (response.status === 401) {
-          if (url.endsWith('/api/v1/auth/me')) {
+          if (url === java + 'auth/me' || url.startsWith(java + 'academic/') || url.startsWith(java + 'classrooms/')) {
             const payload = await response.json().catch(() => null);
             if (payload?.code === 'INVALID_TOKEN') throw new AppError('authentication', undefined, 'INVALID_TOKEN');
+            if (payload?.code === 'SCHOOL_SESSION_REJECTED') throw new AppError('expired', undefined, payload.code);
           }
           throw new AppError('authentication');
         }
@@ -244,15 +264,70 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
     } catch (error) {
       if (signal?.aborted) throw new AppError('cancelled');
       if (expired) throw new AppError(delivery ? 'chat_interrupted' : 'timeout');
-      if (error instanceof AppError) {
-        if (error.kind === 'expired' || error.kind === 'binding') platformChanged?.();
-        throw error;
-      }
+      if (error instanceof AppError) throw error;
       throw new AppError(delivery ? 'chat_interrupted' : 'network');
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', cancel);
     }
+  }
+
+  function renew(platform: PasswordPlatform, stamp: CampusReauth['stamp']) {
+    const current = owner;
+    return automatic[platform].renew(current, stamp, async (password, signal) => {
+      if (!current || current !== owner || current.accessToken !== session) throw new AppError('cancelled');
+      if (platform === 'CPDAILY') {
+        await send(java + 'cpdaily/session', wire.cpdailySession, 50_000, signal, { password }, true);
+      } else {
+        const result = await send(java + 'auth/login', wire.login, 30_000, signal,
+          { studentId: current.user.studentId, password }, true);
+        if (result.accessToken !== current.accessToken || result.user.id !== current.user.id ||
+            result.user.studentId !== current.user.studentId) {
+          throw new AppError('authentication', '账号信息发生变化，请重新登录青途。', 'IDENTITY_MISMATCH');
+        }
+        platformChanged?.();
+      }
+    });
+  }
+
+  /** Refresh once on an explicit school rejection. Only repeat a read, never a submitted operation. */
+  async function request<T>(
+    url: string, schema: z.ZodType<T>, timeout: number, signal?: AbortSignal, body?: object,
+    personal = false, method = body ? 'POST' : 'GET', delivery?: ChatDelivery, progress?: (percent: number) => void,
+  ): Promise<T> {
+    const platform = !personal ? undefined : url.startsWith(java + 'cpdaily/') ? 'CPDAILY'
+      : url.startsWith(java + 'academic/') || url.startsWith(java + 'classrooms/') ? 'ACADEMIC' : undefined;
+    const current = owner;
+    const stamp = platform && automatic[platform].stamp;
+    const perform = () => progress && body ? uploadImage(url, schema, body, signal, progress, timeout)
+      : send(url, schema, timeout, signal, body, personal, method, delivery);
+    try {
+      return await perform();
+    } catch (error) {
+      if (!(error instanceof AppError) || (error.kind !== 'expired' && error.kind !== 'binding')) throw error;
+      if (current !== owner || signal?.aborted) throw new AppError('cancelled');
+      const expired = platform === 'CPDAILY' ? error.code === 'CPDAILY_SESSION_REQUIRED'
+        : error.code === 'SCHOOL_REAUTHENTICATION_REQUIRED' || error.code === 'SCHOOL_SESSION_REJECTED';
+      if (platform && stamp && expired && method !== 'DELETE' && (method === 'GET' || !url.startsWith(java + 'cpdaily/session'))
+          && await renew(platform, stamp)) {
+        if (signal?.aborted || current !== owner || stamp.version !== automatic[platform].stamp.version) {
+          throw new AppError('cancelled');
+        }
+        if (method === 'GET' || url === java + 'cpdaily/approve-flow') return perform();
+        throw new AppError('server', '已恢复授权，未自动重试本次操作。请先核对记录，再重新预览或确认。', error.code);
+      }
+      platformChanged?.();
+      throw error;
+    }
+  }
+
+  async function cpdailySessionStatus(signal?: AbortSignal) {
+    const current = owner;
+    const stamp = automatic.CPDAILY.stamp;
+    const status = await cpdaily('session', wire.cpdailySessionStatus, signal);
+    if (status.connected || !current || signal?.aborted || current !== owner || !await renew('CPDAILY', stamp)) return status;
+    if (current !== owner || stamp.version !== automatic.CPDAILY.stamp.version) throw new AppError('cancelled');
+    return cpdaily('session', wire.cpdailySessionStatus, signal);
   }
 
   function cpdaily<T>(path: string, schema: z.ZodType<T>, signal?: AbortSignal, body?: object, timeout = 21_000) {
@@ -264,19 +339,28 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
       platformChanged = listener;
       return () => { if (platformChanged === listener) platformChanged = undefined; };
     },
-    cpdailySessionStatus(signal?: AbortSignal) {
-      return cpdaily('session', wire.cpdailySessionStatus, signal);
-    },
-    cpdailyLogin(password: string, signal?: AbortSignal) {
-      return cpdaily('session', wire.cpdailySession, signal, { password }, 50_000);
+    cpdailySessionStatus,
+    async cpdailyLogin(password: string, signal?: AbortSignal, remember = false) {
+      const current = owner;
+      const verify = remember && !!current && automatic.CPDAILY.available;
+      const result = await automatic.CPDAILY.manual(() =>
+        cpdaily('session', wire.cpdailySession, signal, verify ? { password, verifyPassword: true } : { password }, 50_000));
+      if (current !== owner) throw new AppError('cancelled');
+      await automatic.CPDAILY.save(current, verify && result.passwordVerified ? password : undefined);
+      if (verify && !result.passwordVerified) device?.notify('已连接今日校园，但服务端未确认密码，本次未开启自动登录。');
+      return result;
     },
     cpdailyStartQr(signal?: AbortSignal) {
       return cpdaily('session/qrcode', wire.cpdailyQrStart, signal, {}, 25_000);
     },
-    cpdailyPollQr(qrId: string, signal?: AbortSignal) {
-      return cpdaily('session/qrcode/' + encodeURIComponent(qrId), wire.cpdailyQrStatus, signal, {}, 12_000);
+    async cpdailyPollQr(qrId: string, signal?: AbortSignal) {
+      const current = owner;
+      const result = await cpdaily('session/qrcode/' + encodeURIComponent(qrId), wire.cpdailyQrStatus, signal, {}, 12_000);
+      if (result.connected && current === owner) await automatic.CPDAILY.save();
+      return result;
     },
     cpdailyDisconnect(signal?: AbortSignal) {
+      void automatic.CPDAILY.save();
       return request(addresses.java + '/api/v1/cpdaily/session', z.null(), timeouts.java, signal, undefined, true, 'DELETE');
     },
     cpdailyLeaves(page: number, signal?: AbortSignal) {
@@ -316,9 +400,8 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
     },
     cpdailyUploadAttachment(base64: string, mimeType: 'image/jpeg' | 'image/png', target: 'leave' | wire.CpdailyChannel = 'leave',
       signal?: AbortSignal, progress?: (percent: number) => void) {
-      if (progress) return uploadImage(addresses.java + '/api/v1/cpdaily/attachments', wire.cpdailyUploadReceipt,
-        { base64, mimeType, target }, signal, progress, 45_000);
-      return cpdaily('attachments', wire.cpdailyUploadReceipt, signal, { base64, mimeType, target }, 40_000);
+      return request(java + 'cpdaily/attachments', wire.cpdailyUploadReceipt, progress ? 45_000 : 40_000,
+        signal, { base64, mimeType, target }, true, 'POST', undefined, progress);
     },
     cpdailyLeavePreview(input: wire.CpdailyLeaveInput, signal?: AbortSignal) {
       return cpdaily('leave-preview', wire.cpdailyPreview, signal, input, 38_000);
@@ -366,20 +449,57 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
       return install(metadata.versionCode, metadata.size, metadata.sha256, authorization ?? '');
     },
     /** Device storage scope for the fixed Java origin. */
-    sessionStorageKey: 'aust.session.' + addresses.java.replace(/[^A-Za-z0-9._-]/g, '_'),
+    sessionStorageKey,
+    supportsAutoLogin: automatic.ACADEMIC.available,
+    autoLoginEnabled(platform: PasswordPlatform) { return automatic[platform].enabled(owner); },
+    forgetPassword(platform: PasswordPlatform) { return automatic[platform].save(); },
+    forgetPasswords,
     /** Replaces the in-memory opaque application session, never the gateway or school credentials. */
-    setSession(token: string | null) { session = token; },
+    setSession(token: string | null, user?: Identity['user']) {
+      if (session !== token || owner?.user.id !== user?.id) {
+        automatic.ACADEMIC.reset();
+        automatic.CPDAILY.reset();
+      }
+      session = token;
+      owner = token && user ? { accessToken: token, user } : undefined;
+    },
     /** Sends authorization to the fixed Java login route and returns the application's session. */
-    login(studentId: string, password: string, signal?: AbortSignal) {
-      return request(addresses.java + '/api/v1/auth/login', wire.login, 30_000, signal, { studentId, password }, true);
+    async login(studentId: string, password: string, signal?: AbortSignal, remember = false) {
+      const current = session;
+      const result = await automatic.ACADEMIC.manual(async () => {
+        const verified = await request(java + 'auth/login', wire.login, 30_000, signal, { studentId, password }, true);
+        if (signal?.aborted || current !== session) throw new AppError('cancelled');
+        if (verified.user.studentId !== studentId || (current && (current !== verified.accessToken || owner && verified.user.id !== owner.user.id))) {
+          throw new AppError('authentication', '教务账号与当前青途身份不一致。', 'IDENTITY_MISMATCH');
+        }
+        return verified;
+      });
+      await Promise.all([!current && automatic.CPDAILY.save(), automatic.ACADEMIC.save(result, remember ? password : undefined)]);
+      return result;
     },
     /** Revokes the app session server-side. The caller clears private UI state locally. */
-    logout() { return request(addresses.java + '/api/v1/auth/logout', z.object({ loggedOut: z.literal(true) }), timeouts.java, undefined, {}, true); },
+    logout() {
+      void forgetPasswords();
+      return request(java + 'auth/logout', z.object({ loggedOut: z.literal(true) }), timeouts.java, undefined, {}, true);
+    },
     me(signal?: AbortSignal) { return request(addresses.java + '/api/v1/auth/me', wire.user, timeouts.java, signal, undefined, true); },
     secondProfile(signal?: AbortSignal) {
       return request(addresses.java + '/api/v1/second-classroom/me', wire.secondProfile, timeouts.java, signal, undefined, true);
     },
-    integrations(signal?: AbortSignal) { return request(addresses.java + '/api/v1/integrations/status', wire.integrations, timeouts.java, signal, undefined, true); },
+    async integrations(signal?: AbortSignal) {
+      const current = owner;
+      const academic = automatic.ACADEMIC.stamp, daily = automatic.CPDAILY.stamp;
+      const load = () => request(java + 'integrations/status', wire.integrations, timeouts.java, signal, undefined, true);
+      const status = await load();
+      if (!current || current !== owner || signal?.aborted) return status;
+      // Do not let failure of one campus service hide the other two.
+      const restored = await Promise.all([
+        ['SESSION_EXPIRED', 'AUTH_REQUIRED'].includes(status.academic.status) && renew('ACADEMIC', academic).catch(() => false),
+        status.cpdaily?.status === 'NOT_BOUND' && renew('CPDAILY', daily).catch(() => false),
+      ]);
+      if (current !== owner || signal?.aborted) throw new AppError('cancelled');
+      return restored.some(Boolean) ? load() : status;
+    },
     projects(signal?: AbortSignal) { return request(addresses.java + '/api/v1/academic/projects', z.array(z.string()), timeouts.java, signal, undefined, true); },
     semesters(project?: string, signal?: AbortSignal) {
       const suffix = project ? '?' + new URLSearchParams({ bizTypeId: project }) : '';
@@ -507,7 +627,10 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
       const manual = z.uuid().parse(id);
       return request(addresses.java + `/api/v1/academic/schedule/manual-courses/${manual}`, z.null(), timeouts.java, undefined, undefined, true, 'DELETE');
     },
-    disconnectAcademic() { return request(addresses.java + '/api/v1/academic/session', z.null(), timeouts.java, undefined, undefined, true, 'DELETE'); },
+    disconnectAcademic() {
+      void automatic.ACADEMIC.save();
+      return request(java + 'academic/session', z.null(), timeouts.java, undefined, undefined, true, 'DELETE');
+    },
     linkSecond(studentCode: string, password: string, signal?: AbortSignal) {
       return request(addresses.java + '/api/v1/second-classroom/auth/login', z.object({ authenticated: z.literal(true) }), 25_000,
         signal, { studentCode, password }, true);
@@ -646,10 +769,33 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
     async ask(question: string, sessionId: string, signal?: AbortSignal, image?: string,
       progress?: (percent: number) => void, draftTime?: wire.DraftTimePatch, draftAction?: wire.DraftAction,
       delivery?: ChatDelivery): Promise<wire.Chat> {
-      const result = image ? await uploadImage(addresses.agent + '/api/v1/agent/chat/image', wire.chat,
-        { question, session_id: sessionId, image }, signal, progress)
-        : await request(addresses.agent + '/api/v1/agent/chat', wire.chat, delivery ? 68_000 : timeouts.agent, signal,
+      const current = owner;
+      const askText = () => request(addresses.agent + '/api/v1/agent/chat', wire.chat, delivery ? 68_000 : timeouts.agent, signal,
           { question, session_id: sessionId, draft_time: draftTime, draft_action: draftAction }, true, 'POST', delivery);
+      let result = image ? await uploadImage(addresses.agent + '/api/v1/agent/chat/image', wire.chat,
+        { question, session_id: sessionId, image }, signal, progress) : await askText();
+      const required = result.authorization_required;
+      if (current && current === owner && !signal?.aborted && (required === 'CPDAILY' || required === 'ACADEMIC')
+          && await automatic[required].enabled(current)) {
+        // A chat suggestion alone cannot trigger a password submission. Verify with Java first.
+        if (current !== owner || signal?.aborted) throw new AppError('cancelled');
+        const connected = required === 'CPDAILY'
+          ? await cpdailySessionStatus(signal).then(status => status.connected, () => false)
+          : await request(java + 'academic/projects', z.array(z.string()), timeouts.java, signal, undefined, true)
+            .then(() => true, () => false);
+        if (current !== owner || signal?.aborted) throw new AppError('cancelled');
+        if (connected) {
+          const readOnly = required === 'CPDAILY'
+            ? result.outcome === 'ACTION' && ['RECORDS', 'CHECKIN', 'REPORT'].includes(result.leave_action?.kind ?? '')
+            : result.outcome === 'CLARIFY' && result.composition === 'DATA_ONLY' && result.tool_status === 'SESSION_EXPIRED';
+          if (readOnly && !image && !draftAction && !draftTime && !result.course_task && !result.course_action
+              && !result.course_draft && !result.course_operation && !result.course_changed_on) {
+            result = await askText();
+          } else {
+            result = { ...result, authorization_required: null, answer: '平台授权已恢复。请核对当前记录后重新发起操作，本次没有自动重试。' };
+          }
+        }
+      }
       const citations = new Map(result.citations.map(reference => [reference.notice_id, reference]));
       const ids = new Set(result.notices.map(item => item.id));
       const publicUrls = new Set(result.public_sources.map(source => source.url));
