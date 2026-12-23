@@ -108,6 +108,7 @@ class AcademicPlanTest {
         var service =
                 new AcademicReadService(
                         sessions,
+                        new AcademicAuthClient(mock(AcademicHttpClient.class)),
                         selection,
                         client,
                         new AcademicBuildingAdapter(),

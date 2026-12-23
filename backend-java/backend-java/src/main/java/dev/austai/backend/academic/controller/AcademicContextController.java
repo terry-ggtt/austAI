@@ -6,6 +6,8 @@ import dev.austai.backend.academic.service.AcademicContextService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.constraints.Pattern;
 
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -20,6 +22,15 @@ public class AcademicContextController {
      */
     public AcademicContextController(AcademicContextService service) {
         this.service = service;
+    }
+
+    public record SessionStatus(boolean connected) {}
+
+    /** A live check independent of directory, semester and timetable availability. */
+    @GetMapping("/session")
+    public ResponseEntity<SessionStatus> session(HttpServletRequest request) {
+        service.verifySession(request);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new SessionStatus(true));
     }
 
     /**

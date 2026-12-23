@@ -330,6 +330,6 @@ class DailyClassroomTest {
                 "SCHOOL_REAUTHENTICATION_REQUIRED",
                 assertThrows(AcademicFailure.class, () -> service.dailyOccupancy(null, query))
                         .code());
-        verify(sessions).clear((jakarta.servlet.http.HttpServletRequest) null);
+        verify(sessions).clear(school);
     }
 }

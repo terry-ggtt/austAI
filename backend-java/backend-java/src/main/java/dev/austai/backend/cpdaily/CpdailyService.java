@@ -174,7 +174,7 @@ public class CpdailyService {
                               @NotBlank @Pattern(regexp = "WGS84") String coordSystem,
                               @NotNull @DecimalMin(value = "0", inclusive = false) @DecimalMax("50") Double accuracyMeters,
                               @NotNull Instant capturedAt,
-                              @Size(max = 600) String photoUrl,
+                              @Size(max = 2048) String photoUrl,
                               @Size(max = 240) String abnormalReason,
                               @AssertTrue boolean confirmed) {}
     private record Channel(String app, String api, String page, String daily, String uploadPolicy) {}
@@ -928,9 +928,17 @@ public class CpdailyService {
         return new CheckinMonthSummary(month.toString(), List.copyOf(months), stats, monthTasks);
     }
 
+    private JsonNode checkinDetail(AuthenticatedUser user, Binding binding, Channel channel, String id, String instance) {
+        var data = checkin(user, binding, channel, "detailSignInstance", Map.of("signWid", id, "signInstanceWid", instance));
+        var taskId = value(data, "signWid");
+        if (!instance.equals(value(data, "signInstanceWid")) || (!taskId.isBlank() && !id.equals(taskId))) {
+            throw new AuthFailure(502, "CPDAILY_UPSTREAM");
+        }
+        return data;
+    }
+
     CheckinDetail task(AuthenticatedUser user, String source, String id, String instance) {
-        var data = checkin(user, binding(user), channel(source), "detailSignInstance", Map.of("signWid", id, "signInstanceWid", instance));
-        if (!instance.equals(value(data, "signInstanceWid"))) throw new AuthFailure(502, "CPDAILY_UPSTREAM");
+        var data = checkinDetail(user, binding(user), channel(source), id, instance);
         var places = stream(data.path("signPlaceSelected")).map(place -> value(place, "address")).filter(s -> !s.isBlank()).toList();
         return new CheckinDetail(value(data, "taskName"), value(data, "taskDesc"), flag(data, "isPhoto"),
                 flag(data, "isNeedExtra"), value(data, "signStatus"), places,
@@ -947,23 +955,37 @@ public class CpdailyService {
         var ch = channel(source);
         synchronized (binding) {
             assertWriteKnown(user);
-            var detail = checkin(user, binding, ch, "detailSignInstance", Map.of("signWid", id, "signInstanceWid", instance));
-            if (!instance.equals(value(detail, "signInstanceWid"))) throw new AuthFailure(502, "CPDAILY_UPSTREAM");
+            var detail = checkinDetail(user, binding, ch, id, instance);
+            var status = value(detail, "signStatus");
+            if ("1".equals(status)) return Map.of("instanceId", instance, "status", "SIGNED");
+            // Some channels omit status in the detail. Only the current pending list can confirm eligibility then.
+            if (status.isBlank()) {
+                var today = checkin(user, binding, ch, ch.daily(), Map.of());
+                if (!today.path("unSignedTasks").isArray()) throw new AuthFailure(502, "CPDAILY_UPSTREAM");
+                if (stream(today.path("unSignedTasks")).noneMatch(task -> id.equals(value(task, "signWid"))
+                        && instance.equals(value(task, "signInstanceWid")))) {
+                    throw new AuthFailure(409, "CPDAILY_CHECKIN_UNAVAILABLE");
+                }
+            } else if (!"2".equals(status)) {
+                throw new AuthFailure(409, "CPDAILY_CHECKIN_UNAVAILABLE");
+            }
             if (flag(detail, "isNeedExtra")) throw new AuthFailure(409, "CPDAILY_USE_OFFICIAL");
             var photoUrl = strip(input.photoUrl());
             if (flag(detail, "isPhoto") && photoUrl.isEmpty()) throw new AuthFailure(400, "CPDAILY_PHOTO_REQUIRED");
-            if (!photoUrl.isEmpty() && (!photoUrl.startsWith("https://") || !photoUrl.contains(".campusphere.net/"))) {
+            if (!photoUrl.isEmpty() && !CpdailyClient.attachmentUrl(photoUrl)) {
                 throw new AuthFailure(400, "INVALID_REQUEST");
             }
             var fences = detail.path("signPlaceSelected");
             var fence = matchingFence(bd[0], bd[1], fences);
             boolean outside = fences.isArray() && !fences.isEmpty() && fence.isEmpty();
+            var reason = outside ? strip(input.abnormalReason()) : "";
+            if (outside && reason.isBlank()) throw new AuthFailure(409, "CPDAILY_CHECKIN_REASON_REQUIRED");
             var payload = new LinkedHashMap<String, Object>();
             payload.put("signInstanceWid", instance);
             payload.put("longitude", String.format(Locale.ROOT, "%.6f", bd[0]));
             payload.put("latitude", String.format(Locale.ROOT, "%.6f", bd[1]));
             payload.put("isMalposition", outside ? 1 : 0);
-            payload.put("abnormalReason", outside ? strip(input.abnormalReason()) : "");
+            payload.put("abnormalReason", reason);
             payload.put("signPhotoUrl", photoUrl);
             payload.put("isNeedExtra", 0);
             payload.put("position", fence.map(node -> value(node, "address")).filter(address -> !address.isBlank()).orElse("手机实时定位"));

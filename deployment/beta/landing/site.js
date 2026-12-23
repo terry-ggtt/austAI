@@ -5,7 +5,9 @@ fetch('/updates/beta/latest.json', { cache: 'no-store' })
     if (meta?.packageName !== 'dev.austai.campus' || !Number.isSafeInteger(meta.size)
         || meta.size <= 0 || !/^\d+\.\d+\.\d+-beta\.\d+$/.test(meta.versionName)) return;
     const size = (meta.size / 1048576).toFixed(1);
-    document.querySelector('#version').textContent = 'v' + meta.versionName + '  ·  ' + size + ' MiB  ·  APK';
+    const notes = typeof meta.releaseNotes === 'string' ? meta.releaseNotes.trim() : '';
+    document.querySelector('#version').textContent = 'v' + meta.versionName + '  ·  ' + size + ' MiB  ·  APK'
+      + (notes ? '\n' + notes : '');
   })
   .catch(() => { /* Keep the generic package label. */ });
 

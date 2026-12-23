@@ -564,7 +564,7 @@ class CpdailyServiceTest {
         service.login(user, new Login("synthetic-password"));
         when(api.api(eq(session), contains("/detailSignInstance"), anyString(), any(), eq(false)))
                 .thenReturn(json.readTree("""
-                        {"signInstanceWid":"r01","signPlaceSelected":[
+                        {"signWid":"t01","signInstanceWid":"r01","signStatus":"2","signPlaceSelected":[
                          {"address":"合成签到范围","longitude":"0.0065","latitude":"0.006","radius":500}]}
                         """));
         var inaccurate = new CheckinSubmitInput("位置", "1", "1", "WGS84", 70.0, clock.instant(), "", "", true);
@@ -572,16 +572,47 @@ class CpdailyServiceTest {
                 () -> service.submitCheckin(user, "sign", "t01", "r01", inaccurate)).getMessage());
         verify(api, never()).api(any(), contains("/submitSign"), anyString(), any(), eq(true));
 
-        var inside = new CheckinSubmitInput("位置", "0", "0", "WGS84", 15.0, clock.instant(), "", "", true);
+        var missingReason = new CheckinSubmitInput("位置", "1", "1", "WGS84", 15.0, clock.instant(), "", "  ", true);
+        assertEquals("CPDAILY_CHECKIN_REASON_REQUIRED", assertThrows(AuthFailure.class,
+                () -> service.submitCheckin(user, "sign", "t01", "r01", missingReason)).getMessage());
+        verify(api, never()).api(any(), contains("/submitSign"), anyString(), any(), eq(true));
+
+        var inside = new CheckinSubmitInput("位置", "0", "0", "WGS84", 15.0, clock.instant(), "", "旧说明", true);
         assertEquals("SIGNED", service.submitCheckin(user, "sign", "t01", "r01", inside).get("status"));
         verify(api).api(eq(session), contains("/submitSign"), anyString(), argThat(value ->
                 value instanceof Map<?, ?> fields && "0.006500".equals(fields.get("longitude"))
-                        && "0.006000".equals(fields.get("latitude")) && "合成签到范围".equals(fields.get("position"))), eq(true));
-        var outside = new CheckinSubmitInput("位置", "1", "1", "WGS84", 15.0, clock.instant(), "", "", true);
+                        && "0.006000".equals(fields.get("latitude")) && "合成签到范围".equals(fields.get("position"))
+                        && "".equals(fields.get("abnormalReason")) && Integer.valueOf(0).equals(fields.get("isMalposition"))), eq(true));
+        var outside = new CheckinSubmitInput("位置", "1", "1", "WGS84", 15.0, clock.instant(), "", " 实习 ", true);
         assertEquals("SIGNED", service.submitCheckin(user, "sign", "t01", "r01", outside).get("status"));
         verify(api).api(eq(session), contains("/submitSign"), anyString(), argThat(value ->
                 value instanceof Map<?, ?> fields && Integer.valueOf(1).equals(fields.get("isMalposition"))
-                        && !"0.006500".equals(fields.get("longitude"))), eq(true));
+                        && "实习".equals(fields.get("abnormalReason")) && !"0.006500".equals(fields.get("longitude"))), eq(true));
+    }
+
+    @Test
+    void checkinRechecksTheSameTaskAndDoesNotResubmitAfterAnOfficialSignIn() {
+        service.login(user, new Login("synthetic-password"));
+        var input = new CheckinSubmitInput("位置", "0", "0", "WGS84", 15.0, clock.instant(), "", "", true);
+        when(api.api(eq(session), contains("/detailSignInstance"), anyString(), any(), eq(false)))
+                .thenReturn(json.readTree("{\"signInstanceWid\":\"r01\",\"signWid\":\"other\",\"signStatus\":2}"))
+                .thenReturn(json.readTree("{\"signInstanceWid\":\"r01\",\"signStatus\":1}"))
+                .thenReturn(json.readTree("{\"signInstanceWid\":\"r01\",\"signStatus\":3}"))
+                .thenReturn(json.readTree("{\"signInstanceWid\":\"r01\",\"signStatus\":4}"))
+                .thenReturn(json.readTree("{\"signInstanceWid\":\"r01\"}"));
+        when(api.api(eq(session), contains("/getStuSignInfosInOneDay"), anyString(), any(), eq(false)))
+                .thenReturn(json.readTree("{\"unSignedTasks\":[]}"))
+                .thenReturn(json.readTree("{\"unSignedTasks\":[{\"signWid\":\"t01\",\"signInstanceWid\":\"r01\"}]}"));
+        assertEquals("CPDAILY_UPSTREAM", assertThrows(AuthFailure.class,
+                () -> service.submitCheckin(user, "sign", "t01", "r01", input)).getMessage());
+        assertEquals("SIGNED", service.submitCheckin(user, "sign", "t01", "r01", input).get("status"));
+        for (int i = 0; i < 3; i++) {
+            assertEquals("CPDAILY_CHECKIN_UNAVAILABLE", assertThrows(AuthFailure.class,
+                    () -> service.submitCheckin(user, "sign", "t01", "r01", input)).getMessage());
+        }
+        verify(api, never()).api(any(), contains("/submitSign"), anyString(), any(), eq(true));
+        assertEquals("SIGNED", service.submitCheckin(user, "sign", "t01", "r01", input).get("status"));
+        verify(api).api(eq(session), endsWith("/stu/sign/submitSign"), anyString(), any(), eq(true));
     }
 
     @Test
@@ -818,6 +849,10 @@ class CpdailyServiceTest {
                 () -> client.apply(upstream, Map.of())).getMessage());
         assertEquals("CPDAILY_NATIVE_SIGN_REQUIRED", assertThrows(AuthFailure.class,
                 () -> client.report(upstream, Map.of())).getMessage());
+        assertEquals("CPDAILY_SCHOOL_REJECTED", assertThrows(AuthFailure.class,
+                () -> client.api(upstream, "/stu/sign/detailSignInstance", "/page", Map.of(), false)).getMessage());
+        assertEquals("CPDAILY_CHECKIN_REJECTED", assertThrows(AuthFailure.class,
+                () -> client.api(upstream, "/stu/sign/submitSign", "/page", Map.of(), true)).getMessage());
     }
 
     private void loginAndStubRules() {

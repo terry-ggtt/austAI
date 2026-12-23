@@ -70,7 +70,7 @@ public class ClassroomService {
             return availability.calculateUnits(day, query, timetable, clock.instant());
         } catch (AcademicFailure error) {
             if (error.code().equals("SCHOOL_SESSION_REJECTED")) {
-                sessions.clear(request);
+                sessions.clear(school);
                 throw new AcademicFailure("SCHOOL_REAUTHENTICATION_REQUIRED");
             }
             throw error;
@@ -256,7 +256,7 @@ public class ClassroomService {
             return client.query(operation, school, fields);
         } catch (AcademicFailure e) {
             if (e.code().equals("SCHOOL_SESSION_REJECTED")) {
-                sessions.clear(request);
+                sessions.clear(school);
             }
             throw e;
         }

@@ -333,8 +333,13 @@ class CpdailyClient {
                     case "2210060000", "2210070006" -> new AuthFailure(404, "CPDAILY_RECORD_MISSING");
                     case "2210070011" -> new AuthFailure(409, "CPDAILY_OPEN_LEAVE");
                     case "2210070012", "430000001" -> new AuthFailure(409, "CPDAILY_LEAVE_TIME");
-                    case "2210010000" -> new AuthFailure(409, path.equals(LEAVE + "leave/apply")
-                            ? "CPDAILY_APPLY_REJECTED" : "CPDAILY_NATIVE_SIGN_REQUIRED");
+                    // This is a shared business error, including on detail reads.
+                    case "2210010000" -> new AuthFailure(409, switch (path) {
+                        case LEAVE + "leave/apply" -> "CPDAILY_APPLY_REJECTED";
+                        case LEAVE + "leave/report" -> "CPDAILY_NATIVE_SIGN_REQUIRED";
+                        default -> write && path.endsWith("/submitSign")
+                                ? "CPDAILY_CHECKIN_REJECTED" : "CPDAILY_SCHOOL_REJECTED";
+                    });
                     default -> code.matches("[0-9]+") ? new AuthFailure(409, "CPDAILY_SCHOOL_REJECTED")
                             : new AuthFailure(502, "CPDAILY_UPSTREAM");
                 };

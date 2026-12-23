@@ -34,6 +34,18 @@ public class AcademicAuthClient {
         return valid.booleanValue();
     }
 
+    /** A business error may be unrelated to login. Check the exact rejected credential pair once. */
+    public boolean authorizationRejected(AcademicSession school, AcademicFailure failure) {
+        if ("SCHOOL_SESSION_REJECTED".equals(failure.code())) return true;
+        if (!"SCHOOL_BUSINESS_REJECTED".equals(failure.code())) return false;
+        try {
+            return !tokenValid(school);
+        } catch (AcademicFailure validationFailure) {
+            // A timeout, malformed response or inconclusive check must preserve the authorization.
+            return "SCHOOL_SESSION_REJECTED".equals(validationFailure.code());
+        }
+    }
+
     /**
      * Authenticates only when the school's captcha switch explicitly permits ordinary login.
      *

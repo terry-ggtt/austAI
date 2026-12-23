@@ -6,7 +6,6 @@ import dev.austai.backend.academic.client.AcademicReadClient;
 import dev.austai.backend.academic.client.AcademicScheduleClient;
 import dev.austai.backend.academic.dto.ExamSchedule;
 import dev.austai.backend.academic.exception.AcademicFailure;
-import dev.austai.backend.academic.model.AcademicSession;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -62,7 +61,7 @@ public class AcademicExamService {
             remember(key, new Entry(result, started, expires.isBefore(school.expires()) ? expires : school.expires()));
             return result;
         } catch (AcademicFailure e) {
-            if (authorizationRejected(school, e)) {
+            if (auth.authorizationRejected(school, e)) {
                 sessions.clear(school);
                 synchronized (cache) {
                     cache.keySet().removeIf(key -> key.authorization().equals(school.generation()));
@@ -70,17 +69,6 @@ public class AcademicExamService {
                 throw new AcademicFailure("SCHOOL_REAUTHENTICATION_REQUIRED");
             }
             throw e;
-        }
-    }
-
-    private boolean authorizationRejected(AcademicSession school, AcademicFailure failure) {
-        if ("SCHOOL_SESSION_REJECTED".equals(failure.code())) return true;
-        if (!"SCHOOL_BUSINESS_REJECTED".equals(failure.code())) return false;
-        try {
-            return !auth.tokenValid(school);
-        } catch (AcademicFailure validationFailure) {
-            // A failed check does not establish expiry, unless the transport reports rejection.
-            return "SCHOOL_SESSION_REJECTED".equals(validationFailure.code());
         }
     }
 

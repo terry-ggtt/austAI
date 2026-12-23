@@ -4,8 +4,14 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import dev.austai.backend.academic.client.AcademicAuthClient;
+import dev.austai.backend.academic.client.AcademicHttpClient;
+import dev.austai.backend.academic.client.AcademicOperation;
+import dev.austai.backend.academic.client.AcademicReadClient;
+import dev.austai.backend.academic.client.AcademicScheduleClient;
 import dev.austai.backend.academic.dto.AcademicLoginRequest;
+import dev.austai.backend.academic.exception.AcademicFailure;
 import dev.austai.backend.academic.model.AcademicSession;
+import dev.austai.backend.academic.service.AcademicContextService;
 import dev.austai.backend.academic.service.AcademicSessionService;
 import dev.austai.backend.academic.service.AcademicSessionStore;
 import dev.austai.backend.schedule.service.CurrentScheduleSync;
@@ -14,13 +20,16 @@ import dev.austai.backend.security.model.AuthenticatedUser;
 import dev.austai.backend.security.service.AppSessionService;
 import dev.austai.backend.user.dto.UserResponse;
 import dev.austai.backend.user.service.LoginService;
+import java.net.URI;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 
 class AcademicRenewalTest {
@@ -58,6 +67,47 @@ class AcademicRenewalTest {
         assertThrows(AuthFailure.class, () -> login.login(
                 new AcademicLoginRequest("other", "fixture", null, null, null, null), "test", request));
         verify(auth, never()).login(eq("other"), any());
+    }
+
+    @Test
+    void projectCheckRequestsRenewalOnlyAfterConfirmedSchoolRejection() {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(owner, null, List.of()));
+        sessions.bind(owner, verified);
+        var school = sessions.require(null);
+        var http = spy(new AcademicHttpClient(URI.create("http://127.0.0.1/"), "test", false));
+        var service = new AcademicContextService(sessions, new AcademicAuthClient(http),
+                mock(AcademicScheduleClient.class), new AcademicReadClient(http));
+        doReturn(AcademicFixtures.envelope("[]").put("err_code", "error"))
+                .when(http).postSession(AcademicOperation.BUSINESS_TYPES, school, Map.of("identity", "0"));
+        doReturn(AcademicFixtures.envelope("{\"valid\":true}"))
+                .doThrow(new AcademicFailure("SCHOOL_TIMEOUT"))
+                .doReturn(AcademicFixtures.envelope("{\"valid\":false}"))
+                .when(http).postSession(AcademicOperation.CHECK_TOKEN, school, Map.of());
+
+        for (int i = 0; i < 2; i++) {
+            assertEquals("SCHOOL_BUSINESS_REJECTED",
+                    assertThrows(AcademicFailure.class, () -> service.projects(null)).code());
+            assertTrue(sessions.connected(owner));
+        }
+        assertEquals("SCHOOL_REAUTHENTICATION_REQUIRED",
+                assertThrows(AcademicFailure.class, () -> service.projects(null)).code());
+        assertFalse(sessions.connected(owner));
+        verify(http, times(3)).postSession(AcademicOperation.CHECK_TOKEN, school, Map.of());
+    }
+
+    @Test
+    void staleRejectionCannotCancelOrUndoDeviceRenewal() {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(owner, null, List.of()));
+        sessions.bind(owner, verified);
+        var rejected = sessions.require(null);
+        sessions.renew(owner, () -> {
+            sessions.clear(rejected);
+            return verified;
+        });
+        sessions.clear(rejected);
+        assertNotEquals(rejected.generation(), sessions.require(null).generation());
     }
 
     @Test

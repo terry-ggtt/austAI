@@ -248,8 +248,11 @@ class AcademicLoginIT extends PostgresIntegrationSupport {
                 }
             }
         } else if (path.equals("/check-token")) {
-            data = AcademicFixtures.JSON.createObjectNode()
-                    .put("valid", !(mode.equals("exam-token-invalid") && params.get("token").endsWith("student-a")));
+            var tokenStatus = AcademicFixtures.JSON.createObjectNode();
+            if (!mode.equals("token-check-inconclusive")) {
+                tokenStatus.put("valid", !(mode.equals("exam-token-invalid") && params.get("token").endsWith("student-a")));
+            }
+            data = tokenStatus;
         } else if (path.equals("/common/get-biz-types")) {
             var types = AcademicFixtures.JSON.createArrayNode();
             types.addObject().put("id", "project-1").put("name", "First verified project");
@@ -1359,6 +1362,42 @@ class AcademicLoginIT extends PostgresIntegrationSupport {
 
         var unsigned = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/academic/exams/me")).GET().build();
         assertEquals(401, browser().send(unsigned, HttpResponse.BodyHandlers.ofString()).statusCode());
+    }
+
+    @Test
+    void liveSessionCheckRequiresAuthenticationAndOnlyRevokesConfirmedExpiredCredentials() throws Exception {
+        var a = browser();
+        var b = browser();
+        var anonymous = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/academic/session")).GET().build();
+        assertEquals(401, a.send(anonymous, HttpResponse.BodyHandlers.ofString()).statusCode());
+        assertEquals(200, login(a, "student-a").statusCode());
+        awaitSync(a);
+        assertEquals(200, login(b, "student-b").statusCode());
+        awaitSync(b);
+        mode = "token-check-inconclusive";
+        assertEquals(502, examRead(a, "session").statusCode());
+        mode = "ok";
+        var verified = examRead(a, "session");
+        assertEquals(200, verified.statusCode());
+        assertTrue(verified.headers().firstValue("Cache-Control").orElse("").contains("no-store"));
+        assertEquals("{\"connected\":true}", verified.body());
+        assertEquals("/check-token", REQUESTS.getLast().get("_path"));
+        mode = "exam-token-invalid";
+        var expired = examRead(a, "session");
+        assertEquals(409, expired.statusCode());
+        assertTrue(expired.body().contains("SCHOOL_REAUTHENTICATION_REQUIRED"));
+        assertEquals(409, examRead(a, "projects").statusCode());
+        assertEquals(200, examRead(b, "session").statusCode());
+        mode = "ok";
+        var renew = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/auth/login"))
+                .header("Authorization", "Bearer " + appTokens.get(a))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"studentId\":\"student-a\",\"password\":\"fixture\"}")).build();
+        var renewed = a.send(renew, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, renewed.statusCode());
+        assertTrue(appTokens.get(a).equals(AcademicFixtures.JSON.readTree(renewed.body()).path("accessToken").asText("")));
+        assertEquals(200, examRead(a, "session").statusCode());
+        awaitSync(a);
     }
 
     private HttpResponse<String> examRead(HttpClient client, String path) throws Exception {

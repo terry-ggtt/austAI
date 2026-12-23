@@ -18,6 +18,7 @@ import java.util.function.Function;
 @Service
 public class AcademicReadService {
     private final AcademicSessionService sessions;
+    private final AcademicAuthClient auth;
     private final AcademicScheduleClient selection;
     private final AcademicReadClient client;
     private final AcademicBuildingAdapter buildings;
@@ -27,6 +28,7 @@ public class AcademicReadService {
 
     /**
      * @param sessions current-user session resolver
+     * @param auth school session verifier
      * @param selection verified project selection
      * @param client protocol calls
      * @param buildings campus adapter
@@ -36,6 +38,7 @@ public class AcademicReadService {
      */
     public AcademicReadService(
             AcademicSessionService sessions,
+            AcademicAuthClient auth,
             AcademicScheduleClient selection,
             AcademicReadClient client,
             AcademicBuildingAdapter buildings,
@@ -43,6 +46,7 @@ public class AcademicReadService {
             AcademicCalendarAdapter calendar,
             AcademicGradeAdapter grades) {
         this.sessions = sessions;
+        this.auth = auth;
         this.selection = selection;
         this.client = client;
         this.buildings = buildings;
@@ -210,7 +214,7 @@ public class AcademicReadService {
         try {
             return operation.apply(school);
         } catch (AcademicFailure e) {
-            if (e.code().equals("SCHOOL_SESSION_REJECTED")) {
+            if (auth.authorizationRejected(school, e)) {
                 sessions.clear(school);
                 throw new AcademicFailure("SCHOOL_REAUTHENTICATION_REQUIRED");
             }

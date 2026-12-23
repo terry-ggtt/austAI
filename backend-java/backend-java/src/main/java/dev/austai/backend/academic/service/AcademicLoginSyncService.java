@@ -108,7 +108,7 @@ public class AcademicLoginSyncService {
                             .toList());
         } catch (AcademicFailure e) {
             if (e.code().equals("SCHOOL_SESSION_REJECTED")) {
-                sessions.clear(request);
+                sessions.clear(session);
             }
             return new AcademicSyncResponse(
                     true, false, stage, e.code(), student, semester, null, List.of());
