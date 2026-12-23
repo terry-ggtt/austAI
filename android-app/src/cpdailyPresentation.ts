@@ -1,4 +1,15 @@
-import type { CpdailyApprover, CpdailyCcPerson, CpdailyLeaveDetail, CpdailyLeaveRow, CpdailyLeaveType, LeaveDraftAction } from './contracts';
+import type { CpdailyApprover, CpdailyCcPerson, CpdailyLeaveDetail, CpdailyLeaveRow, CpdailyLeaveType, CpdailyTask, LeaveDraftAction } from './contracts';
+
+/** A task may have been completed in 今日校园 while its 青途 list was still open. */
+export function checkinState(task: Pick<CpdailyTask, 'group' | 'status'>, detailStatus?: string) {
+  const status = detailStatus || task.status;
+  const pending = task.group === 'unSignedTasks' && (!status || status === '2');
+  if (status === '1') return { label: '已签到', pending };
+  if (status === '3' || task.group === 'leaveTasks') return { label: '请假', pending };
+  if (status === '4') return { label: '已登记离校', pending };
+  if (task.group === 'codeRcvdTasks') return { label: '扫码任务', pending };
+  return { label: pending && !detailStatus ? '待签' : status === '2' ? '未签到' : '状态待核实', pending };
+}
 
 /** Approval and actual leave progress use different school code tables. */
 export function leaveStatus({ status, actStatus }: Pick<CpdailyLeaveRow, 'status' | 'actStatus'>) {

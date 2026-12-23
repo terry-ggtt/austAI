@@ -50,6 +50,33 @@ test('automatic login is opt-in, HTTPS only and requires a verified password eve
   assert.equal(local.values.size, 0);
 });
 
+test('an inconclusive session check keeps the password for an explicit same-session reconnect', async () => {
+  const local = await enrolled();
+  let connected = false;
+  const sent: string[] = [];
+  const api = local.client(async (url, options) => {
+    const path = new URL(String(url)).pathname;
+    sent.push(options?.method + ' ' + path);
+    assert.equal(new Headers(options?.headers).get('Authorization'), 'Bearer ' + login.accessToken);
+    if (path === '/api/v1/academic/session') {
+      return connected ? Response.json({ connected: true }) : rejected('SCHOOL_RESPONSE_INVALID', 502);
+    }
+    assert.deepEqual(JSON.parse(String(options?.body)), { studentId: user.studentId, password: 'academic-fixture' });
+    connected = true;
+    return Response.json(login);
+  });
+  api.setSession(login.accessToken, user);
+  await assert.rejects(api.academicSessionStatus(), { kind: 'server' });
+  assert.equal(await api.autoLoginEnabled('ACADEMIC'), true);
+  assert.deepEqual(await Promise.all([api.reconnectAcademic(), api.reconnectAcademic()]), [true, true]);
+  assert.deepEqual(await api.academicSessionStatus(), { connected: true });
+  assert.deepEqual(sent, ['GET /api/v1/academic/session', 'POST /api/v1/auth/login', 'GET /api/v1/academic/session']);
+  assert.equal(await api.autoLoginEnabled('CPDAILY'), true);
+  api.setSession('b'.repeat(43), user);
+  assert.equal(await api.reconnectAcademic(), false);
+  assert.equal(sent.length, 3);
+});
+
 test('concurrent expired reads share a login and reuse the same app session after restarting', async () => {
   const local = await enrolled();
   let renewals = 0, reads = 0;
@@ -209,7 +236,8 @@ test('AI confirmation is never repeated and credentials are not sent to the Agen
         authorization_required: 'ACADEMIC', tool_status: 'SESSION_EXPIRED', course_action: 'CONFIRMATION_REQUIRED' });
     }
     if (String(url).endsWith('/auth/login')) { connected = true; return Response.json(login); }
-    return connected ? Response.json(['current']) : school();
+    assert.equal(String(url), endpoints.java + '/api/v1/academic/session');
+    return connected ? Response.json({ connected: true }) : school();
   });
   api.setSession(login.accessToken, user);
   assert.match((await api.ask('确认', 'conversation')).answer, /没有自动重试/);

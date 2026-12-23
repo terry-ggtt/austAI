@@ -4,7 +4,9 @@
 
 ## 正常使用
 
-仅发布 Android 时使用 `./Release-Beta.ps1 run -AppOnly`。升版前和上传前分别核验线上 Agent 提交、提交祖先关系及 Java 和 Agent 的源码树。两端代码都与线上基线一致时保留运行中的服务，仅执行 Android 构建、签名、GitHub 推送和 OTA 校验。已签名但还未发布时用 `./Release-Beta.ps1 ota -AppOnly` 续跑。已切换清单后仍使用 `verify`。
+如需发布更新公告，提交前将 `android-app/beta-version.json` 中的版本递增一版，并在同一对象中添加可选的 `releaseNotes` 字符串（1–240 字）。公告随本版 APK 和更新清单发布，下载页与新版「关于青途」可查看。Beta 26 起的客户端在发现下一版本时也会显示该版本公告。脚本自动升版时不会沿用上一版公告。
+
+仅发布 Android 时使用 `./Release-Beta.ps1 run -AppOnly`。升版前和上传前分别核验线上 Java 与 Agent 的健康状态、各自镜像提交、祖先关系和源码树。两端代码都与各自的部署版本一致时保留运行中的服务，仅执行 Android 构建、签名、GitHub 推送和 OTA 校验。已签名但还未发布时用 `./Release-Beta.ps1 ota -AppOnly` 续跑。已切换清单后仍使用 `verify`。
 
 在已同步线上版本的发布仓库完成变更并提交审查过的文件。先确认本次改动都在这个仓库。不要把另一个旧工作区的整个目录复制过来。未跟踪文件、未提交修改、分支不对、版本跳号或远程分叉时先检查差异。
 

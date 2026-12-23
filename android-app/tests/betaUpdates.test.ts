@@ -38,6 +38,17 @@ test('startup accepts only a newer package and sends invitation credentials with
   assert.equal(await api.latestBetaUpdate(8), null);
 });
 
+test('release notes survive update checks without changing installer arguments', async () => {
+  const announced = { ...metadata, releaseNotes: '修复了一些已知的bug' };
+  const api = createApi(endpoints, async () => Response.json(announced));
+  const update = await api.latestBetaUpdate(6);
+  assert.deepEqual(update, announced);
+  await api.applyBetaUpdate(announced, async (...args) => {
+    assert.deepEqual(args, [7, 100, metadata.sha256, '']);
+    return 'READY';
+  });
+});
+
 test('a missing feed is optional and an invalid manifest never reaches the installer', async () => {
   const empty = createApi(endpoints, async () => new Response(null, { status: 404 }), undefined, authentication);
   assert.equal(await empty.latestBetaUpdate(6), null);

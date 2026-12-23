@@ -495,8 +495,8 @@ function CampusShell({ api, checkForUpdate }: { api: CampusApi; checkForUpdate?:
           </>}
         </MotionSurface>}
         {visited.has('account') && <MotionSurface active={tab === 'account' && !masked} style={tab === 'account' ? styles.root : s.hidden}>
-          <AccountScreen api={api} scope={integrationScope} binding={campusBinding} onAuthorizationChanged={platform => {
-            if (platform === 'ACADEMIC') {
+          <AccountScreen api={api} scope={integrationScope} binding={campusBinding} onAuthorizationChanged={(platform, disconnected) => {
+            if (platform === 'ACADEMIC' && disconnected) {
               void cache?.clear();
               void timetableCache.clear();
               if (ownerId) timetableCache.activate(ownerId);

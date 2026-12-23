@@ -86,6 +86,9 @@ def filename(m):
 
 def target():
     v = json.loads(VERSION.read_text(encoding='utf-8'))
+    if 'releaseNotes' in v:
+        notes = v.pop('releaseNotes')
+        require(isinstance(notes, str) and 0 < len(notes) <= 240 and notes.strip() == notes, 'Invalid release notes')
     require(v == version(v['versionCode']), 'Unexpected version file')
     return v['versionCode']
 
@@ -98,16 +101,18 @@ def clean():
 
 
 def unchanged_agent(rev):
-    """Reuse the deployed Agent only if the exact backend source trees match."""
-    deployed = run('ssh', *SSH, HOST,
-                   'sudo -n docker inspect --format \'{{index .Config.Labels "org.opencontainers.image.revision"}}\' '
-                   'aust-ai-production-agent-1', capture=True)
-    require(re.fullmatch('[0-9a-f]{40}', deployed), 'Unverified Agent revision')
-    git('merge-base', '--is-ancestor', deployed, rev)
-    for path in ('ai-service', 'backend-java'):
+    """Java and Agent may have separate cutovers. Verify each running service against its own source tree."""
+    running = run('ssh', *SSH, HOST,
+                  'sudo -n docker inspect --format \'{{.State.Health.Status}} {{index .Config.Labels "org.opencontainers.image.revision"}}\' '
+                  'aust-ai-production-agent-1 aust-ai-production-java-1', capture=True).splitlines()
+    require(len(running) == 2, 'Unverified backend revisions')
+    for path, line in zip(('ai-service', 'backend-java'), running):
+        require(re.fullmatch('healthy [0-9a-f]{40}', line), f'Unverified {path} revision or health')
+        deployed = line.split()[1]
+        git('merge-base', '--is-ancestor', deployed, rev)
         require(git('rev-parse', deployed+':'+path) == git('rev-parse', rev+':'+path),
                 f'{path} differs from the deployed baseline. Review the backend release first.')
-    return deployed
+    return running[0].split()[1]
 
 
 def prepare(app_only=False):
@@ -197,6 +202,8 @@ def verify(m):
 def publish(agent_rev, previous):
     manifest = UPDATES/'latest.json'
     m = validate(json.loads(manifest.read_text(encoding='utf-8-sig')))
+    require(m.get('releaseNotes') == json.loads(VERSION.read_text(encoding='utf-8')).get('releaseNotes'),
+            'Release notes differ from the reviewed version')
     apk = UPDATES/filename(m)
     require(m['versionCode'] == target() and apk.stat().st_size == m['size'] and sha(apk) == m['sha256'],
             'Signed APK or version mismatch')

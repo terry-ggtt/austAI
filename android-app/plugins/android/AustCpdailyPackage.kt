@@ -150,11 +150,23 @@ class AustCpdailyModule(private val context: ReactApplicationContext) :
   }
 
   @ReactMethod
-  fun openLeave(promise: Promise) = launch(promise) {
-    Intent(Intent.ACTION_VIEW, Uri.parse(CPDAILY_LEAVE_URL))
+  fun openLeave(promise: Promise) = launch(promise) { officialPage(CPDAILY_LEAVE_URL) }
+
+  @ReactMethod
+  fun openCheckin(channel: String, promise: Promise) = launch(promise) {
+    val path = when (channel) {
+      "sign" -> "/wec-counselor-sign-apps/stu/mobile/index.html"
+      "attendance" -> "/wec-counselor-attendance-apps/student/mobileStudent/index.html"
+      "dorm" -> "/wec-counselor-dorm-apps/student/index.html"
+      else -> return@launch null
+    }
+    officialPage("https://aust.campusphere.net$path")
+  }
+
+  private fun officialPage(url: String) =
+    Intent(Intent.ACTION_VIEW, Uri.parse(url))
       .addCategory(Intent.CATEGORY_BROWSABLE)
       .setPackage(CPDAILY_PACKAGE)
-  }
 
   private fun launch(promise: Promise, intentFor: (Activity) -> Intent?) {
     UiThreadUtil.runOnUiThread {

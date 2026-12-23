@@ -8,6 +8,7 @@ export const betaUpdate = z.object({
   packageName: z.literal('dev.austai.campus'),
   versionCode: z.number().int().min(1).max(2_100_000_000),
   versionName: z.string().regex(/^[0-9A-Za-z][0-9A-Za-z.-]{0,47}$/),
+  releaseNotes: z.string().trim().min(1).max(240).optional(),
   size: z.number().int().min(1).max(250_000_000),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
 });
@@ -249,6 +250,7 @@ export const sync = z.object({ synced: z.boolean(), code: z.string(), semesterId
 export const login = z.object({ accessToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/), expiresAt: z.string(), user, scheduleSync: sync });
 const binding = z.object({ status: z.string(), lastSyncedAt: optionalText, verifiedAt: optionalText, syncStatus: optionalText, errorCode: optionalText });
 export const integrations = z.object({ academic: binding, secondClassroom: binding, cpdaily: binding.optional() });
+export const academicSession = z.object({ connected: z.literal(true) });
 const localDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const localTime = z.string().regex(/^\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/);
 const course = z.object({ semesterId: z.string(), courseName: z.string(), courseCode: optionalText, date: localDay,

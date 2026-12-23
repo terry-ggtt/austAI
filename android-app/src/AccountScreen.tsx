@@ -15,15 +15,19 @@ import { usePersona } from './personas';
 import type { Platform } from './PlatformLogin';
 import type { PasswordPlatform } from './campusReauth';
 
-function AutoLoginStatus({ api, platform }: { api: CampusApi; platform: PasswordPlatform }) {
+function AutoLoginStatus({ api, platform, checking, reconnect }: {
+  api: CampusApi; platform: PasswordPlatform; checking?: boolean; reconnect?: () => void;
+}) {
   const [enabled, setEnabled] = useState(false);
   useEffect(() => {
+    if (checking) return;
     let visible = true;
     void api.autoLoginEnabled(platform).then(value => { if (visible) setEnabled(value); });
     return () => { visible = false; };
-  }, [api, platform]);
+  }, [api, platform, checking]);
   return enabled ? <View style={c.row}>
-    <Text style={s.authMeta}>本机自动登录已开启</Text>
+    {reconnect && !checking ? <Chip text="用本机密码重连" onPress={reconnect} />
+      : <Text style={s.authMeta}>本机自动登录已开启</Text>}
     <Chip text="关闭并删除密码" onPress={() => Alert.alert('关闭自动登录？', '将删除此平台保存在本机的密码，当前授权仍可使用。', [
       { text: '取消', style: 'cancel' },
       { text: '关闭', onPress: () => { setEnabled(false); void api.forgetPassword(platform); } },
@@ -38,7 +42,7 @@ export function AccountScreen({
   openLeave, openCheckin, onScrollActivity, checkForUpdate,
 }: {
   api: CampusApi; session: Pick<Login, 'user'> | null; active: boolean; authorize: (kind: Platform) => void; onLogout: () => void;
-  scope: unknown; binding: RetainedRead<Awaited<ReturnType<CampusApi['integrations']>>>; onAuthorizationChanged: (platform: Platform) => void;
+  scope: unknown; binding: RetainedRead<Awaited<ReturnType<CampusApi['integrations']>>>; onAuthorizationChanged: (platform: Platform, disconnected: boolean) => void;
   checkForUpdate?: () => void;
   openTimetable: () => void; openGrades: () => void; openSecond: () => void; openAssistant: () => void; openExams: () => void;
   openLeave?: () => void; openCheckin?: () => void; onScrollActivity?: () => void;
@@ -47,34 +51,39 @@ export function AccountScreen({
   const [showMemory, setShowMemory] = useState(false);
   const [settings, setSettings] = useState<'privacy' | 'about'>();
   const [error, setError] = useState('');
+  const [reconnectError, setReconnectError] = useState('');
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const data = binding.state.type === 'ready' ? binding.state.data : null;
   const connected = !!session && data?.secondClassroom.status === 'ACTIVE';
   const profile = useRetainedRead(active && connected, 'second-profile', api.secondProfile, ACTIVITY_REFRESH, scope);
-  const academicBound = !!session && data?.academic.status === 'CONNECTED';
+  const academicBound = !!session && ['CONNECTED', 'UNKNOWN'].includes(data?.academic.status ?? '');
   const cpdailyBound = !!session && ['UNKNOWN', 'CONNECTED'].includes(data?.cpdaily?.status ?? '');
-  const projects = useRetainedRead(active && academicBound, 'academic-projects', api.projects, ACTIVITY_REFRESH, scope);
+  const academic = useRetainedRead(active && academicBound, 'academic-session', api.academicSessionStatus, ACTIVITY_REFRESH, scope);
   const daily = useRetainedRead(active && cpdailyBound, 'cpdaily-session', api.cpdailySessionStatus, ACTIVITY_REFRESH, scope);
-  const refreshing = binding.refreshing || profile.refreshing || projects.refreshing || daily.refreshing;
+  const refreshing = binding.refreshing || profile.refreshing || academic.refreshing || daily.refreshing;
   const metadata = connected && profile.state.type === 'ready' ? profile.state.data : null;
   function refresh() {
     binding.retry();
     if (connected) profile.retry();
-    if (academicBound) projects.retry();
+    if (academicBound) academic.retry();
     if (cpdailyBound) daily.retry();
   }
 
   /** Executes one user-confirmed account operation and refreshes displayed platform statuses. */
-  async function accountAction(action: () => Promise<unknown>, platform: Platform | 'LOGOUT') {
+  async function accountAction(action: () => Promise<unknown>, platform: Platform | 'LOGOUT' | 'RECONNECT') {
     if (pending.current) return;
-    pending.current = true; setBusy(true); setError('');
+    pending.current = true; setBusy(true); setError(''); setReconnectError('');
     try {
-      await action();
+      const result = await action();
       if (platform === 'LOGOUT') onLogout();
-      else onAuthorizationChanged(platform);
+      else if (platform === 'RECONNECT') {
+        if (result) onAuthorizationChanged('ACADEMIC', false);
+        else setReconnectError('暂时无法使用本机密码重连，请稍后重试或选择重新授权。');
+      } else onAuthorizationChanged(platform, true);
     } catch (failure) {
       if (platform === 'LOGOUT' && failure instanceof AppError && failure.kind === 'authentication') onLogout();
+      else if (platform === 'RECONNECT') setReconnectError(errorMessage(failure));
       else setError(errorMessage(failure));
     } finally { pending.current = false; setBusy(false); }
   }
@@ -88,7 +97,7 @@ export function AccountScreen({
   }
 
   const latest = binding.refreshError ? null : data;
-  const academicStatus = platformStatus(latest?.academic.status, projects);
+  const academicStatus = platformStatus(latest?.academic.status, academic);
   const secondStatus = platformStatus(latest?.secondClassroom.status, profile);
   const cpdailyStatus = platformStatus(latest?.cpdaily?.status, daily, daily.state.type === 'ready' && daily.state.data.connected);
   const academicConnected = academicStatus === 'CONNECTED';
@@ -154,7 +163,7 @@ export function AccountScreen({
         {session && <Button title="刷新" quiet disabled={refreshing} onPress={refresh} />}
       </View>
       {session && data && pendingCheck && <Text style={styles.subtitle}>
-        {refreshing ? '正在核验平台授权…' : '部分平台暂时无法核验，已保留授权。联网后可刷新。'}
+        {refreshing ? '正在核验平台授权…' : '部分平台暂时无法核验，已保留授权。'}
       </Text>}
       {session && binding.state.type === 'loading' && <StatusBox title="读取授权状态" busy />}
       {binding.state.type === 'error' && <ReadError error={binding.state.message} retry={binding.retry} />}
@@ -174,13 +183,20 @@ export function AccountScreen({
             <StatusBadge text={session ? label(academicStatus) : '未连接'} warning={!!session && !academicConnected} />
           </View>
           <View style={c.row}>
-            {session && academicStatus === 'UNKNOWN' ? <Chip text="重新核验" onPress={refresh} />
-              : <Chip text={session ? '重新授权' : '前往登录'} onPress={() => authorize('ACADEMIC')} />}
+            {session && academicStatus === 'UNKNOWN' && !academic.refreshing && !busy && <Chip text="重新核验" onPress={() => {
+              setReconnectError('');
+              if (!latest || !academicBound) binding.retry();
+              if (academicBound) academic.retry();
+            }} />}
+            <Chip text={session ? '重新授权' : '前往登录'} onPress={() => authorize('ACADEMIC')} />
             {academicBound && <Chip text="退出教务" onPress={() => Alert.alert('退出教务授权', undefined, [
               { text: '取消', style: 'cancel' }, { text: '退出', onPress: () => { void accountAction(api.disconnectAcademic, 'ACADEMIC'); } },
             ])} />}
           </View>
-          {active && session && api.supportsAutoLogin && <AutoLoginStatus key={academicStatus} api={api} platform="ACADEMIC" />}
+          {active && session && api.supportsAutoLogin && <AutoLoginStatus api={api} platform="ACADEMIC"
+            checking={busy || academic.refreshing || binding.refreshing}
+            reconnect={!academicConnected ? () => void accountAction(api.reconnectAcademic, 'RECONNECT') : undefined} />}
+          {!academicConnected && !!reconnectError && <Text style={styles.subtitle}>{reconnectError}</Text>}
         </Panel>
 
         <Panel>
@@ -255,7 +271,10 @@ export function AccountScreen({
       </View>
       {settings && <Panel><Text style={styles.subtitle}>{settings === 'privacy'
         ? '服务端按设备加密保存教务会话，按账号加密保存二课和今日校园授权，不保存密码。仅在开启自动登录后，本机会加密保存对应平台密码，失效时交给青途认证服务核验。关闭或退出授权即删除。本机还加密保存登录会话、近期课表、考试、已读成绩和上次选择的审批人。退出青途会清除会话、密码和学业查询缓存，个人考试提醒与审批人偏好按账号保留。'
-        : `青途 ${Constants.expoConfig?.version} · 非学校官方校园智能助手`}</Text></Panel>}
+        : `青途 ${Constants.expoConfig?.version} · 非学校官方校园智能助手`}</Text>
+        {settings === 'about' && !!Constants.expoConfig?.extra?.releaseNotes &&
+          <Text style={styles.subtitle}>{Constants.expoConfig.extra.releaseNotes}</Text>}
+      </Panel>}
       {error && <StatusBox title="账号操作未完成">{error}</StatusBox>}
       {busy && <StatusBox title="正在更新授权" busy />}
       {session && <Button title="退出应用账号" quiet disabled={busy} onPress={() => Alert.alert('退出青途？', '再次登录后可继续查看本人校园数据。', [

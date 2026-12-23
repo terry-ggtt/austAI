@@ -11,7 +11,7 @@ function Get-ApkSha256([string]$Path) {
     } finally { $stream.Dispose() }
 }
 
-$version = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'beta-version.json') -Raw | ConvertFrom-Json
+$version = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'beta-version.json') -Encoding UTF8 -Raw | ConvertFrom-Json
 if ($version.versionName -notmatch '^[0-9A-Za-z][0-9A-Za-z.-]{0,47}$' -or
     [long]$version.versionCode -le 5 -or [long]$version.versionCode -gt 2100000000) {
     throw 'Invalid Beta release version.'
@@ -96,6 +96,7 @@ try {
     $next = Join-Path $updates ("latest-" + [guid]::NewGuid() + ".tmp")
     $metadata = [ordered]@{ packageName = 'dev.austai.campus'; versionCode = $version.versionCode
         versionName = $version.versionName; size = $size; sha256 = $digest }
+    if ($version.releaseNotes) { $metadata['releaseNotes'] = $version.releaseNotes }
     [IO.File]::WriteAllText($next, ($metadata | ConvertTo-Json -Compress))
     if (Test-Path -LiteralPath $manifest) {
         $backup = "$next.previous"

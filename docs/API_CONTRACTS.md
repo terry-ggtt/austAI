@@ -34,7 +34,9 @@
 |方法/路径|关键输入与语义|定义|
 |---|---|---|
 |POST /auth/login、GET /auth/me、POST /auth/logout|应用登录、本人身份、撤销当前会话。携带有效应用会话重新登录时，先核对本人学号，再向教务验密。重新绑定保留原应用令牌。重新登录过程中断开教务时，迟到的登录结果不再绑定|[AuthController](../backend-java/backend-java/src/main/java/dev/austai/backend/user/controller/AuthController.java)|
-|GET /integrations/status|教务/二课独立连接状态|[CampusIntegrationsController](../backend-java/backend-java/src/main/java/dev/austai/backend/academic/controller/CampusIntegrationsController.java)|
+|GET /integrations/status|教务、二课、今日校园本地授权状态，教务 CONNECTED 仅代表本设备有凭据|[CampusIntegrationsController](../backend-java/backend-java/src/main/java/dev/austai/backend/academic/controller/CampusIntegrationsController.java)|
+|GET /academic/session|使用当前用户本设备的教务会话实时调用 check-token，有效时返回 `{"connected":true}`，禁止缓存。凭据缺失或确认失效返回 409 SCHOOL_REAUTHENTICATION_REQUIRED。超时或无法判定时保留凭据|AcademicContextController|
+|DELETE /academic/session|明确断开本设备教务授权，保留青途应用会话|CampusIntegrationsController|
 |GET /academic/timetable|start/end为日期，semesterId可选；当前学期窗口、覆盖状态及课次，NO_DATA 表示已同步范围内没有课，SYNC_STALE 不等于无课|同上|
 |GET /academic/timetable/current-semester；GET /academic/timetable/{id}|整学期或本人单个课次；不能指定owner|同上|
 |GET /academic/schedule/sync-status；POST /academic/schedule/current/sync|读取状态或显式触发，POST返回202状态|同上|
@@ -60,7 +62,7 @@ Agent 的考试、学期目录及学期课程查询有匹配结果时，在 JSON
 
 教务公开前端的学期对象读取 id、name、year 和 start_date，项目对象读取 id 和 name。请求使用同一会话中的 Token 与 DynamicSecret，Token 随签名表单发送并复制到 token 请求头。[教务主脚本](https://jwglyd.aust.edu.cn/app-web/main.26d579a83d81d72a3288.js)
 
-公开前端以当前动态密钥签名调用 check-token，从响应的 valid 判断会话。Java 在考试业务拒绝时做这一步核验，已确认的 HTTP 拒绝直接触发重新授权。dynamic/secret 的独立调用与返回值仍待确认。[教务公共脚本](https://jwglyd.aust.edu.cn/app-web/common.c1fed3240ff0be453439.js)
+公开前端以当前动态密钥签名调用 check-token，从响应的 valid 判断会话。项目、学期、成绩或考试等读取遇到业务拒绝时，Java 额外核验一次。校方 HTTP 401、403 或明确的 valid=false 只清除发起该请求的授权版本。dynamic/secret 的独立调用与返回值仍待确认。[教务公共脚本](https://jwglyd.aust.edu.cn/app-web/common.c1fed3240ff0be453439.js)
 
 ## 二课写入（风险边界）
 
@@ -156,7 +158,9 @@ Java 路由前缀 `/api/v1/cpdaily`，全部使用本人青途应用会话。今
 |GET|`/checkins/{source}/history?month=YYYY-MM`|指定通道月度历史明细|
 |GET|`/checkins/{source}/summary?month=YYYY-MM`|指定通道可查月份列表、月度出勤汇总统计（应签/已签/未签/请假）与任务列表|
 |GET|`/checkins/{source}/{id}/{instance}`|任务详情、发布人、校方围栏名称、拍照要求和附加题提示|
-|POST|`/checkins/{source}/{id}/{instance}/submit`|用户确认后采集手机 WGS84 坐标，校验精度和照片，按校方围栏标注是否在范围外|
+|POST|`/checkins/{source}/{id}/{instance}/submit`|确认后采集手机 WGS84 坐标并重查任务，已签实例不重复写。范围外必须填写 `abnormalReason`（最多 240 字），范围内不发送原因内容。回执必须匹配 `instanceId` 和 `SIGNED`，最终状态再读详情|
+
+查寝在围栏外缺少原因时返回 `CPDAILY_CHECKIN_REASON_REQUIRED`，此时尚未发起校方写入。校方通用错误码 `2210010000` 在提交签到时映射为 `CPDAILY_CHECKIN_REJECTED`，仅凭这个码无法判定校方的拒绝原因。结果不明时返回 `CPDAILY_WRITE_UNKNOWN`，只回查状态，不自动补发。
 
 请假申请、撤回、审批流、抄录人检索及 OBS 附件使用原有业务 Cookie JSON 流程。销假和查寝定位写入必须携带当前手机坐标、`coordSystem: "WGS84"`、`accuracyMeters` 和 ISO 8601 `capturedAt`。Android 只在用户确认办理时请求前台精确 GPS，拒绝系统标记的模拟位置。Java 拒绝精度超过 50 米、过期或格式无效的坐标，并将样本转换为 BD-09 后与校方围栏比较。校园接口拒绝定位时，青途提示用户在今日校园 App 核对办理。
 

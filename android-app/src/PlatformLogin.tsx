@@ -194,6 +194,14 @@ export function PlatformLogin({ api, platform, identity, academicLogin, secondLo
   const second = platform === 'SECOND_CLASSROOM';
   const cpdaily = platform === 'CPDAILY';
   useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => {
+    if (platform !== 'ACADEMIC' || !identity || !api.supportsAutoLogin) return;
+    let active = true;
+    void api.autoLoginEnabled('ACADEMIC').then(enabled => {
+      if (active && enabled) setRemember(true);
+    });
+    return () => { active = false; };
+  }, [api, identity, platform]);
 
   async function submit() {
     if (request.current || !student.trim() || !password) return;
@@ -218,7 +226,7 @@ export function PlatformLogin({ api, platform, identity, academicLogin, secondLo
   }
 
   const screenTestId = cpdaily ? 'cpdaily-login-screen' : second ? 'second-login-screen' : 'academic-login-screen';
-  const heading = cpdaily ? '连接今日校园' : second ? '连接第二课堂' : '登录青途';
+  const heading = cpdaily ? '连接今日校园' : second ? '连接第二课堂' : identity ? '重新授权教务系统' : '登录青途';
   const subtitle = cpdaily
     ? '授权后可在 App 与 AI 对话中办理请假、销假与查看查寝通知'
     : second ? '使用独立的二课平台账号密码完成授权' : '连接后同步本学期课表、成绩与空教室排课';

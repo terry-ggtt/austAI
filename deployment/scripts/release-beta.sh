@@ -106,6 +106,10 @@ elif [[ $mode == ota ]]; then
     python3 - "$stage/latest.json" "$code" "$digest" "$stage/$apk" <<'PY'
 import sys,json,os
 m=json.load(open(sys.argv[1]))
+if 'releaseNotes' in m:
+    notes=m.pop('releaseNotes')
+    if not isinstance(notes,str) or not 0<len(notes)<=240 or notes!=notes.strip():
+        sys.exit("Invalid release notes")
 size=os.stat(sys.argv[4]).st_size
 n=int(sys.argv[2])
 if not (0<size<=250000000 and m==dict(packageName="dev.austai.campus",versionCode=n,

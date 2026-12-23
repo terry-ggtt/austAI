@@ -28,9 +28,13 @@ function cpdailyFailure(status: number, code?: string) {
   CPDAILY_LEAVE_TIME: '所选时间不符合学校请假时间规则。',
   CPDAILY_LEAVE_FIELDS: '请核对请假类型、时间、事由及离校信息。',
   CPDAILY_SCHOOL_REJECTED: '学校平台拒绝本次操作，请到今日校园查看规则。',
-  CPDAILY_USE_OFFICIAL: '该申请需要学校的额外流程，请在今日校园操作。',
+  CPDAILY_USE_OFFICIAL: '学校要求完成额外步骤，请在今日校园办理。',
+  CPDAILY_UPSTREAM: '暂时无法读取今日校园数据，请稍后刷新。',
   CPDAILY_PREVIEW_EXPIRED: '申请预览已失效，请重新预览。',
-  CPDAILY_WRITE_UNKNOWN: '暂时无法确认操作结果，请先查看请假记录，避免重复操作。',
+  CPDAILY_WRITE_UNKNOWN: '暂时无法确认操作结果，请先核对记录，避免重复提交。',
+  CPDAILY_CHECKIN_REJECTED: '今日校园未接受本次签到，请在对应的签到任务中核对并办理。',
+  CPDAILY_CHECKIN_REASON_REQUIRED: '本次定位在签到范围外。请填写原因，或回到签到范围内重新定位。',
+  CPDAILY_CHECKIN_UNAVAILABLE: '这项任务已不在待签状态，请刷新查看。',
   CPDAILY_RECORD_MISSING: '学校平台未找到这条记录。',
   CPDAILY_NATIVE_SIGN_REQUIRED: '学校平台暂未接受青途提交，可打开今日校园 App 核对后办理。',
   CPDAILY_OUT_OF_RANGE: '手机实时位置不在学校规定的电子围栏范围内，请到校方指定地点后重新定位。',
@@ -42,7 +46,7 @@ function cpdailyFailure(status: number, code?: string) {
   };
   if (code === 'CPDAILY_SESSION_REQUIRED') return new AppError('binding', '请授权今日校园后查看本人数据。', code);
   if (code && Object.hasOwn(messages, code)) return new AppError(code === 'CPDAILY_NATIVE_SIGN_REQUIRED' ? 'selection' : 'server', messages[code], code);
-  if (status === 400) return new AppError('server', '请核对输入格式。');
+  if (status === 400) return new AppError('server', '请核对输入格式。', 'INVALID_REQUEST');
   if (status === 401) return new AppError('authentication');
   if (status === 429) return new AppError('rate_limited');
 }
@@ -174,6 +178,11 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
         throw new AppError('authentication');
       }
       if (!response.ok && !(body && (response.status === 404 || response.status === 422))) {
+        if (method === 'GET' && url === java + 'academic/session' &&
+          (response.status === 404 || response.status === 405 ||
+            (response.status === 403 && response.headers.get('content-type')?.includes('text/html')))) {
+          throw new AppError('missing', '当前网关暂不支持直接核验教务会话。', 'ACADEMIC_CHECK_UNAVAILABLE');
+        }
         if (url.endsWith('/second-classroom/auth/login')) {
           const payload = await response.json().catch(() => null);
           switch (payload?.code) {
@@ -321,6 +330,24 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
     }
   }
 
+  function projects(signal?: AbortSignal) {
+    // A rejected project read may require a second school request to validate the token (gateway limit 22s).
+    return request(java + 'academic/projects', z.array(z.string()), 23_000, signal, undefined, true);
+  }
+
+  async function academicSessionStatus(signal?: AbortSignal) {
+    const current = owner;
+    try {
+      return await request(java + 'academic/session', wire.academicSession, 18_000, signal, undefined, true);
+    } catch (error) {
+      // A previous gateway only allows DELETE on /academic/session. Keep the existing authenticated read there.
+      if (!(error instanceof AppError) || error.code !== 'ACADEMIC_CHECK_UNAVAILABLE') throw error;
+      if (current !== owner || signal?.aborted) throw new AppError('cancelled');
+      await projects(signal);
+      return { connected: true } as const;
+    }
+  }
+
   async function cpdailySessionStatus(signal?: AbortSignal) {
     const current = owner;
     const stamp = automatic.CPDAILY.stamp;
@@ -422,12 +449,20 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
       return cpdaily('checkins/' + channel + '/' + encodeURIComponent(id) + '/' + encodeURIComponent(instance),
         wire.cpdailyCheckinDetail, signal);
     },
-    cpdailySubmitCheckin(channel: wire.CpdailyChannel, id: string, instance: string,
-      input: PhonePosition & { photoUrl?: string }, signal?: AbortSignal) {
-      return cpdaily('checkins/' + channel + '/' + encodeURIComponent(id) + '/' + encodeURIComponent(instance) + '/submit',
-        wire.cpdailyActionReceipt, signal, {
-          ...input, position: '手机实时定位', confirmed: true,
-        }, 30_000);
+    async cpdailySubmitCheckin(channel: wire.CpdailyChannel, id: string, instance: string,
+      input: PhonePosition & { photoUrl?: string; abnormalReason?: string }, signal?: AbortSignal) {
+      try {
+        const receipt = await cpdaily('checkins/' + channel + '/' + encodeURIComponent(id) + '/' + encodeURIComponent(instance) + '/submit',
+          wire.cpdailyActionReceipt, signal, { ...input, position: '手机实时定位', confirmed: true }, 30_000);
+        if (receipt.instanceId !== instance || receipt.status !== 'SIGNED') throw new AppError('response');
+        return receipt;
+      } catch (error) {
+        if (error instanceof AppError && (['network', 'timeout', 'response'].includes(error.kind)
+          || error.code === 'CPDAILY_WRITE_UNKNOWN' || (error.kind === 'server' && !error.code))) {
+          throw new AppError('server', '签到结果暂未确认，请先刷新签到状态，避免重复提交。', 'CPDAILY_WRITE_UNKNOWN');
+        }
+        throw error;
+      }
     },
     /** Read the HTTPS Beta feed without sending the campus session. */
     async latestBetaUpdate(currentVersion: number, signal?: AbortSignal) {
@@ -500,7 +535,10 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
       if (current !== owner || signal?.aborted) throw new AppError('cancelled');
       return restored.some(Boolean) ? load() : status;
     },
-    projects(signal?: AbortSignal) { return request(addresses.java + '/api/v1/academic/projects', z.array(z.string()), timeouts.java, signal, undefined, true); },
+    projects,
+    academicSessionStatus,
+    /** Explicit account action only. Reuse the device-bound login without disconnecting the existing session. */
+    reconnectAcademic() { return renew('ACADEMIC', automatic.ACADEMIC.stamp); },
     semesters(project?: string, signal?: AbortSignal) {
       const suffix = project ? '?' + new URLSearchParams({ bizTypeId: project }) : '';
       return request(addresses.java + '/api/v1/academic/semesters' + suffix, wire.semesters, timeouts.java, signal, undefined, true);
@@ -781,8 +819,7 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
         if (current !== owner || signal?.aborted) throw new AppError('cancelled');
         const connected = required === 'CPDAILY'
           ? await cpdailySessionStatus(signal).then(status => status.connected, () => false)
-          : await request(java + 'academic/projects', z.array(z.string()), timeouts.java, signal, undefined, true)
-            .then(() => true, () => false);
+          : await academicSessionStatus(signal).then(() => true, () => false);
         if (current !== owner || signal?.aborted) throw new AppError('cancelled');
         if (connected) {
           const readOnly = required === 'CPDAILY'

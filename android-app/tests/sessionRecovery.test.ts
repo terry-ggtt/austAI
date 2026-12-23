@@ -61,6 +61,23 @@ test('restored device can verify all three existing authorizations without login
   assert.equal(platformStatus('CONNECTED', { state: { type: 'ready' } }, false), 'NOT_BOUND');
 });
 
+test('older gateways can still verify through projects while an explicit permission denial is preserved', async () => {
+  for (const html of [true, false]) {
+    const requests: string[] = [];
+    const api = createApi(endpoints, async (url, init) => {
+      requests.push(String(url));
+      assert.equal(init?.method, 'GET');
+      if (String(url).endsWith('/projects')) return Response.json(['p']);
+      return html ? new Response('denied', { status: 403, headers: { 'content-type': 'text/html' } })
+        : Response.json({ code: 'SESSION_OWNER_MISMATCH' }, { status: 403 });
+    });
+    api.setSession('test');
+    if (html) assert.equal((await api.academicSessionStatus()).connected, true);
+    else await assert.rejects(api.academicSessionStatus(), { kind: 'forbidden' });
+    assert.equal(requests.length, html ? 2 : 1);
+  }
+});
+
 test('an expired authorization invalidates the visible status, without replaying the write', async () => {
   let sent = 0, changed = 0;
   const api = createApi(endpoints, async () => {

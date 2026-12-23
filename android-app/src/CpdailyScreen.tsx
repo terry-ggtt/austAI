@@ -19,10 +19,11 @@ import {
   CpdailyCcPickerModal,
   CpdailyTimePickerModal,
   openCpdailyApp,
+  openCpdailyCheckinApp,
   openCpdailyLeaveApp,
 } from './CpdailyWidgets';
 import { AppError } from './network';
-import { ccPersonLabel, chooseLeaveReason, expandLeaveReason, formatLeaveDuration, leaveApproverId,
+import { ccPersonLabel, checkinState, chooseLeaveReason, expandLeaveReason, formatLeaveDuration, leaveApproverId,
   leaveReasonShortcuts, leaveReportRule, leaveStatus, selectLeaveType } from './cpdailyPresentation';
 import { checkLeaveLocation, currentCpdailyLocation } from './cpdailyLocation';
 import { CpdailyAuthPanel } from './PlatformLogin';
@@ -42,18 +43,6 @@ const channels = {
   attendance: { title: '专用查寝', entry: '查寝' },
   dorm: { title: '宿管查寝', entry: '宿管查寝' },
 } satisfies Record<CpdailyChannel, { title: string; entry: string }>;
-
-function taskStatus(task: CpdailyTask) {
-  if (task.group === 'unSignedTasks') return '待签';
-  if (task.group === 'codeRcvdTasks') return '扫码任务';
-  switch (task.status) {
-    case '1': return '已签到';
-    case '2': return '未签到';
-    case '3': return '请假';
-    case '4': return '已登记离校';
-    default: return task.group === 'leaveTasks' ? '请假' : '状态待核实';
-  }
-}
 
 type Bind = { reconnect: () => void };
 type PageProps = { api: CampusApi } & Bind;
@@ -896,7 +885,7 @@ function Checkins({ api, reconnect, open }: PageProps & { open: (channel: Cpdail
       <LinkCard
         key={[task.id, task.instanceId, task.group, index].join('-')}
         title={task.name || '查寝任务'}
-        meta={[taskStatus(task), task.start && task.end ? `${task.start} ~ ${task.end}` : (task.start || task.end)].filter(Boolean).join(' · ')}
+        meta={[checkinState(task).label, task.start && task.end ? `${task.start} ~ ${task.end}` : (task.start || task.end)].filter(Boolean).join(' · ')}
         onPress={() => open(source, task)}
       />
     ));
@@ -980,12 +969,42 @@ function CheckinDetail({ api, channel, task, reconnect }: PageProps & { channel:
     (signal: AbortSignal) => api.cpdailyCheckinDetail(channel, task.id, task.instanceId, signal),
     [api, channel, task.id, task.instanceId],
   );
-  const detail = useCampusRead(hasIds, load);
+  const detail = useCampusRead(hasIds, load, false);
   const { busy, problem, setProblem, run } = useOperation();
   const [photoUrl, setPhotoUrl] = useState('');
   const [uploading, setUploading] = useState(false);
-  const [needNativeApp, setNeedNativeApp] = useState(false);
+  const [step, setStep] = useState<'ready' | 'reason' | 'official' | 'verify'>('ready');
+  const [reason, setReason] = useState('');
+  const showReason = step === 'reason' || !!reason;
+  const status = detail.state.type === 'ready' ? checkinState(task, detail.state.data.status) : undefined;
+  const official = step === 'official' || (detail.state.type === 'ready' && detail.state.data.extra);
   useRefreshOnReturn(detail.retry);
+
+  function submit() {
+    void run(async signal => {
+      const position = await currentCpdailyLocation(signal);
+      await api.cpdailySubmitCheckin(channel, task.id, task.instanceId, {
+        ...position, photoUrl, abnormalReason: reason.trim() || undefined,
+      }, signal);
+      if (signal.aborted) return;
+      setStep('verify');
+      detail.retry();
+    }, err => {
+      if (err instanceof AppError) {
+        if (err.kind === 'binding') reconnect();
+        if (err.code === 'CPDAILY_CHECKIN_REASON_REQUIRED') setStep('reason');
+        if (['CPDAILY_CHECKIN_REJECTED', 'CPDAILY_NATIVE_SIGN_REQUIRED', 'CPDAILY_SCHOOL_REJECTED', 'CPDAILY_USE_OFFICIAL'].includes(err.code ?? '')) {
+          setStep('official');
+          detail.retry();
+        }
+        if (err.code === 'CPDAILY_WRITE_UNKNOWN' || err.code === 'CPDAILY_CHECKIN_UNAVAILABLE') {
+          setStep('verify');
+          detail.retry();
+        }
+      }
+      return errorMessage(err);
+    });
+  }
 
   async function uploadSelfie() {
     try {
@@ -1012,17 +1031,15 @@ function CheckinDetail({ api, channel, task, reconnect }: PageProps & { channel:
     {!!task.start && <InfoRow label="开始时间" value={task.start} />}
     {!!task.end && <InfoRow label="截止时间" value={task.end} />}
     {hasIds && <Result resource={detail} reconnect={reconnect}>{data => {
-      const currentStatus = taskStatus({ ...task, group: data.status ? 'signedTasks' : task.group, status: data.status || task.status });
-      const isUnsigned = task.group === 'unSignedTasks' && data.status !== '1';
       return <>
-        <InfoRow label="当前状态" value={currentStatus} />
+        <InfoRow label="当前状态" value={status?.label ?? '状态待核实'} />
         {!!data.sender && <InfoRow label="发布人" value={data.sender} />}
         {!!data.description && <InfoRow label="任务说明" value={data.description} />}
         {data.places.length > 0 && <InfoRow label="签到围栏" value={data.places.join('、')} />}
         {data.photo && <InfoRow label="拍照要求" value={data.photoRequirements.join('；') || '任务要求上传现场照片'} />}
         {data.extra && <InfoRow label="附加问题" value="包含附加问卷题，请在今日校园 App 填写" />}
 
-        {isUnsigned && !data.extra && <>
+        {status?.pending && !data.extra && step !== 'verify' && <>
           {data.photo && (
             <View style={c.row}>
               <Button title={uploading ? '正在上传照片…' : photoUrl ? '重新拍照上传' : '拍照/上传查寝图片'}
@@ -1030,36 +1047,23 @@ function CheckinDetail({ api, channel, task, reconnect }: PageProps & { channel:
               {!!photoUrl && <StatusBadge text="照片已上传" />}
             </View>
           )}
-          <Button
-              title="确认提交查寝签到"
-              busy={busy}
-              disabled={busy || uploading || (data.photo && !photoUrl)}
-              onPress={() => Alert.alert('确认提交查寝签到？', '青途将读取本次手机实时位置并提交签到。', [
-                { text: '取消', style: 'cancel' },
-                {
-                  text: '确认签到',
-                  onPress: () => void run(async signal => {
-                    setNeedNativeApp(false);
-                    const position = await currentCpdailyLocation(signal);
-                    await api.cpdailySubmitCheckin(channel, task.id, task.instanceId, {
-                      ...position, photoUrl,
-                    }, signal);
-                    if (!signal.aborted) detail.retry();
-                  }, err => {
-                    if (err instanceof AppError && err.kind === 'binding') reconnect();
-                    if (err instanceof AppError && err.kind === 'selection') setNeedNativeApp(true);
-                    return errorMessage(err);
-                  }),
-                },
-              ])}
-          />
+          {showReason && <Field value={reason} onChangeText={setReason} maxLength={240} editable={!busy}
+            accessibilityLabel="签到范围外原因" placeholder="如仍在范围外，请填写真实原因" multiline />}
+          <Button title={step === 'ready' ? '确认提交查寝签到' : '重新定位并提交签到'}
+            quiet={official} busy={busy} disabled={busy || uploading || (data.photo && !photoUrl)}
+            onPress={() => Alert.alert('确认提交查寝签到？', reason.trim()
+              ? '将重新定位。若仍在签到范围外，将同时提交填写的原因。' : '青途将读取本次手机实时位置并提交签到。', [
+              { text: '取消', style: 'cancel' }, { text: '确认签到', onPress: submit },
+            ])} />
         </>}
       </>;
     }}</Result>}
-    {!!problem && <StatusBox title="查寝操作提示">{problem}</StatusBox>}
-    {needNativeApp && <Text style={styles.subtitle}>无法在青途完成时，可打开今日校园 App 核对任务。</Text>}
-    <Button title="打开今日校园 App 办理" quiet={!needNativeApp} onPress={() => void openCpdailyApp()} />
-    {hasIds && <Button title="刷新签到状态" quiet onPress={detail.retry} />}
+    {status?.pending && (problem || step === 'verify') && <StatusBox title="查寝操作提示">
+      {problem || '已收到提交回执，学校尚未更新签到状态，请稍后刷新。'}
+    </StatusBox>}
+    <Button title={'打开今日校园 · ' + channels[channel].entry} quiet={!official || !status?.pending}
+      disabled={busy || uploading} onPress={() => void openCpdailyCheckinApp(channel)} />
+    {hasIds && <Button title="刷新签到状态" quiet={step !== 'verify'} disabled={busy || uploading} onPress={detail.retry} />}
   </Panel>;
 }
 

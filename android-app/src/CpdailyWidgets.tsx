@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Alert, Modal, NativeModules, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { errorMessage, type CampusApi } from './api';
 import { c, Chip, Field, SegmentedTabs } from './campusUi';
-import type { CpdailyCcPerson } from './contracts';
+import type { CpdailyCcPerson, CpdailyChannel } from './contracts';
 import { ccPersonLabel } from './cpdailyPresentation';
 import { Button, colors, Icon, IconButton, StatusBox, styles } from './ui';
 export async function openCpdailyApp() {
@@ -14,13 +14,21 @@ export async function openCpdailyApp() {
   Alert.alert('无法打开今日校园 App', '请确认手机已安装今日校园，再从系统桌面打开。');
 }
 
-export async function openCpdailyLeaveApp() {
+async function openOfficialPage(open: () => Promise<boolean> | undefined) {
   try {
-    if (await NativeModules.AustCpdaily?.openLeave?.()) return;
+    if (await open()) return;
   } catch {
     // Older versions can still launch the official app through its launcher activity.
   }
   await openCpdailyApp();
+}
+
+export function openCpdailyLeaveApp() {
+  return openOfficialPage(() => NativeModules.AustCpdaily?.openLeave?.());
+}
+
+export function openCpdailyCheckinApp(channel: CpdailyChannel) {
+  return openOfficialPage(() => NativeModules.AustCpdaily?.openCheckin?.(channel));
 }
 
 export { TimePickerModal as CpdailyTimePickerModal } from './CalendarField';

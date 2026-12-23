@@ -108,6 +108,7 @@ export function BetaUpdatePrompt({ api, currentVersion, manualCheck }: {
         {metadata && <Text style={styles.subtitle}>
           {metadata.versionName} · {updateSize(metadata.size)}
         </Text>}
+        {!!metadata?.releaseNotes && <Text style={styles.subtitle}>{metadata.releaseNotes}</Text>}
         {loading && <Text style={styles.subtitle}>正在检查版本…</Text>}
         {!!message && <Text accessibilityLiveRegion="polite" style={styles.subtitle}>{message}</Text>}
         {metadata && !installer && <Text style={styles.subtitle}>当前安装包缺少 Android 更新组件。</Text>}

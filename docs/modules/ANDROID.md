@@ -19,7 +19,8 @@
 - 成绩页的累计、学期和单科学分由 [gradePresentation](../../android-app/src/gradePresentation.ts) 格式化，最多显示两位小数，保留 0 与缺失状态。窄屏和大字号下总览按行排列。显示格式不改变教务原始学分及绩点计算。
 - [TimetableScreen](../../android-app/src/TimetableScreen.tsx)、[timetableGrid](../../android-app/src/timetableGrid.ts) 及 [ManualCourse](../../android-app/src/ManualCourse.tsx)：周表固定在可用高度内，横向拖动切周，列表可上下滚动。七日课表对跨节次课程（如 `18:00–21:00` 覆盖第 9 节与第 10–11 节，或第 1–4 节覆盖上午两段）填充全部重叠节次行；手动加课采用分区表单、星期胶囊、12 节次及半天/全天预设下拉弹窗、周次步进与每周/单双周切换。
 - [ActivitiesScreen](../../android-app/src/ActivitiesScreen.tsx) 与 [activityPresentation.ts](../../android-app/src/activityPresentation.ts)：活动列表保留校区、活动状态筛选和学时标签。详情用两行显示活动时段和报名时段。[enrollment.ts](../../android-app/src/enrollment.ts) 在本人报名列表中匹配活动 ID 后读取参与详情。完整列表中缺席才显示未报名，缺页或请求失败时等待核实。报名与取消申请共用一个操作位，二者继续使用明确确认。`ACKNOWLEDGED` 表示平台受理，重新查到本人报名记录后才出现取消入口。我的报名将可折叠的成绩单和报名记录分别显示。
-- [AccountScreen](../../android-app/src/AccountScreen.tsx) 分别用教务项目列表、二课本人资料和今日校园会话接口核验授权。网络错误显示待核验。[connectivity](../../android-app/src/connectivity.ts) 通过 expo-network 监听联网，恢复应用身份并重试失败的只读请求。24 小时限制只决定是否可显示离线缓存。断开单个平台只清理相关授权。[MemoryPanel](../../android-app/src/MemoryPanel.tsx) 负责本人记忆查看、修改和清除，写操作显式触发。
+- [AccountScreen](../../android-app/src/AccountScreen.tsx) 分别用教务会话、二课本人资料和今日校园会话接口核验授权。旧网关尚未支持教务会话读取时沿用项目列表。网络错误显示待核验，教务可直接重新授权或用已保存的本机密码重连。[connectivity](../../android-app/src/connectivity.ts) 通过 expo-network 监听联网，恢复应用身份并重试失败的只读请求。24 小时限制只决定是否可显示离线缓存。断开单个平台只清理相关授权。[MemoryPanel](../../android-app/src/MemoryPanel.tsx) 负责本人记忆查看、修改和清除，写操作显式触发。
+- [查寝](../../android-app/src/CpdailyScreen.tsx) 在范围外提示补充原因，重新确认时重新定位。校方拒绝时可按任务通道打开今日校园，无法直达时回落至官方应用首页。回到青途后只刷新任务详情，按校方状态显示结果。
 - [BetaUpdatePrompt](../../android-app/src/BetaUpdatePrompt.tsx) 显示原生下载器报告的已写入字节数和总大小。下载完成后切换到校验状态，校验通过后交给 Android 安装界面。
 - [NoticesScreen](../../android-app/src/NoticesScreen.tsx)/[DetailScreen](../../android-app/src/DetailScreen.tsx)展示公告及原文；[CampusBrowse](../../android-app/src/CampusBrowse.tsx)涵盖教室/服务/培养方案。
 
