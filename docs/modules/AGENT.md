@@ -75,3 +75,8 @@ V1.3 的课程生命周期、二课筛选、授权交互和验证见 [交付与�
 - 在 `ai-service` 运行 `.venv/Scripts/python.exe -m pytest -q tests/test_student_dialogues.py` 复查。用例经真实 FastAPI 路由运行，固定上海日期并为每天分配不同的合成教室。确定性路径如果额外调用模型或出现非预期校园请求，测试会失败。在线模型探索与这些离线断言分开记录。
 
 最近一次有效课表的可见课次保存在当前会话的 DISPLAYED_COURSES，按展示顺序供请假或同一时段找空教室使用。Java 按本人课次 ID 回读后再比对卡片，时间变动或核验失败时不沿用。多课请假可按序号补选，仍需在正式表单核对确认。空教室追问复用未修改的筛选条件，「没课才找」在换日期后重新检查课表。
+
+
+## 2026-12-27: bounded session context and verified timetable availability
+
+Session hints are unverified user text, scoped to the authenticated chat and existing TTL; model views are disposable and bounded. Verified entity references and write confirmation remain separate. The new availability path ranks only computed gaps from a verified READY timetable; missing or stale data cannot justify a free-time claim. Model suggestions are constrained to candidate indices and fall back to the verified result without another campus read. See [memory](../QINGTU_MEMORY_AB.md), [phrase recall](../QINGTU_PHRASE_AB.md), [routing](../QINGTU_ROUTING_AB.md), and [historical live paired measurements](../Qingtu-live-20261227-163428-223248.md). All historical measurements were performed before integrating onto Beta 26; not a deployment claim.

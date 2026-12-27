@@ -7,6 +7,7 @@ from math import ceil
 from time import monotonic, time
 from uuid import uuid4
 
+from app.agent.session_hints import excerpt, model_context, update as update_hints
 from app.agent.clarification import PENDING_CHOICE, PendingClarification
 from app.schemas import ChatResponse, LeaveDraftAction
 
@@ -263,8 +264,9 @@ class Conversations:
             answer = ("已返回校园查询结果。" if result.tool_status != "SYNC_STALE"
                       and any(card.kind in {"COURSE", "ACTIVITY", "PLAN"} for card in result.campus_cards)
                       else result.answer[:800])
+            update_hints(groups, question)
             rows = [*groups.get("HISTORY", []), {"user": question[:800], "assistant": answer}]
-            overflow = [{"user": row["user"][:160], "assistant": row["assistant"][:160]}
+            overflow = [{"user": excerpt(row["user"]), "assistant": excerpt(row["assistant"])}
                         for row in rows[:-RECENT_TURNS]]
             if overflow:
                 groups["COMPRESSED_HISTORY"] = [*groups.get("COMPRESSED_HISTORY", []), *overflow][-COMPACT_TURNS:]

@@ -14,7 +14,7 @@ from langgraph.runtime import Runtime
 from pydantic import BaseModel, ValidationError
 
 from app.tools.competition_directory import competition_action
-from app.agent import academic_reads, campus_domains as domains
+from app.agent import academic_dates, academic_reads, availability, campus_domains as domains
 from app.agent.fast_routes import CourseSelector, course_ordinal, schedule_call, schedule_selection, standalone_chat
 from app.agent.activity_intents import activity_topic, classify_activity, subject
 from app.agent.activity_results import activity_campus, activity_card, recommendation_result
@@ -117,6 +117,8 @@ def direct_read(question: str, references: dict, today: date) -> tuple[Intent, s
         if len(kinds) != 1:
             return None
         kind = kinds[0]
+    if kind == "COURSE" and academic_dates.SPAN.search(question):
+        return None
     rows = references.get(kind, [])
     if match:
         index = chinese_number(match[1]) - 1
@@ -190,6 +192,8 @@ class State(TypedDict, total=False):
     evidence: list[ChatResponse]
     intent_result: IntentResult
     fast_schedule: bool
+    availability: dict
+    windows: list[dict]
     course_selector: CourseSelector
     preferences: list[str]
     reply_preferences: list[str]
@@ -451,6 +455,8 @@ async def execute_domain(name: str, args: domains.Arguments, state: State, conte
     campus = context.campus
     cards = []
     if name == "get_course_detail":
+        if academic_dates.SPAN.search(state["request"].question):
+            return reply(state, "请按新日期查询课表，例如「明天第一节课在哪」。", outcome="CLARIFY")
         occurrence = await campus.read(f"academic/timetable/{args.course_id}", Occurrence)
         if str(occurrence.id) != args.course_id:
             raise ToolError("UNVERIFIED_TOOL_RESPONSE")
@@ -607,7 +613,8 @@ async def execute_domain(name: str, args: domains.Arguments, state: State, conte
                  outcome="MATCHES" if cards else "LIMITED_NO_MATCH", composition="DATA_ONLY")
 
 
-async def execute(name: str, args: Empty, state: State, context: Context) -> ChatResponse:
+async def execute(name: str, args: Empty, state: State, context: Context, *,
+                  windows: list[dict] | None = None) -> ChatResponse:
     """Run one allowlisted, identity-bound operation; Java results, not the model, supply every card."""
     name = canonical_name(name)
     campus = context.campus
@@ -722,7 +729,7 @@ async def execute(name: str, args: Empty, state: State, context: Context) -> Cha
         if isinstance(args, Dates):
             first, last = args.start, args.end or args.start
             period, from_time, to_time = args.period, args.from_time, args.to_time
-        if name in {"get_today_courses", "get_courses_by_date"} and not state.get("fast_schedule"):
+        if name in {"get_today_courses", "get_courses_by_date"} and not state.get("fast_schedule") and not state.get("availability"):
             question = state["request"].question
             clauses = re.split(r"[,，；;。]|顺便|同时|以及", question)
             focused = next((part for part in clauses if re.search(r"课程|课表|有课|什么课|哪些课", part)), question)
@@ -770,6 +777,17 @@ async def execute(name: str, args: Empty, state: State, context: Context) -> Cha
                  else f"在查询日期和时段查到 {len(cards)} 个课次。")
         if data.status == "SYNC_STALE":
             label = "该日期课表未完整同步或较旧，不能据此确认无课。"
+        elif data.status == "NO_DATA" and state.get("availability"):
+            label = "该时段暂无可用的课表数据，暂时无法确认是否有课。"
+        elif goal := state.get("availability"):
+            if windows is None or first != last or data.status != "READY":
+                raise ToolError("UNVERIFIED_TOOL_RESPONSE")
+            start, end = bounds(first, period)
+            if from_time:
+                start = datetime.combine(first, from_time, SHANGHAI)
+                end = datetime.combine(first, to_time, SHANGHAI)
+            windows.extend(availability.gaps(data.courses, start, end, now, goal["minutes"]))
+            label = availability.render(first, windows, goal["minutes"])
         elif not cards:
             if subject:
                 label = f"已同步的查询范围内没有找到「{subject}」的课次。"
@@ -796,6 +814,8 @@ async def execute(name: str, args: Empty, state: State, context: Context) -> Cha
             label = f"{prefix}是{first_card.title}，{first_card.when}{location}。"
             if subject and "只告诉我时间地点" in state["request"].question:
                 label = "、".join(f"{card.when}，{card.location or '地点待确认'}" for card in cards[:8])
+            if not first_card.location and re.search(r"哪[里儿]?上|在哪|地点", state["request"].question) and "地点待确认" not in label:
+                label += "学校课表未提供该课次的地点，暂时无法确认。"
             if len(cards) > 8:
                 label += "下方仅展示前 8 个课次。"
         return reply(state, label, campus_cards=cards[:8], results_truncated=len(cards) > 8,
@@ -956,6 +976,8 @@ FAILURES = {
 
 async def tools(state: State, runtime: Runtime[Context]) -> dict:
     """Execute independent calls concurrently; retain successful cards if another call fails."""
+    windows = []
+
     async def run(name, argument):
         """Execute name with its validated argument and map failure to a safe partial-result message."""
         started = perf_counter()
@@ -963,7 +985,7 @@ async def tools(state: State, runtime: Runtime[Context]) -> dict:
         effect = "write" if spec.writes else "read"
         try:
             async with asyncio.timeout(spec.timeout_seconds):
-                result = spec.result_schema.model_validate(await execute(name, argument, state, runtime.context))
+                result = spec.result_schema.model_validate(await execute(name, argument, state, runtime.context, windows=windows))
                 if result.outcome in {"MATCHES", "NO_MATCH", "LIMITED_NO_MATCH"}:
                     domains_by_tool = {
                         "get_course_detail": ("COURSE", "DETAIL"), "get_today_courses": ("COURSE", "LIST"),
@@ -1006,7 +1028,7 @@ async def tools(state: State, runtime: Runtime[Context]) -> dict:
                error_code="MODEL_OUTPUT_REJECTED", outcome="ERROR")}
     results = await asyncio.gather(*(run(name, args) for name, args in plan))
     if len(results) == 1:
-        return {"result": results[0], "evidence": results}
+        return {"result": results[0], "evidence": results, "windows": windows}
     notice = next((item for item in results if item.coverage.status != "NOT_CHECKED" or item.notices), None)
     notices = list({row.id: row for item in results for row in item.notices}.values())
     citations = list({row.notice_id: row for item in results for row in item.citations}.values())
@@ -1030,6 +1052,8 @@ async def tools(state: State, runtime: Runtime[Context]) -> dict:
 def after_tools(state: State) -> str:
     """Avoid a generation step and checkpoint for results that are already final."""
     result = state["result"]
+    if state.get("availability"):
+        return "compose" if state.get("windows") and result.tool_status == "READY" and not result.error_code else END
     if (state.get("fast_schedule") or len(state["calls"]) == 1 and state["calls"][0][0] == "find_classrooms_if_no_courses"
             or result.outcome in {"ACTION", "CHAT", "CLARIFY", "ERROR"}
             or result.activity_queries or result.authorization_required or result.public_sources or result.tool_status == "CONFIRM_IN_APP"
@@ -1048,6 +1072,14 @@ async def compose(state: State, runtime: Runtime[Context]) -> dict:
         Updated response with model prose, or verified data and an explicit model status.
     """
     result = state["result"]
+    if goal := state.get("availability"):
+        index = await availability.choose(runtime.context.model, state["request_id"],
+                                          state["request"].question, state["windows"])
+        if index is None:
+            warning = Warning(code="COMPOSITION_UNAVAILABLE", message="未生成个性化建议，已保留核验过的课表空档。")
+            return {"result": result.model_copy(update={"warnings": [*result.warnings, warning]})}
+        answer = availability.render(result.course_window[0], state["windows"], goal["minutes"], index)
+        return {"result": result.model_copy(update={"answer": answer, "composition": "MODEL"})}
     if runtime.context.model is None:
         return {}
     classroom = [item.answer for item in state["evidence"] if item.classroom_query]
@@ -1124,11 +1156,28 @@ async def _run_course_workflow(state: State, runtime: Runtime[Context], prior: d
     )}
 
 
+def availability_read(state: State, now: datetime, mode: str, intent: IntentResult | None = None) -> dict:
+    """Allow a single calendar read. Never trust dates or duration supplied by the classifier."""
+    question = state["request"].question
+    intent = intent or IntentResult(intent=Intent.schedule_query, confidence=1, filters={"goal": "availability"})
+    try:
+        args, minutes = availability.plan(question, now)
+    except ValueError:
+        return {"intent_result": intent, "result": reply(
+            state, "请给出一天和想看的时段，例如明天下午或周五 14:00 到 16:00。需要连续多久也可以一起说。",
+            outcome="CLARIFY", composition="DATA_ONLY")}
+    return {"intent_result": intent, "availability": {"mode": mode, "minutes": minutes},
+            "calls": validate_plan([("get_courses_by_date", args)])}
+
+
 async def recognize_intent(state: State, runtime: Runtime[Context]) -> dict:
     """Classify state request before planning using runtime's budgeted model; return typed intent or safe failure."""
     question = state['request'].question
     if SECRET.search(question) or re.search(r'(?:密码|token|api.?key)\s*[:：=]\s*\S+', question, re.I):
         return {'result': reply(state, '请勿在对话中发送密码或密钥；平台授权请使用「我的」。', outcome='CLARIFY')}
+    if availability.denied(question):
+        return {"result": reply(state, "没有查询你的课表。你希望按哪些已知安排来判断？",
+                                outcome="CLARIFY", composition="DATA_ONLY")}
     if state["request"].draft_time:
         prior = state.get("references", {}).get("COURSE_TASK")
         patch = state["request"].draft_time
@@ -1202,6 +1251,8 @@ async def recognize_intent(state: State, runtime: Runtime[Context]) -> dict:
                                 outcome="CHAT", composition="DATA_ONLY")}
     if image is None and (operation := course_operations.recognize_course_operation(question, prior)):
         return {"intent_result": operation, "course_workflow_kind": operation.intent}
+    if image is None and availability.explicit(question):
+        return availability_read(state, runtime.context.clock(), "hybrid")
     if image is None and (direct_room_query(question) or continued_room(question, state.get("references", {}))):
         return {"intent_result": IntentResult(intent=Intent.classroom_query, confidence=1)}
     name_edit = course_workflow.COURSE_NAME.fullmatch(question)
@@ -1319,6 +1370,11 @@ async def recognize_intent(state: State, runtime: Runtime[Context]) -> dict:
                           IntentResult(intent=Intent.multi_intent, confidence=1, tasks=tasks))
         if intent.clarification_required:
             return {'intent_result': intent, 'result': clarify_intent(state, intent)}
+        if (intent.intent == Intent.schedule_query and intent.filters.get("goal") == "availability"
+                and availability.single_task(question) and not intent.tasks
+                and not intent.requires_confirmation
+                and set(intent.required_tools) <= {"get_today_courses", "get_courses_by_date"}):
+            return availability_read(state, runtime.context.clock(), "agent", intent)
         if intent.intent in {Intent.course_confirm_create, Intent.course_draft_cancel}:
             if intent.intent == Intent.course_draft_cancel and prior and prior.get("active") and "草稿" in question:
                 return {"intent_result": intent, "course_workflow_kind": intent.intent}

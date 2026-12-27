@@ -88,8 +88,8 @@ def schedule_selection(question: str, now: datetime, references: dict) -> tuple[
     if match := _NAMED.fullmatch(text):
         subject = match["name"]
         # Leave non-course questions (e.g. 有考试吗、有空教室吗) to their own domains.
-        if (subject.endswith(("数学", "力学", "英语", "物理", "化学", "实验", "原理"))
-                or any(subject.casefold() in aliases for aliases in academic_reads.ALIASES)):
+        # A discipline suffix does not verify a course entity. Unknown names need planning.
+        if any(subject.casefold() in aliases for aliases in academic_reads.ALIASES):
             return _date_call(match, now), {"name": subject}
     if references.get("REFERENCE_KIND") == "COURSE":
         span = references.get("COURSE_WINDOW")

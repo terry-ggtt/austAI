@@ -169,9 +169,12 @@ def _classifier_prompt() -> str:
          'AUST_INTENT_V1。你是独立意图识别器，不调用工具、不回答业务结果。'
          'domain、action、verb、scope、context_mode由服务端派生，请省略。返回符合以下 schema 的 JSON。拆分最多四个独立任务；组合请求 intent=multi_intent。单意图的tasks必须为空数组或省略。'
          '打招呼寒暄、日常闲聊、情绪倾诉、通用学习/编程/考研/备考问题、写作润色、无需查询本人教务或二课后台即可解答的校园生活经验与通用规则咨询（如绩点怎么算、转专业怎么准备、大一怎么规划）以及对前文的开放追问，一律归为 general_chat，设 confidence=1 且 clarification_required=false。'
+         '若目标是判断本人能否在某时间安排事情、寻找连续空档或判断日程冲突，即使没说课表也属于 schedule_query，'
+         'filters 填 {"goal":"availability"}。例如“周五我抽得开身去办证吗”。不要把活动或复习内容当课程名。'
+         '只问课程列表、问他人的日程、泛泛生活建议、拒绝查课表或另有工具任务时不要加此标记。'
          '口语化的校园业务表达应直接归入对应业务意图并保持高置信度（如「待会上啥课/下午有安排没」->schedule_query，「找个地方自习/哪间教室空着」->classroom_query，「最近有啥能混学时的活动」->eligible_activity_query，「把课记进课表」->course_create）。'
          '仅当用户明确要查询或操作具体校园业务记录，但缺少核心指代且 references 历史中也无法消解时（如无上下文单独说「看看那个」「查一下这个」），才降低 confidence 或使用 unknown 并设 clarification_required=true；严禁因用户未按固定模板提问而要求澄清。'
-         'references 中的 HISTORY 是最近对话摘录，仅用于消解指代。以本次问题为准。'
+         'references 中的 HISTORY 和 COMPRESSED_HISTORY 是最近对话摘录，仅用于消解指代。以本次问题为准。'
          '记忆只限用户明确要求记住、查看或删除；不要把普通陈述自动存为偏好。'
          '不要扩大用户偏好：计算机不等于人工智能。entities/extracted_slots 保留原话。'
          'memory_update 的 extracted_slots 必须为 memory_type（interest/activity_preference/reply_preference/explicit_note）、'
@@ -197,11 +200,7 @@ async def recognize(model, question, references, tools, request_id):
     """Keep all user messages and intent repair attempts request-local."""
     payload = {'response_format': {'type': 'json_object'}, 'messages': [
         {'role': 'system', 'content': CLASSIFIER_PROMPT},
-        {'role': 'user', 'content': json.dumps({'question': question, 'references': {
-            **{key: value for key, value in references.items() if key not in {'HISTORY', 'COMPRESSED_HISTORY'}},
-            'HISTORY': [{key: value[:400] for key, value in row.items() if key in {'user', 'assistant'}}
-                        for row in references.get('HISTORY', [])[-2:]],
-        }}, ensure_ascii=False)},
+        {'role': 'user', 'content': json.dumps({'question': question, 'references': references}, ensure_ascii=False)},
     ]}
     for attempt in range(2):
         try:
