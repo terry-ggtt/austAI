@@ -9,6 +9,7 @@ import { examStatus, type Exam } from './examPresentation';
 import { courseAccent, swipeWeek, timetableLayout, timetableRows } from './timetableGrid';
 import { useMotionDisabled } from './motion';
 import type { TimetableCache } from './timetableCache';
+import { SYNC_POLL_MS, syncInProgress, syncMessage } from './timetableSync';
 
 /**
  * @param props Displayed Monday, actual course occurrences and detail opener.
@@ -167,7 +168,7 @@ export function TimetableScreen({ api, signed, active, authorize, ask, open, cha
   const live = sync.state.type === 'ready' ? sync.state.data : lastSnapshot;
   const snapshot = live ?? (cached?.owner === owner ? cached?.sync : undefined);
   const term = snapshot?.term;
-  const inProgress = live?.status === 'WAITING' || live?.status === 'RUNNING';
+  const inProgress = syncInProgress(live?.status);
   const semester = term?.id;
   const revision = [semester, snapshot?.lastSyncedAt, refreshVersion].join(':');
   type WeekData = Awaited<ReturnType<CampusApi['timetable']>>;
@@ -229,7 +230,7 @@ export function TimetableScreen({ api, signed, active, authorize, ask, open, cha
 
   useEffect(() => {
     if (!active || !inProgress) return;
-    const timer = setTimeout(retryStatus, 1700);
+    const timer = setTimeout(retryStatus, SYNC_POLL_MS);
     return () => clearTimeout(timer);
   }, [active, inProgress, retryStatus, snapshot]);
 
@@ -356,20 +357,6 @@ export function TimetableScreen({ api, signed, active, authorize, ask, open, cha
       </>}
     </>}
   </View>;
-}
-
-/** Translates confirmed sync codes without relaying raw school messages. */
-export function syncMessage(code: string) {
-  if (code === 'WAITING') return '等待同步';
-  if (code === 'RUNNING') return '正在同步';
-  if (code === 'SUCCESS') return '已同步';
-  if (code === 'NOT_SYNCED') return '尚未同步';
-  if (code === 'WEEKLY_RESYNC_REQUIRED') return '旧课表不完整，请同步课表';
-  if (code === 'ACADEMIC_CALENDAR_UNAVAILABLE') return '同步失败：当前学期校历尚未配置。';
-  if (['SEMESTER_SELECTION_REQUIRED', 'PROJECT_SELECTION_REQUIRED'].includes(code)) return '教务返回多个项目或未确认当前学期，请联系管理员。';
-  if (['SCHOOL_SESSION_REJECTED', 'SCHOOL_REAUTHENTICATION_REQUIRED'].includes(code)) return '教务授权已过期，请重新连接。';
-  if (code === 'SCHOOL_TIMEOUT') return '教务平台响应超时，请重试。';
-  return '同步未完成。请检查教务连接，成功同步前继续显示已有快照。';
 }
 
 /** Opens from an existing occurrence or looks up an ID received from navigation. */

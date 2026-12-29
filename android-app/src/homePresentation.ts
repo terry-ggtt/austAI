@@ -4,10 +4,14 @@ import type { Activity, CourseOccurrence, timetable } from './contracts';
 
 /** Select the requested Shanghai day from the current semester window, in chronological order. */
 export function coursesForDay(window: z.infer<typeof timetable>, day: string) {
-  if (window.status === 'SYNC_STALE') return { state: 'stale' } as const;
   const rows = window.courses.filter(({ course }) => course.date === day
     && (!window.semesterId || course.semesterId === window.semesterId));
   rows.sort((a, b) => a.course.startTime.localeCompare(b.course.startTime) || a.id - b.id);
+  if (window.status === 'SYNC_STALE') {
+    // A verified snapshot may have aged out. It can preview known classes, never prove an empty day.
+    return window.semesterId && window.lastSyncedAt && rows.length
+      ? { state: 'previous', rows } as const : { state: 'stale' } as const;
+  }
   return { state: 'ready', rows } as const;
 }
 

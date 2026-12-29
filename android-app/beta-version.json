@@ -1,1 +1,1 @@
-{"versionName":"2.1.0-beta.26","versionCode":29,"releaseNotes":"修复了一些已知的bug"}
+{"versionName":"2.1.0-beta.27","versionCode":30,"releaseNotes":"首页课表过期后会自动同步，更新期间可查看上次的课程安排。如果同步失败，可以直接在首页重试。"}

@@ -7,6 +7,7 @@
 - [App.tsx](../../android-app/App.tsx)：initialize选择连接模式；CampusShell拥有五个Tab、详情栈及私有视图生命周期，authChange更新应用会话并失效旧视图。
 - [api.ts](../../android-app/src/api.ts)：createApi集中Java/Agent请求、会话头、错误转换与超时；[contracts.ts](../../android-app/src/contracts.ts)做Zod校验；[network.ts](../../android-app/src/network.ts)决定直连/网关地址。
 - [HomeScreen](../../android-app/src/HomeScreen.tsx)读取当前学期当天课表、二课活动广场和公开公告。[homePresentation](../../android-app/src/homePresentation.ts)负责展示映射，[HomeAiAssistant](../../android-app/src/HomeAiAssistant.tsx)在首页内容区悬浮并打开现有 AI 聊天页。
+- 首页遇到过期窗口或学期尚未就绪时，由 [timetableSync](../../android-app/src/timetableSync.ts) 跟踪已有任务，必要时核验教务会话并同步本学期。自动发起间隔至少 15 分钟，同一会话内可在首页手动重试。完成后回读当天，只有核验过的结果写入今日缓存。过期课次可标记为上次课表，过期空结果不能判为无课。
 - [ChatScreen](../../android-app/src/ChatScreen.tsx) 把图片准备为不超过 3 MiB 的 JPEG，并保留原图预览。加课草稿按组使用 [CourseClarifyModal](../../android-app/src/CourseClarifyModal.tsx) 的结构化字段，精确补时间时携带草稿修订号与稳定组 ID。请假聊天卡只展示摘要和打开/取消草稿，实际字段、学校预检及确认集中于 [CpdailyScreen](../../android-app/src/CpdailyScreen.tsx)。
 - [CourseBatchCard](../../android-app/src/CourseBatchCard.tsx) 按组分行显示星期、节次、时间、周次、地点、教师和实际日期，并标出待补字段与冲突。点击待补提示或「选择节次/时间」「弹出修改」可唤起 [CourseClarifyModal](../../android-app/src/CourseClarifyModal.tsx) 底部弹窗按组选择节次预设、周次单双周或课程信息。确认调用 Java 后回读本学期课表，核验课次和来源并定位到首课周。聊天附件使用 Expo ImagePicker 和原生上传进度。
 - [ChatScreen](../../android-app/src/ChatScreen.tsx) 在收到澄清响应或加课缺项时自动弹出 [CourseClarifyModal](../../android-app/src/CourseClarifyModal.tsx) 底部面板：候选卡右侧采用无对勾「选择 ›」胶囊避免已选中误解，底部内置可直接编辑并手动点击「发送」的内联输入框（不会因点击切换而自动发消息），节次预设与钟点胶囊改为选中/填入后由用户点击确认发送。关闭面板后保留输入框上方的「弹出选项面板」按钮与快捷回复项。

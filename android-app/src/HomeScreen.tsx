@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Image, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, AppState, Image, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { MotionPressable, MotionSurface } from './motion';
 import type { CampusApi } from './api';
 import { campusDay, ReadError, sourceTime } from './campusUi';
@@ -15,6 +15,10 @@ import type { RetainedReadCache } from './retainedReadCache';
 import { useSnapshot } from './useSnapshot';
 import type { AcademicCache } from './academicCache';
 import { timetable } from './contracts';
+import { createTodayReader, type DayWindow } from './timetableSync';
+
+// Earlier app versions could persist SYNC_STALE as a successful daily snapshot.
+const verifiedDay = timetable.refine(value => value.status !== 'SYNC_STALE');
 
 type Props = {
   cache?: AcademicCache; restoring?: boolean; cachedExams?: boolean;
@@ -38,11 +42,17 @@ function formatHeaderDate(day: string) {
 /** Read the current timetable, activity page and public notices through their existing campus APIs. */
 export function HomeScreen({ cache, restoring, cachedExams, api, keyboard, campusScope, activityRevision, activityCache, refreshVersion, active, signed, ask, list, open, schedule, second, rooms, account, services, plan, leave, checkin, courseDetail, activityDetail, officialExams, manualExams, openExams, refreshExams }: Props) {
   const [now, setNow] = useState(Date.now);
+  const [foreground, setForeground] = useState(() => !AppState.currentState || AppState.currentState === 'active');
   useEffect(() => {
     if (!active) return;
     setNow(Date.now());
+    setForeground(!AppState.currentState || AppState.currentState === 'active');
+    const listener = AppState.addEventListener('change', state => {
+      if (state === 'active') setNow(Date.now());
+      setForeground(state === 'active');
+    });
     const timer = setInterval(() => setNow(Date.now()), 30000);
-    return () => clearInterval(timer);
+    return () => { clearInterval(timer); listener.remove(); };
   }, [active]);
   const day = campusDay(new Date(now));
   const [docked, setDocked] = useState(false);
@@ -67,19 +77,43 @@ export function HomeScreen({ cache, restoring, cachedExams, api, keyboard, campu
   const { width, fontScale } = useWindowDimensions();
   const readNotices = useCallback((signal: AbortSignal) => api.notices({ collegeId: null, keyword: '' }, 0, 3, signal), [api]);
   const notices = useRetainedRead(active, 'home-notices', readNotices, ACTIVITY_REFRESH, api);
-  const readCourses = useCallback((signal: AbortSignal) => api.timetable(day, day, undefined, signal), [api, day]);
-  const today = useSnapshot(cache, 'today-' + day, timetable,
-    useRetainedRead(active && signed, `${day}:${refreshVersion ?? 0}`, readCourses, ACTIVITY_REFRESH, campusScope));
+  const readToday = useMemo(() => createTodayReader(api), [api, campusScope]);
+  const query = useMemo(() => ({ readToday, day, refreshVersion }), [readToday, day, refreshVersion]);
+  const [pending, setPending] = useState<{ query: typeof query; previous?: DayWindow }>();
+  const readCourses = useCallback(async (signal: AbortSignal, manual: boolean) => {
+    const result = await query.readToday(query.day, signal, manual, previous => setPending({ query, previous }));
+    if (!signal.aborted) setPending(undefined);
+    return result;
+  }, [query]);
+  const live = useRetainedRead(active && foreground && signed, `${day}:${refreshVersion ?? 0}`, readCourses, ACTIVITY_REFRESH, campusScope);
+  const today = useSnapshot(cache, 'today-' + day, verifiedDay, live);
+  const denied = live.state.type === 'error' && ['authentication', 'expired', 'binding', 'forbidden'].includes(live.state.kind ?? '');
+  useEffect(() => {
+    if (pending && (denied || pending.query !== query)) setPending(undefined);
+  }, [denied, pending, query]);
+  const recovery = !denied && pending?.query === query ? pending : undefined;
+  const syncError = live.state.type === 'error' ? live.state.message : live.refreshError;
   const readActivities = useCallback((signal: AbortSignal) =>
     api.browseActivities({ ...emptyActivityFilters, page: 1, category: '', status: 'ELIGIBLE' }, signal), [api]);
   const secondFeed = useRetainedRead(active && signed, activityBrowseKey(activityRevision, 'ELIGIBLE', 1, emptyActivityFilters),
     readActivities, ACTIVITY_REFRESH, campusScope, activityCache);
-  const courses = useMemo(() => today.state.type === 'ready' ? coursesForDay(today.state.data, day) : null, [today.state, day]);
+  const saved = today.state.type === 'ready' ? today.state.data : undefined;
+  const courses = useMemo(() => {
+    if (!recovery) return saved ? coursesForDay(saved, day) : null;
+    const previous = recovery.previous;
+    const preview = previous && coursesForDay(previous, day);
+    if (preview?.state === 'previous') return preview;
+    if (saved && (!previous?.semesterId || previous.semesterId === saved.semesterId)) {
+      const cached = coursesForDay(saved, day);
+      if (cached.state === 'ready' && cached.rows.length) return { state: 'previous', rows: cached.rows } as const;
+    }
+    return { state: 'stale' } as const;
+  }, [saved, recovery, day]);
   const [expandedDay, setExpandedDay] = useState<string>();
   const expanded = expandedDay === day;
   const upcoming = signed ? upcomingExams(officialExams ?? [], manualExams, now) : [];
 
-  const rows = courses?.state === 'ready' ? courses.rows : [];
+  const rows = courses?.rows ?? [];
   const preview = agendaPreview(rows, now);
   const canCollapse = rows.length > preview.visible.length;
   const subjects = new Set(rows.map(({course}) => course.courseName)).size;
@@ -109,7 +143,7 @@ export function HomeScreen({ cache, restoring, cachedExams, api, keyboard, campu
     <ScrollView style={s.scrollViewport} contentContainerStyle={s.feed} showsVerticalScrollIndicator={false} testID="home-screen"
       onScrollBeginDrag={scrollActivity} onScrollEndDrag={scrollActivity}
       onMomentumScrollBegin={scrollActivity} onMomentumScrollEnd={scrollActivity}
-      refreshControl={<RefreshControl refreshing={notices.refreshing || today.refreshing || secondFeed.refreshing}
+      refreshControl={<RefreshControl refreshing={notices.refreshing || (!recovery && today.refreshing) || secondFeed.refreshing}
         onRefresh={() => { notices.retry(); today.retry(); secondFeed.retry(); if (signed) refreshExams(); }} colors={[colors.forest]} />}>
 
       {/* Minimalist Editorial Top Header */}
@@ -123,7 +157,7 @@ export function HomeScreen({ cache, restoring, cachedExams, api, keyboard, campu
         <IconButton name="person-outline" label={signed ? '我的账号' : '登录'} onPress={account} testID="home-account" />
       </View>
 
-      {((!today.cached && today.refreshError) || secondFeed.refreshError || notices.refreshError) && <Text style={styles.subtitle}
+      {((!recovery && !today.cached && today.refreshError) || secondFeed.refreshError || notices.refreshError) && <Text style={styles.subtitle}
         accessibilityLiveRegion="polite">部分内容刷新失败，保留上次结果。下拉可重试。</Text>}
       {/* Today's Agenda Section */}
       <MotionSurface active={active} style={s.section} testID="home-today">
@@ -135,14 +169,19 @@ export function HomeScreen({ cache, restoring, cachedExams, api, keyboard, campu
           </View>
           <SectionAction label="完整课表" open={schedule} />
         </View>
-        {(today.cached || cachedExams) && <Text style={styles.subtitle}>部分课程或考试来自本机缓存</Text>}
+        {((!recovery && today.cached) || cachedExams) && <Text style={styles.subtitle}>部分课程或考试来自本机缓存</Text>}
+        {signed && courses?.state === 'previous' && <View style={s.sectionHeading} accessibilityLiveRegion="polite">
+          <Text style={styles.subtitle}>{today.refreshing ? '正在同步，先显示上次课表' : '暂未更新，显示上次课表'}</Text>
+          {!today.refreshing && <SectionAction label="重试" open={today.retry} />}
+        </View>}
         {restoring ? <HomeState title="正在恢复登录" busy /> : !signed ? <HomeState icon="calendar-outline" title="登录后查看今日课程"
           detail="连接教务账号，自动同步本学期课表。" onPress={account} action="前往登录" />
-          : today.state.type === 'loading' ? <HomeState title="正在读取今日课程" busy />
-          : today.state.type === 'error' ? <ReadError error={today.state.message} retry={today.retry} />
-          : courses?.state === 'stale' ? <HomeState icon="sync-outline" title="课表尚未同步"
-            detail="请在完整课表中查看同步状态。" onPress={schedule} action="去查看" />
-          : courses?.state === 'ready' && (courses.rows.length ? <View style={s.courseCard}>
+          : denied ? <HomeState title="请检查教务授权" detail={syncError} onPress={account} action="去查看" />
+          : courses?.state === 'stale' ? today.refreshing ? <HomeState title="正在同步今日课表" busy />
+            : <HomeState icon="sync-outline" title="今日课表暂未更新" detail={syncError} onPress={today.retry} action="重试" />
+          : !courses ? today.state.type === 'error' ? <ReadError error={today.state.message} retry={today.retry} />
+            : <HomeState title="正在读取今日课程" busy />
+          : rows.length ? <View style={s.courseCard}>
             {!expanded && <Text style={s.agendaLabel}>{preview.title}</Text>}
             {(expanded ? rows : preview.visible).map((row, index) =>
               <TodayCourse key={row.id} row={row} index={index} now={now} open={courseDetail} />)}
@@ -152,7 +191,7 @@ export function HomeScreen({ cache, restoring, cachedExams, api, keyboard, campu
               <Text style={s.toggleLabel}>{expanded ? '收起课程' : '查看今天全部 ' + rows.length + ' 组安排'}</Text>
               <Icon name={expanded ? 'chevron-up' : 'chevron-down'} size={16} color={colors.forest} />
             </MotionPressable>}
-          </View> : <HomeState icon="sunny-outline" title="今天没有课程安排" />)}
+          </View> : <HomeState icon="sunny-outline" title="今天没有课程安排" />}
         {upcoming.length > 0 && <>
           <View style={s.sectionHeading}>
             <Text accessibilityRole="header" style={styles.sectionTitle}>近期考试</Text>

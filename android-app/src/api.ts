@@ -220,7 +220,7 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
           if (payload?.code === 'SECOND_CLASSROOM_NOT_BOUND') throw new AppError('binding');
           if (['SEMESTER_SELECTION_REQUIRED', 'PROJECT_SELECTION_REQUIRED'].includes(payload?.code)) throw new AppError('selection');
           if (payload?.code === 'EXAMS_CURRENT_TERM_ONLY') throw new AppError('selection', '教务只提供本学期考试，请刷新学期信息。');
-          if (payload?.code === 'CURRENT_TERM_UNAVAILABLE') throw new AppError('server', '当前学期校历未就绪，请查看同步状态。');
+          if (payload?.code === 'CURRENT_TERM_UNAVAILABLE') throw new AppError('server', '当前学期校历未就绪，请查看同步状态。', payload.code);
           if (payload?.code === 'DRAFT_CONFLICTS_CHANGED') throw new AppError('server', '课表已变化，请重新预览并确认冲突。');
           if (payload?.code === 'DRAFT_CANCELLED') throw new AppError('server', '这份草稿已取消。');
           if (payload?.code === 'DRAFT_NOT_CANCELLABLE') throw new AppError('server', '草稿可能已确认，请查看 AI 加课记录。');
@@ -652,7 +652,7 @@ export function createApi(addresses: Endpoints, transport: Transport = fetch,
       return request(addresses.java + '/api/v1/academic/timetable/' + id, wire.occurrence, timeouts.java, signal, undefined, true);
     },
     syncState(signal?: AbortSignal) { return request(addresses.java + '/api/v1/academic/schedule/sync-status', wire.syncState, timeouts.java, signal, undefined, true); },
-    synchronize() { return request(addresses.java + '/api/v1/academic/schedule/current/sync', wire.syncState, timeouts.java, undefined, {}, true); },
+    synchronize(signal?: AbortSignal) { return request(addresses.java + '/api/v1/academic/schedule/current/sync', wire.syncState, timeouts.java, signal, {}, true); },
     draftCourse(course: wire.CourseInput) {
       return request(addresses.java + '/api/v1/academic/schedule/manual-courses/drafts', wire.courseDraft, timeouts.java, undefined, course, true);
     },
